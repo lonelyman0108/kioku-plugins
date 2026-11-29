@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder'
 
 import { KiokuFailure } from './core.ts'
 import type { Env, Reader, Writer } from './types.ts'
+import { registerRawRestore } from './ui/screen.ts'
 
 const MAX_SECRET_BYTES = 64 * 1024
 
@@ -44,17 +45,31 @@ export function applyKeys(
 }
 
 // 在终端里读一行，不回显。不管怎么结束都把终端改回原来的模式
-function readHidden(stdin: Reader, out: Writer, label: string): Promise<string> {
+export function readHidden(
+  stdin: Reader,
+  out: Writer,
+  label: string,
+  {
+    maxBytes = MAX_SECRET_BYTES,
+    subject = '访问密钥',
+  }: { maxBytes?: number; subject?: string } = {},
+): Promise<string> {
   return new Promise((resolve, reject) => {
     let value = ''
+    let finished = false
+    const wasRaw = Boolean((stdin as { isRaw?: boolean }).isRaw)
+    let unregisterRaw = () => {}
     // 一个字可能被切在两块里：按 UTF-8 接着解码
     const decoder = new StringDecoder('utf8')
     const finish = <T>(fn: (arg: T) => void, arg: T) => {
+      if (finished) return
+      finished = true
+      unregisterRaw()
       stdin.off?.('data', onData)
       stdin.off?.('end', onEnd)
       stdin.off?.('error', onError)
       try {
-        stdin.setRawMode?.(false)
+        stdin.setRawMode?.(wasRaw)
       } catch {
         // 终端已经没了
       }
@@ -66,14 +81,29 @@ function readHidden(stdin: Reader, out: Writer, label: string): Promise<string> 
       const text = typeof chunk === 'string' ? chunk : decoder.write(chunk as Buffer)
       const result = applyKeys(value, text)
       value = result.value
+      if (Buffer.byteLength(value, 'utf8') > maxBytes) {
+        value = ''
+        finish(
+          reject,
+          new KiokuFailure(`${subject}输入超出大小上限（${Math.round(maxBytes / 1024)} KiB）`),
+        )
+        return
+      }
       if (result.done === 'enter') finish(resolve, value)
       else if (result.done === 'cancel') finish(reject, new KiokuFailure('已取消'))
     }
-    // 终端挂断：按取消算，不拿半截的输入当访问密钥
-    const onEnd = () => finish(reject, new KiokuFailure('输入中断了，没有读到访问密钥'))
-    const onError = () => finish(reject, new KiokuFailure('无法从终端读取访问密钥'))
+    // 终端挂断：按取消算，不拿半截的输入当有效值
+    const onEnd = () => finish(reject, new KiokuFailure(`输入中断了，没有读到${subject}`))
+    const onError = () => finish(reject, new KiokuFailure(`无法从终端读取${subject}`))
     out.write(label)
-    stdin.setRawMode?.(true)
+    try {
+      stdin.setRawMode?.(true)
+    } catch {
+      // 忽略非原生 TTY
+    }
+    unregisterRaw = registerRawRestore(() => {
+      stdin.setRawMode?.(wasRaw)
+    })
     stdin.resume?.()
     stdin.on?.('data', onData)
     stdin.on?.('end', onEnd)

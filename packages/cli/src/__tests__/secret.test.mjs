@@ -3,7 +3,7 @@ import { Readable } from 'node:stream'
 
 import { describe, expect, it } from 'vitest'
 
-import { applyKeys, readSecret } from '../secret.ts'
+import { applyKeys, readHidden, readSecret } from '../secret.ts'
 
 describe('读访问密钥', () => {
   it('先看 KIOKU_API_KEY，不读标准输入', async () => {
@@ -72,5 +72,44 @@ describe('读访问密钥', () => {
       await expect(reading).rejects.toThrow(message)
       expect(stdin.raw).toEqual([true, false])
     }
+  })
+
+  it('readHidden：超出 maxBytes、Ctrl-C/Ctrl-D/EOF/error 与 setRawMode 异常均安全退出并清理监听', async () => {
+    const oversized = fakeTerminal()
+    const overPromise = readHidden(oversized, out, '字段 token：', {
+      maxBytes: 1024,
+      subject: '字段 token',
+    })
+    oversized.emit('data', Buffer.alloc(1025, 0x61))
+    await expect(overPromise).rejects.toThrow('字段 token输入超出大小上限（1 KiB）')
+    expect(oversized.raw).toEqual([true, false])
+    expect(oversized.listenerCount('data')).toBe(0)
+    expect(oversized.listenerCount('end')).toBe(0)
+    expect(oversized.listenerCount('error')).toBe(0)
+
+    for (const [emit, message] of [
+      [(s) => s.emit('data', Buffer.from('part\u0003')), '已取消'],
+      [(s) => s.emit('data', Buffer.from('part\u0004')), '已取消'],
+      [(s) => s.emit('end'), '输入中断了，没有读到字段 password'],
+      [(s) => s.emit('error', new Error('io')), '无法从终端读取字段 password'],
+    ]) {
+      const stdin = fakeTerminal()
+      const pending = readHidden(stdin, out, '字段 password：', { subject: '字段 password' })
+      emit(stdin)
+      await expect(pending).rejects.toThrow(message)
+      expect(stdin.raw).toEqual([true, false])
+      expect(stdin.listenerCount('data')).toBe(0)
+      expect(stdin.listenerCount('end')).toBe(0)
+      expect(stdin.listenerCount('error')).toBe(0)
+    }
+
+    const failingRaw = fakeTerminal()
+    failingRaw.setRawMode = () => {
+      throw new Error('ENOTTY')
+    }
+    const ok = readHidden(failingRaw, out, '字段 value：', { subject: '字段 value' })
+    failingRaw.emit('data', Buffer.from('demo-val\r'))
+    expect(await ok).toBe('demo-val')
+    expect(failingRaw.listenerCount('data')).toBe(0)
   })
 })

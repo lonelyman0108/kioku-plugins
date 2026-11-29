@@ -140,7 +140,7 @@ describe('kioku doctor', () => {
     expect(result.text).toContain('默认环境：mac、linux')
     expect(result.text).toContain('场域范围：work')
     expect(result.text).toContain('! 这个访问密钥的运行时不是 claudecode')
-    expect(result.text).toContain('「设置 → 连接与终端」')
+    expect(result.text).toContain('「设置 → 终端与密钥」')
   })
 
   it('访问密钥无效、跳转、连不上、响应不对都是 ✗，退出码 1，平台的配置照查', async () => {

@@ -278,6 +278,8 @@ describe('kioku run 的参数', () => {
       const result = await kioku(args)
       expect(result.code).toBe(0)
       expect(result.stdout).toContain('用法：kioku run')
+      expect(result.stdout).toContain('pg-main#password')
+      expect(result.stdout).toContain('pg-main#host')
     }
   })
 
@@ -294,11 +296,15 @@ describe('kioku run 的参数', () => {
       expect(result.stdout).toContain('用法：kioku run')
       expect(result.stdout).toContain('@kioku-memory/cli')
     }
-    for (const sub of ['setup', 'doctor', 'migrate']) {
+    for (const sub of ['setup', 'doctor', 'migrate', 'cred']) {
       const redirected = await kioku([sub, '--help'])
       expect(redirected.code).toBe(2)
       expect(redirected.stderr).toContain(`npx @kioku-memory/cli ${sub}`)
     }
+    const credSet = await kioku(['cred', 'set', 'pg-main', '-f', 'password=secret'])
+    expect(credSet.code).toBe(2)
+    expect(credSet.stderr).toContain('npx @kioku-memory/cli cred')
+    expect(requests).toHaveLength(0)
     const dropped = await kioku(['transfer'])
     expect(dropped.code).toBe(2)
     expect(dropped.stderr).toContain('不认识的子命令 transfer')
@@ -591,6 +597,23 @@ describe('kioku run', () => {
       'kioku：凭据 pg-main 已于 2026-11-01T00:00:00.000Z 到期，值可能已失效\n' +
         'kioku：凭据 x 伪造的一行 已于 2026-11-02T00:00:00.000Z 到期，值可能已失效\n',
     )
+  })
+
+  it('严格 #field 不存在时 404 原样透出，不启动命令', async () => {
+    const marker = join(dir, 'strict-404')
+    reply = () => ({ status: 404, body: { error: '凭据 pg-main 不存在字段 missing_field' } })
+    const missingField = await kioku([
+      'run',
+      '-e',
+      'X=pg-main#missing_field',
+      ...node(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, '')`),
+    ])
+    expect(missingField).toMatchObject({
+      code: 2,
+      stdout: '',
+      stderr: 'kioku：凭据 pg-main 不存在字段 missing_field\n',
+    })
+    expect(existsSync(marker)).toBe(false)
   })
 
   it('以信号结束之前先把输出写完：下游读得慢也不丢', async () => {

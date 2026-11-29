@@ -199,7 +199,7 @@ async function inspectOne(
     note(`场域范围：${realmText}`)
     if (platform && key.runtimeFamily !== platform.runtimeFamily) {
       warn(
-        `这个访问密钥的运行时不是 ${platform.runtimeFamily}，注入的内容不按 ${platform.name} 的格式：在管理界面「设置 → 连接与终端」为 ${platform.name} 另建一个访问密钥`,
+        `这个访问密钥的运行时不是 ${platform.runtimeFamily}，注入的内容不按 ${platform.name} 的格式：在管理界面「设置 → 终端与密钥」为 ${platform.name} 另建一个访问密钥`,
       )
     }
   }

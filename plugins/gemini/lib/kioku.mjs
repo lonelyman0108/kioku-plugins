@@ -38,6 +38,7 @@ const FULL_CLI_COMMANDS = new Set([
   'delete',
   'rm',
   'boot',
+  'cred',
 ])
 
 export async function main(argv) {

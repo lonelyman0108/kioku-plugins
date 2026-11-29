@@ -72,7 +72,7 @@ class KiokuMemoryProvider(MemoryProvider):
             },
             {
                 "key": "api_key",
-                "description": "访问密钥：在 Kioku 管理界面「设置 → 连接与终端」为 hermes 签发",
+                "description": "访问密钥：在 Kioku 管理界面「设置 → 终端与密钥」为 hermes 签发",
                 "secret": True,
                 "required": True,
                 "env_var": "KIOKU_API_KEY",
