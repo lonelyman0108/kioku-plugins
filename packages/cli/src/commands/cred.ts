@@ -29,6 +29,7 @@ import { displayWidth, wrapWidth } from '../ui/width.ts'
 const TIMEOUT = 15_000
 const MAX_FIELD_BYTES = 16 * 1024
 const MAX_FIELDS = 32
+const MAX_REALMS = 32
 const LABEL_MAX = 64
 const DESC_MAX = 500
 const MIN_SECRET_MASK_CHARS = 4
@@ -239,6 +240,13 @@ function parseRealmList(raw: string, into: string[]): void {
     }
     if (!into.includes(part)) into.push(part)
   }
+  if (into.length > MAX_REALMS) throw new UsageError(`--realm 最多 ${MAX_REALMS} 个`)
+}
+
+// 未知选项报错时截断 = 及后续内容并过滤控制字符，避免拼写错误（如 --filed=password=...）泄露明文
+function unknownFlagError(arg: string): UsageError {
+  const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
+  return new UsageError(`不认识的选项 ${plain(flagName)}`)
 }
 
 function validateFieldValue(name: string, value: string): void {
@@ -313,9 +321,9 @@ export function parseCredLsArgs(argv: string[]): CredLsOptions {
       if (!val.trim()) throw new UsageError('--platform 后面要写客户端名')
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw unknownFlagError(arg)
     } else {
-      throw new UsageError(`不认识的参数 ${arg}`)
+      throw new UsageError(`不认识的参数 ${plain(arg)}`)
     }
   }
 
@@ -441,8 +449,11 @@ export function parseCredSetArgs(argv: string[]): CredSetOptions {
       i = next
       realms ??= []
       parseRealmList(val, realms)
-    } else if (!endOfFlags && (arg === '-f' || arg === '--field' || arg.startsWith('--field='))) {
-      const flag = arg === '-f' ? '-f' : '--field'
+    } else if (
+      !endOfFlags &&
+      (arg === '-f' || arg.startsWith('-f=') || arg === '--field' || arg.startsWith('--field='))
+    ) {
+      const flag = arg === '-f' || arg.startsWith('-f=') ? '-f' : '--field'
       const [val, next] = readFlagValue(argv, i, flag)
       i = next
       parseFieldEntry(val, flag, 'auto')
@@ -480,7 +491,7 @@ export function parseCredSetArgs(argv: string[]): CredSetOptions {
       if (!val.trim()) throw new UsageError('--platform 后面要写客户端名')
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw unknownFlagError(arg)
     } else if (slug !== undefined) {
       throw new UsageError('每次只指定一个凭据标识')
     } else {
@@ -490,6 +501,7 @@ export function parseCredSetArgs(argv: string[]): CredSetOptions {
 
   if (!slug) throw new UsageError('要指定凭据标识，例如 kioku cred set db-prod --label 生产库')
   if (seenFields.size > MAX_FIELDS) throw new UsageError(`字段最多 ${MAX_FIELDS} 个`)
+  if (removeFields.length > MAX_FIELDS) throw new UsageError(`--remove-field 最多 ${MAX_FIELDS} 个`)
   if (stdinField !== undefined && promptedFields.length > 0) {
     throw new UsageError('--field-stdin 不能与交互式字段输入同时使用')
   }
@@ -545,16 +557,21 @@ function wantsCredHelp(argv: string[], valueFlags: ReadonlySet<string>): boolean
 async function readFieldFromStdin(stdin: Reader, fieldName: string): Promise<string> {
   const chunks: Buffer[] = []
   let total = 0
-  for await (const chunk of stdin) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-    if (buf.includes(0)) {
-      throw new KiokuFailure(`字段 ${fieldName} 的标准输入包含空字符，已拒绝读取`)
+  try {
+    for await (const chunk of stdin) {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      if (buf.includes(0)) {
+        throw new KiokuFailure(`字段 ${fieldName} 的标准输入包含空字符，已拒绝读取`)
+      }
+      total += buf.byteLength
+      if (total > MAX_FIELD_BYTES + 2) {
+        throw new KiokuFailure(`字段 ${fieldName} 的标准输入超出大小上限（16 KiB）`)
+      }
+      chunks.push(buf)
     }
-    total += buf.byteLength
-    if (total > MAX_FIELD_BYTES + 2) {
-      throw new KiokuFailure(`字段 ${fieldName} 的标准输入超出大小上限（16 KiB）`)
-    }
-    chunks.push(buf)
+  } catch (err) {
+    if (err instanceof KiokuFailure) throw err
+    throw new KiokuFailure(`无法从标准输入读取字段 ${fieldName}`)
   }
   const raw = Buffer.concat(chunks)
     .toString('utf8')
@@ -799,6 +816,16 @@ function renderCredentialList(
   return renderBox({ title, width, theme, sections })
 }
 
+async function fetchCredentialList(config: TargetConfig): Promise<CredentialMeta[]> {
+  const { data } = await credRequest(config, 'GET', '/v1/credentials')
+  if (!Array.isArray(data?.items)) {
+    throw await explained(config.url, new KiokuFailure('Kioku 的响应格式不对'))
+  }
+  return data.items
+    .map((item) => parseCredentialMeta(item))
+    .filter((item): item is CredentialMeta => item !== null)
+}
+
 export async function credLsCommand(
   argv: string[],
   {
@@ -819,13 +846,7 @@ export async function credLsCommand(
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
   await assertServerSupported(config.url)
 
-  const { data } = await credRequest(config, 'GET', '/v1/credentials')
-  if (!Array.isArray(data?.items)) {
-    throw await explained(config.url, new KiokuFailure('Kioku 的响应格式不对'))
-  }
-  const allItems = data.items
-    .map((item) => parseCredentialMeta(item))
-    .filter((item): item is CredentialMeta => item !== null)
+  const allItems = await fetchCredentialList(config)
 
   const filtered = allItems.filter((item) => {
     if (options.kind && item.kind !== options.kind) return false
@@ -846,20 +867,75 @@ export async function credLsCommand(
   return 0
 }
 
-function buildExplicitFieldMeta(
-  kind: CredentialKind | undefined,
-  secretFlagByField: Map<string, boolean>,
-): CredentialFieldMeta[] | undefined {
+// 当显式传入 --plain-field / --secret-field 时，基于已有元数据（更新）或模板顺序（新建）构造完整 fieldMeta，
+// 确保服务端合并时保留原有 label、multiline 与字段顺序。
+function buildExplicitFieldMeta({
+  kind,
+  existing,
+  secretFlagByField,
+  fieldValues,
+  removeFields,
+}: {
+  kind: CredentialKind | undefined
+  existing: CredentialMeta | undefined
+  secretFlagByField: Map<string, boolean>
+  fieldValues: Record<string, string>
+  removeFields: readonly string[]
+}): CredentialFieldMeta[] | undefined {
   if (!secretFlagByField.size) return undefined
-  const templateMap = kind
-    ? new Map(CREDENTIAL_TEMPLATES[kind].fields.map((field) => [field.name, field]))
-    : null
+  const effectiveKind: CredentialKind = kind ?? existing?.kind ?? 'secret'
+  const templateList = CREDENTIAL_TEMPLATES[effectiveKind].fields
+  const templateMap = new Map(templateList.map((field) => [field.name, field]))
+  const removedSet = new Set(removeFields)
   const result: CredentialFieldMeta[] = []
+  const seen = new Set<string>()
+
+  if (existing) {
+    for (const item of existing.fieldMeta) {
+      if (removedSet.has(item.name) || seen.has(item.name)) continue
+      seen.add(item.name)
+      const secret = secretFlagByField.has(item.name)
+        ? secretFlagByField.get(item.name)!
+        : item.secret
+      result.push({
+        name: item.name,
+        ...(item.label !== undefined ? { label: item.label } : {}),
+        secret,
+        ...(item.multiline ? { multiline: true } : {}),
+      })
+    }
+    for (const [name, secret] of secretFlagByField) {
+      if (removedSet.has(name) || seen.has(name)) continue
+      seen.add(name)
+      const tpl = templateMap.get(name)
+      result.push({
+        name,
+        ...(tpl?.label !== undefined ? { label: tpl.label } : {}),
+        secret,
+        ...(tpl?.multiline ? { multiline: true } : {}),
+      })
+    }
+    return result
+  }
+
+  for (const tpl of templateList) {
+    if (!Object.hasOwn(fieldValues, tpl.name) || seen.has(tpl.name)) continue
+    seen.add(tpl.name)
+    const secret = secretFlagByField.has(tpl.name) ? secretFlagByField.get(tpl.name)! : tpl.secret
+    result.push({
+      name: tpl.name,
+      ...(tpl.label !== undefined ? { label: tpl.label } : {}),
+      secret,
+      ...(tpl.multiline ? { multiline: true } : {}),
+    })
+  }
   for (const [name, secret] of secretFlagByField) {
-    const tpl = templateMap?.get(name)
+    if (seen.has(name)) continue
+    seen.add(name)
+    const tpl = templateMap.get(name)
     result.push({
       name,
-      ...(tpl?.label ? { label: tpl.label } : {}),
+      ...(tpl?.label !== undefined ? { label: tpl.label } : {}),
       secret,
       ...(tpl?.multiline ? { multiline: true } : {}),
     })
@@ -981,7 +1057,7 @@ async function runInteractiveCredSetup(
   }
 
   const enteredRealms = await ui.text({
-    message: '允许场域（逗号分隔，例如 work,personal；直接回车设为不限场域）',
+    message: '允许场域（逗号分隔，例如 work,personal；直接回车沿用默认或保持原样）',
     validate: (val) => {
       const clean = val.trim()
       if (!clean) return undefined
@@ -989,11 +1065,15 @@ async function runInteractiveCredSetup(
         .split(',')
         .map((p) => p.trim().toLowerCase())
         .filter(Boolean)
+      if (!parts.length) return '请输入有效的场域标识，或直接回车跳过'
+      const unique = new Set<string>()
       for (const part of parts) {
         if (!REALM_RE.test(part) || part.includes('{{cred:')) {
           return `场域格式不对：${plain(part)}`
         }
+        unique.add(part)
       }
+      if (unique.size > MAX_REALMS) return `允许场域最多 ${MAX_REALMS} 个`
       return undefined
     },
   })
@@ -1088,6 +1168,12 @@ export async function credSetCommand(
     payload = guided.payload
     secretValues.push(...guided.secretValues)
   } else {
+    let existing: CredentialMeta | undefined
+    if (options.secretFlagByField.size > 0) {
+      const currentList = await fetchCredentialList(config)
+      existing = currentList.find((item) => item.slug === options.slug)
+    }
+
     const fieldValues: Record<string, string> = {}
     for (const [name, value] of options.fields) {
       fieldValues[name] = value
@@ -1124,7 +1210,13 @@ export async function credSetCommand(
       }
     }
 
-    const explicitFieldMeta = buildExplicitFieldMeta(options.kind, options.secretFlagByField)
+    const explicitFieldMeta = buildExplicitFieldMeta({
+      kind: options.kind,
+      existing,
+      secretFlagByField: options.secretFlagByField,
+      fieldValues,
+      removeFields: options.removeFields,
+    })
     payload = {
       ...(options.label !== undefined ? { label: options.label } : {}),
       ...(options.description !== undefined ? { description: options.description } : {}),

@@ -9,7 +9,7 @@
 
 ## 安装与配置
 
-先在 Kioku 管理界面的「设置 → 连接与终端」为 `OpenCode`（`opencode`）签发访问密钥（或跳过这一步，直接用下面的浏览器授权），然后运行：
+先在 Kioku 管理界面的「设置 → 终端与密钥」为 `OpenCode`（`opencode`）签发访问密钥（或跳过这一步，直接用下面的浏览器授权），然后运行：
 
 ```bash
 npx @kioku-memory/cli setup opencode --server-url https://kioku.example.com

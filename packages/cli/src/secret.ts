@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder'
 
 import { KiokuFailure } from './core.ts'
 import type { Env, Reader, Writer } from './types.ts'
+import { registerRawRestore } from './ui/screen.ts'
 
 const MAX_SECRET_BYTES = 64 * 1024
 
@@ -56,16 +57,19 @@ export function readHidden(
   return new Promise((resolve, reject) => {
     let value = ''
     let finished = false
+    const wasRaw = Boolean((stdin as { isRaw?: boolean }).isRaw)
+    let unregisterRaw = () => {}
     // 一个字可能被切在两块里：按 UTF-8 接着解码
     const decoder = new StringDecoder('utf8')
     const finish = <T>(fn: (arg: T) => void, arg: T) => {
       if (finished) return
       finished = true
+      unregisterRaw()
       stdin.off?.('data', onData)
       stdin.off?.('end', onEnd)
       stdin.off?.('error', onError)
       try {
-        stdin.setRawMode?.(false)
+        stdin.setRawMode?.(wasRaw)
       } catch {
         // 终端已经没了
       }
@@ -92,7 +96,14 @@ export function readHidden(
     const onEnd = () => finish(reject, new KiokuFailure(`输入中断了，没有读到${subject}`))
     const onError = () => finish(reject, new KiokuFailure(`无法从终端读取${subject}`))
     out.write(label)
-    stdin.setRawMode?.(true)
+    try {
+      stdin.setRawMode?.(true)
+    } catch {
+      // 忽略非原生 TTY
+    }
+    unregisterRaw = registerRawRestore(() => {
+      stdin.setRawMode?.(wasRaw)
+    })
     stdin.resume?.()
     stdin.on?.('data', onData)
     stdin.on?.('end', onEnd)

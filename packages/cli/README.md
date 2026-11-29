@@ -52,6 +52,8 @@ Claude Code、Codex 等插件目录内部保留精简的 `packages/core` 运行�
 | `kioku login <平台>` | 用浏览器授权签发访问密钥并配好单个平台 |
 | `kioku setup <平台>` | 停用平台自带记忆并手动填写服务地址与访问密钥 |
 | `kioku install --platforms <平台,…>` | 多个平台批量接入，访问密钥从环境变量读（给脚本用） |
+| `kioku cred ls` | 列出可见的托管凭据目录、字段结构与允许场域（不含明文值） |
+| `kioku cred set <标识>` | 创建或局部更新托管加密凭据（支持 5 类模板、多字段、标准输入与交互引导） |
 | `kioku run -e 变量=<标识>[#<字段>] -- <命令>` | 向 Kioku 取凭据的值，放进环境变量交给命令 |
 
 每个子命令的完整说明：`kioku <子命令> --help`，查看版本号：`kioku --version`（或 `-v`）。支持的平台：`claude-code`、`codex`、`gemini`、`agy`、`opencode`、`pi`、`hermes`、`openclaw`、`dsh`、`zcode`。

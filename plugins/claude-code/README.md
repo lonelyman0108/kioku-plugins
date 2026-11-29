@@ -17,7 +17,7 @@
 启用时填写两项配置，之后可以在 `/plugin` 里修改（**或直接留空，改由终端运行 `kioku connect claude-code` / `kioku login claude-code` 自动写入 `~/.config/kioku/claude-code.json`**）：
 
 - **Kioku 服务地址**：例如 `https://kioku.example.com`，不带 `/v1`，末尾不要斜杠
-- **访问密钥**：在管理界面的「设置 → 连接与终端」为 `claudecode` 签发。`/plugin` 里填的访问密钥存在系统的凭据存储里，不写进 `settings.json`
+- **访问密钥**：在管理界面的「设置 → 终端与密钥」为 `claudecode` 签发。`/plugin` 里填的访问密钥存在系统的凭据存储里，不写进 `settings.json`
 
 当 `/plugin` 两项配置留空时，插件的生命周期钩子、`mcp-stdio.mjs` MCP 包装脚本与会话里的 `kioku` 命令会自动回退读取 `~/.config/kioku/claude-code.json`（由 `kioku connect claude-code` / `kioku login claude-code` / `kioku setup claude-code` 写入，权限仅本人可读写）；若 `/plugin` 里明确填写了配置，则优先使用 `/plugin` 中的值。
 
@@ -48,11 +48,11 @@ kioku setup claude-code
 插件启用期间，Claude Code 的 Bash 工具里可以直接用 `kioku` 命令（插件的 `bin/` 在 `PATH` 里）。`kioku run` 向 Kioku 取凭据的值，放进环境变量交给要跑的命令；命令行、对话记录与发给模型的内容里只有变量名：
 
 ```bash
-kioku run -e PGPASSWORD=pg-main-password -- psql -h db.example.com -U app
+kioku run -e PGPASSWORD=pg-main#password -- psql -h db.example.com -U app
 kioku run -e TOKEN=github-token --purpose '查看 issue' -- sh -c 'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/issues'
 ```
 
-- `-e 变量=<标识>[#<字段>]` 可以写多个（直接写凭据 `<标识>`，也兼容 `<标识>#<字段>`），一次请求取全部值；几个变量指向同一项时只取一次。任何一个无法获取都不启动命令，Kioku 给的原因打到标准错误，退出码 2。`--purpose` 写这次取用的用途，用途里有空格时要加引号。
+- `-e 变量=<标识>[#<字段>]` 可以写多个（复合凭据写 `<标识>#<字段>`，单字段凭据或取默认字段也可直接写 `<标识>`），一次请求取全部值；几个变量指向同一项时只取一次。任何一个无法获取都不启动命令，Kioku 给的原因打到标准错误，退出码 2。`--purpose` 写这次取用的用途，用途里有空格时要加引号。
 - 命令不经过 shell 直接执行，标准输入照常交给它，退出码与它相同；命令被信号结束时，`kioku` 等输出写完，也以同一个信号结束，外层的 shell 据此停下（例如循环里按了 Ctrl-C）。SIGSEGV、SIGQUIT 这类会转储的信号除外：`kioku` 不发给自己，退出码为 128 + 信号编号。参数里要用到变量，或者要用管道、重定向时，写成 `sh -c '…'`、整段用单引号：写在外面的 `$变量` 会被 Bash 工具的 shell 提前展开成空值。
 - 信号：有终端时（标准输入、输出或错误是终端），Ctrl-C 发给整个前台进程组，命令和 `kioku` 在同一个组里，已经收到了，`kioku` 不再转发 SIGINT，只等命令处理完；没有终端时（例如 Claude Code 的 Bash 工具），SIGINT 是单独发来的，和 SIGTERM、SIGHUP 一样转给命令。命令已经结束、输出还没写完时收到信号，`kioku` 先把输出写完再以这个信号结束；再收到一次就不等了（例如命令留下的后台进程一直占着输出）。已知的限制：在终端里单独对 `kioku` 发 SIGINT，不会转给命令；发给整个进程组的 SIGTERM、SIGHUP（没有终端时还有 SIGINT），命令会收到两次。
 - 交给命令的环境里去掉了 `KIOKU_API_KEY` 与 `KIOKU_API_KEY_FILE`，免得命令把访问密钥或它的位置顺手打印出来。这不是隔离：访问密钥文件和 agent、命令属于同一个用户，同类本地进程仍可读取。

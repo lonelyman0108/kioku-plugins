@@ -8,10 +8,14 @@ import { Readable } from 'node:stream'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  CREDENTIAL_TEMPLATES,
   credCommand,
   credLsCommand,
   credSetCommand,
+  parseCredLsArgs,
   parseCredSetArgs,
+  type CredentialFieldMeta,
+  type CredentialKind,
   type CredentialMeta,
 } from '../commands/cred.ts'
 import { KeyRejected, KiokuFailure, UsageError, writeProfile } from '../core.ts'
@@ -91,6 +95,70 @@ const SAMPLE_ITEMS: CredentialMeta[] = [
   },
 ]
 
+let credStore: Map<string, { meta: CredentialMeta; fields: Record<string, string> }>
+
+function resetStore() {
+  credStore = new Map(
+    SAMPLE_ITEMS.map((item) => [
+      item.slug,
+      {
+        meta: structuredClone(item),
+        fields: Object.fromEntries(item.fieldMeta.map((f) => [f.name, `orig-${f.name}`])),
+      },
+    ]),
+  )
+}
+
+// 忠实仿真服务端 buildNormalizedFieldMeta：preferredMeta 排在最前且命中时直接覆盖条目（不回退 existing）
+function simulateServerFieldMeta(
+  kind: CredentialKind,
+  fieldKeys: readonly string[],
+  preferredMeta?: readonly CredentialFieldMeta[],
+  existingMeta?: readonly CredentialFieldMeta[],
+): CredentialFieldMeta[] {
+  const keySet = new Set(fieldKeys)
+  const templateList = CREDENTIAL_TEMPLATES[kind].fields
+  const templateMap = new Map(templateList.map((f) => [f.name, f]))
+  const preferredMap = new Map((preferredMeta ?? []).map((f) => [f.name, f]))
+  const existingMap = new Map((existingMeta ?? []).map((f) => [f.name, f]))
+
+  const orderedNames: string[] = []
+  const seen = new Set<string>()
+  const pushIfPresent = (name: string) => {
+    if (!keySet.has(name) || seen.has(name)) return
+    seen.add(name)
+    orderedNames.push(name)
+  }
+
+  for (const item of preferredMeta ?? []) pushIfPresent(item.name)
+  for (const item of existingMeta ?? []) pushIfPresent(item.name)
+  for (const item of templateList) pushIfPresent(item.name)
+  for (const name of fieldKeys) pushIfPresent(name)
+
+  return orderedNames.map((name) => {
+    const preferred = preferredMap.get(name)
+    if (preferred) {
+      return {
+        name,
+        ...(preferred.label !== undefined ? { label: preferred.label } : {}),
+        secret: preferred.secret,
+        ...(preferred.multiline ? { multiline: true } : {}),
+      }
+    }
+    const existing = existingMap.get(name)
+    const tpl = templateMap.get(name)
+    const secret = existing?.secret ?? tpl?.secret ?? true
+    const label = existing?.label ?? tpl?.label
+    const multiline = existing?.multiline ?? tpl?.multiline
+    return {
+      name,
+      ...(label !== undefined ? { label } : {}),
+      secret,
+      ...(multiline ? { multiline: true } : {}),
+    }
+  })
+}
+
 const defaultHealthReply = () => ({
   status: 200,
   body: { status: 'ok', api: 3, version: '0.8.0' },
@@ -98,37 +166,57 @@ const defaultHealthReply = () => ({
 
 const defaultCredReply = (req: RecordedRequest) => {
   if (req.method === 'GET' && req.url === '/v1/credentials') {
-    return { status: 200, body: { items: SAMPLE_ITEMS } }
+    return { status: 200, body: { items: [...credStore.values()].map((e) => e.meta) } }
   }
   if (req.method === 'PUT' && req.url.startsWith('/v1/credentials/')) {
     const slug = decodeURIComponent(req.url.slice('/v1/credentials/'.length))
     const body = req.body ?? {}
-    const fields = (body.fields as Record<string, string> | undefined) ?? {}
-    const explicitMeta = body.fieldMeta as CredentialMeta['fieldMeta'] | undefined
-    const fieldMeta: CredentialMeta['fieldMeta'] =
-      explicitMeta && explicitMeta.length
-        ? explicitMeta
-        : Object.keys(fields).map((name) => ({ name, secret: true }))
-    const kind = (body.kind as CredentialMeta['kind'] | undefined) ?? 'secret'
-    const primaryField = (body.primaryField as string | undefined) ?? fieldMeta[0]?.name ?? 'value'
-    const isUpdate = slug === 'pg-main'
+    const existing = credStore.get(slug)
+    const nextKind: CredentialKind =
+      (body.kind as CredentialKind | undefined) ?? existing?.meta.kind ?? 'secret'
+    const nextFields: Record<string, string> = { ...(existing?.fields ?? {}) }
+    const removeFields = (body.removeFields as string[] | undefined) ?? []
+    for (const key of removeFields) delete nextFields[key]
+    const incomingFields = (body.fields as Record<string, string> | undefined) ?? {}
+    for (const [k, v] of Object.entries(incomingFields)) nextFields[k] = v
+
+    const fieldKeys = Object.keys(nextFields)
+    const preferredMeta = body.fieldMeta as CredentialFieldMeta[] | undefined
+    const nextFieldMeta = simulateServerFieldMeta(
+      nextKind,
+      fieldKeys,
+      preferredMeta,
+      existing?.meta.fieldMeta,
+    )
+    const primaryField =
+      (body.primaryField as string | undefined) ??
+      (existing && Object.hasOwn(nextFields, existing.meta.primaryField)
+        ? existing.meta.primaryField
+        : (nextFieldMeta[0]?.name ?? 'value'))
+    const nextMeta: CredentialMeta = {
+      id: existing?.meta.id ?? '99999999-9999-4999-8999-999999999999',
+      slug,
+      label: (body.label as string | undefined) ?? existing?.meta.label ?? slug,
+      description:
+        body.description === undefined
+          ? (existing?.meta.description ?? null)
+          : (body.description as string | null),
+      kind: nextKind,
+      primaryField,
+      fieldMeta: nextFieldMeta.length ? nextFieldMeta : [{ name: primaryField, secret: true }],
+      provider: 'builtin',
+      externalRef: null,
+      allowedRealms:
+        body.allowedRealms === undefined
+          ? (existing?.meta.allowedRealms ?? null)
+          : (body.allowedRealms as string[] | null),
+      createdAt: existing?.meta.createdAt ?? '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-03T00:00:00.000Z',
+    }
+    credStore.set(slug, { meta: nextMeta, fields: nextFields })
     return {
-      status: isUpdate ? 200 : 201,
-      body: {
-        id: '99999999-9999-4999-8999-999999999999',
-        slug,
-        label: (body.label as string | undefined) ?? (isUpdate ? '生产主库' : slug),
-        description: body.description === undefined ? null : (body.description as string | null),
-        kind,
-        primaryField,
-        fieldMeta: fieldMeta.length ? fieldMeta : [{ name: primaryField, secret: true }],
-        provider: 'builtin',
-        externalRef: null,
-        allowedRealms:
-          body.allowedRealms === undefined ? null : (body.allowedRealms as string[] | null),
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-03T00:00:00.000Z',
-      } satisfies CredentialMeta,
+      status: existing ? 200 : 201,
+      body: nextMeta,
     }
   }
   return { status: 404, body: { error: '接口不存在' } }
@@ -173,6 +261,7 @@ let env: Env
 
 beforeEach(async () => {
   requests = []
+  resetStore()
   healthReply = defaultHealthReply
   credReply = defaultCredReply
   dir = mkdtempSync(join(tmpdir(), 'kioku-cred-'))
@@ -328,17 +417,19 @@ describe('kioku cred set', () => {
       { env, out: out.stream },
     )
     expect(code).toBe(0)
-    expect(requests).toHaveLength(1)
-    expect(requests[0].method).toBe('PUT')
-    expect(requests[0].url).toBe('/v1/credentials/db-analytics')
-    expect(requests[0].body).toEqual({
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'GET /v1/credentials',
+      'PUT /v1/credentials/db-analytics',
+    ])
+    expect(requests[1].body).toEqual({
       label: '分析主库',
       description: '只读分析库连接',
       kind: 'database',
       primaryField: 'url',
       fieldMeta: [
-        { name: 'host', label: '主机', secret: false },
         { name: 'url', label: '连接串', secret: true },
+        { name: 'host', label: '主机', secret: false },
+        { name: 'password', label: '密码', secret: true },
       ],
       fields: {
         host: 'db.example.com',
@@ -393,6 +484,49 @@ describe('kioku cred set', () => {
       }),
     ).toBe(0)
     expect(textOut.read()).toContain('已更新加密凭据')
+  })
+
+  it('局部更新 --plain-field / --secret-field：保留已有 label、multiline 与字段顺序并按模板补齐新增字段', async () => {
+    const dbOut = captureOut()
+    expect(
+      await credSetCommand(['pg-main', '--plain-field', 'host=db2.example.com', '--json'], {
+        env,
+        out: dbOut.stream,
+      }),
+    ).toBe(0)
+    const dbSaved = JSON.parse(dbOut.read()) as CredentialMeta & { created: boolean }
+    expect(dbSaved.created).toBe(false)
+    expect(dbSaved.fieldMeta).toEqual([
+      { name: 'url', label: '连接串', secret: true },
+      { name: 'host', label: '主机', secret: false },
+      { name: 'username', label: '用户名', secret: false },
+      { name: 'password', label: '密码', secret: true },
+    ])
+
+    const stdin = fakeTerminal()
+    const sshOut = captureOut()
+    const sshErr = captureOut()
+    const pending = credSetCommand(
+      [
+        'ssh-box',
+        '--secret-field',
+        'private_key',
+        '--plain-field',
+        'host=bastion.example.com',
+        '--json',
+      ],
+      { env, out: sshOut.stream, err: sshErr.stream, stdin },
+    )
+    await vi.waitFor(() => expect(sshErr.read()).toContain('字段 private_key（不回显）：'))
+    stdin.emit('data', Buffer.from('demo-private-key-line\r'))
+    expect(await pending).toBe(0)
+
+    const sshSaved = JSON.parse(sshOut.read()) as CredentialMeta & { created: boolean }
+    expect(sshSaved.created).toBe(false)
+    expect(sshSaved.fieldMeta).toEqual([
+      { name: 'private_key', label: '私钥', secret: true, multiline: true },
+      { name: 'host', label: '主机', secret: false },
+    ])
   })
 
   it('--field-stdin：从标准输入读取单字段密文，并严格校验大小上限、空值、空字符与非 TTY', async () => {
@@ -450,6 +584,28 @@ describe('kioku cred set', () => {
         stdin: fakeTerminal(),
       }),
     ).rejects.toBeInstanceOf(UsageError)
+
+    // 底层流错误包装为 KiokuFailure，不暴露底层异常文案
+    const brokenStream = Object.assign(
+      new Readable({
+        read() {
+          this.destroy(new Error('raw-internal-stream-err'))
+        },
+      }),
+      { isTTY: false },
+    )
+    let streamErr: unknown
+    try {
+      await credSetCommand(['gh-pipe', '--field-stdin', 'token'], {
+        env,
+        out: captureOut().stream,
+        stdin: brokenStream,
+      })
+    } catch (err) {
+      streamErr = err
+    }
+    expect(streamErr).toBeInstanceOf(KiokuFailure)
+    expect((streamErr as Error).message).toBe('无法从标准输入读取字段 token')
   })
 
   it('省略 = 的 -f 与 --secret-field 在 TTY 中不回显输入，--json 时提示写往 stderr', async () => {
@@ -482,7 +638,7 @@ describe('kioku cred set', () => {
 
     expect(await pending).toBe(0)
     expect(stdin.raw).toEqual([true, false, true, false])
-    expect(requests[0].body).toEqual({
+    expect(requests.at(-1)?.body).toEqual({
       label: '终端录入',
       fieldMeta: [{ name: 'api_secret', secret: true }],
       fields: {
@@ -519,8 +675,10 @@ describe('kioku cred set', () => {
       'app',
       'work',
     ]
-    const passAnswers = ['', 'GuidedSecretPass-5566']
+    const passAnswers = ['', 'demo-guided-pass-5']
     const passwordCalls: string[] = []
+    const realmPrompts: Array<{ message: string; validate?: (v: string) => string | undefined }> =
+      []
     const mockUi: PromptsUi = {
       isCancel: (v) => v === CANCEL,
       intro: () => {},
@@ -537,7 +695,10 @@ describe('kioku cred set', () => {
       select: async () => 'database' as never,
       multiselect: async () => [] as never,
       confirm: async () => true,
-      text: async () => textAnswers.shift() ?? '',
+      text: async (cfg) => {
+        if (cfg.message.includes('允许场域')) realmPrompts.push(cfg)
+        return textAnswers.shift() ?? ''
+      },
       password: async ({ message }) => {
         passwordCalls.push(message)
         return passAnswers.shift() ?? ''
@@ -548,6 +709,9 @@ describe('kioku cred set', () => {
     const out = captureOut(true)
     expect(await credSetCommand(['guided-db'], { env, out: out.stream, ui: mockUi })).toBe(0)
     expect(passwordCalls.length).toBe(2) // url 与 password 两个机密字段走不回显 password 提示
+    expect(realmPrompts[0]?.message).toContain('直接回车沿用默认或保持原样')
+    expect(realmPrompts[0]?.validate?.('')).toBeUndefined()
+    expect(realmPrompts[0]?.validate?.(' , , ')).toContain('有效的场域标识')
     expect(requests[0].url).toBe('/v1/credentials/guided-db')
     expect(requests[0].body).toEqual({
       kind: 'database',
@@ -565,12 +729,12 @@ describe('kioku cred set', () => {
         port: '5432',
         database: 'main',
         username: 'app',
-        password: 'GuidedSecretPass-5566',
+        password: 'demo-guided-pass-5',
       },
       allowedRealms: ['work'],
     })
     expect(out.read()).toContain('已创建加密凭据')
-    expect(out.read()).not.toContain('GuidedSecretPass-5566')
+    expect(out.read()).not.toContain('demo-guided-pass-5')
 
     // 取消引导时不发请求
     const cancelUi: PromptsUi = {
@@ -613,6 +777,35 @@ describe('kioku cred set', () => {
     expect(bareErr).toBeInstanceOf(UsageError)
     expect((bareErr as Error).message).not.toContain(leaked)
 
+    // 支持 -f=k=v；拼写错误的未知选项带 = 时绝不泄露等号后的密文，且过滤控制字符
+    const eqParsed = parseCredSetArgs(['my-cred', '-f=password=demo-eq-val'])
+    expect(eqParsed.fields.get('password')).toBe('demo-eq-val')
+
+    for (const badArg of [
+      `--filed=password=${leaked}`,
+      `--password=${leaked}`,
+      `--bad\nflag=${leaked}`,
+    ]) {
+      let unknownErr: unknown
+      try {
+        parseCredSetArgs(['my-cred', badArg])
+      } catch (err) {
+        unknownErr = err
+      }
+      expect(unknownErr).toBeInstanceOf(UsageError)
+      expect((unknownErr as Error).message).not.toContain(leaked)
+      expect((unknownErr as Error).message).not.toContain('\n')
+    }
+
+    let lsUnknownErr: unknown
+    try {
+      parseCredLsArgs([`--bogus=${leaked}\nline`])
+    } catch (err) {
+      lsUnknownErr = err
+    }
+    expect(lsUnknownErr).toBeInstanceOf(UsageError)
+    expect((lsUnknownErr as Error).message).toBe('不认识的选项 --bogus')
+
     expect(() => parseCredSetArgs(['my-cred', '--desc', 'a', '--clear-desc'])).toThrow(UsageError)
     expect(() => parseCredSetArgs(['my-cred', '--realm', 'work', '--unscoped'])).toThrow(UsageError)
     expect(() => parseCredSetArgs(['my-cred', '-f', 'a=1', '-f', 'a=2'])).toThrow(UsageError)
@@ -624,6 +817,13 @@ describe('kioku cred set', () => {
     )
     expect(() => parseCredSetArgs(['my-cred', '--field-stdin', 'a', '-f', 'b'])).toThrow(UsageError)
     expect(() => parseCredSetArgs(['my-cred', '--plain-field', 'host'])).toThrow(UsageError)
+
+    // --remove-field 与 --realm 超过 32 项前置校验
+    const manyRemoves = Array.from({ length: 33 }, (_, i) => `old_${i}`).join(',')
+    expect(() => parseCredSetArgs(['my-cred', '--remove-field', manyRemoves])).toThrow('最多 32 个')
+    const manyRealms = Array.from({ length: 33 }, (_, i) => `realm_${i}`).join(',')
+    expect(() => parseCredSetArgs(['my-cred', '--realm', manyRealms])).toThrow('最多 32 个')
+    expect(() => parseCredLsArgs(['--realm', manyRealms])).toThrow('最多 32 个')
 
     // 服务端报错里意外带回输入密文、访问密钥与控制字符：全部清洗遮蔽
     const secretVal = 'EchoedSecretValue-4242'
@@ -681,6 +881,16 @@ describe('kioku cred 主入口分发', () => {
       expect(stdout).toContain('用法：kioku cred')
       expect(stdout).toContain('kioku cred ls')
       expect(stdout).toContain('kioku cred set')
+
+      stdout = ''
+      expect(await main(['cred', 'ls', '--help'])).toBe(0)
+      expect(stdout).toContain('用法：kioku cred ls')
+      expect(stdout).not.toContain('用法：kioku cred set')
+
+      stdout = ''
+      expect(await main(['cred', 'set', '--help'])).toBe(0)
+      expect(stdout).toContain('用法：kioku cred set')
+      expect(stdout).not.toContain('用法：kioku cred ls')
 
       expect(await main(['cred'])).toBe(2)
       expect(stderr).toContain('请指定凭据操作：ls 或 set')

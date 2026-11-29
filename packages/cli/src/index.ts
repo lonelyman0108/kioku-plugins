@@ -3,7 +3,14 @@
 import { readFileSync } from 'node:fs'
 
 import { clean, CLEAN_USAGE } from './clean.ts'
-import { CRED_USAGE, credCommand } from './commands/cred.ts'
+import {
+  CRED_LS_USAGE,
+  CRED_SET_USAGE,
+  CRED_USAGE,
+  credCommand,
+  credLsCommand,
+  credSetCommand,
+} from './commands/cred.ts'
 import {
   CONNECT_USAGE,
   connectCommand,
@@ -202,7 +209,15 @@ export async function main(
     return 0
   }
   if (sub === 'run') return run(rest)
-  if (sub === 'cred') return guarded('cred', CRED_USAGE, (a) => credCommand(a), rest)
+  if (sub === 'cred') {
+    if (rest[0] === 'ls') {
+      return guarded('cred ls', CRED_LS_USAGE, (a) => credLsCommand(a), rest.slice(1))
+    }
+    if (rest[0] === 'set') {
+      return guarded('cred set', CRED_SET_USAGE, (a) => credSetCommand(a), rest.slice(1))
+    }
+    return guarded('cred', CRED_USAGE, (a) => credCommand(a), rest)
+  }
   if (sub === 'search') return guarded('search', SEARCH_USAGE, (a) => searchCommand(a), rest)
   if (sub === 'get') return guarded('get', GET_USAGE, (a) => getCommand(a), rest)
   if (sub === 'ls') return guarded('ls', LS_USAGE, (a) => lsCommand(a), rest)
