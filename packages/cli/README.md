@@ -79,7 +79,7 @@ kioku login codex --server-url https://kioku.example.com
 
 `kioku setup codex`、`kioku setup pi` 第一次配置时，在终端里提示输入访问密钥的地方直接回车，走的是同一个流程。已经配过的再运行 `setup`，直接回车是沿用上次的访问密钥；要换一个就运行 `kioku login`。
 
-- 确认之后如果这台机器没能把访问密钥写下（配置文件写不进去、中途断网），命令会提示去管理界面的「设置 → 连接与终端」吊销刚签发的那个，再重新运行：访问密钥只在签发时给一次。
+- 确认之后如果这台机器没能把访问密钥写下（配置文件写不进去、中途断网），命令会提示去管理界面的「设置 → 终端与密钥」吊销刚签发的那个，再重新运行：访问密钥只在签发时给一次。
 
 ## install
 
@@ -273,7 +273,7 @@ macOS 与 Linux 上各平台都用真实的模型实测过。Windows 上跑过�
 `kioku doctor claude-code`、`kioku doctor codex`、`kioku doctor gemini`、`kioku doctor agy`、`kioku doctor opencode`、`kioku doctor pi`、`kioku doctor hermes`、`kioku doctor openclaw`、`kioku doctor dsh`、`kioku doctor zcode` 读 `kioku setup` 写下的配置。别的情况下 `doctor` 与 `run` 从环境变量读：
 
 - `KIOKU_SERVER_URL`：例如 `https://kioku.example.com`，不带 `/v1`
-- `KIOKU_API_KEY`：在 Kioku 管理界面的「设置 → 连接与终端」签发的访问密钥；或者用 `KIOKU_API_KEY_FILE` 指向只含访问密钥的文件
+- `KIOKU_API_KEY`：在 Kioku 管理界面的「设置 → 终端与密钥」签发的访问密钥；或者用 `KIOKU_API_KEY_FILE` 指向只含访问密钥的文件
 
 在 Claude Code 里，插件在会话开始时已经配好这两项（或由 `kioku setup claude-code` 在传入 `--server-url` / 上述环境变量时写入 `~/.config/kioku/claude-code.json`）。`setup` 仅调整本机开关时不用这两项；写入凭证或环境文件时，也会从命令行参数或上述环境变量读取。
 

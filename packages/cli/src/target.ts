@@ -71,7 +71,7 @@ export async function resolveTarget(
     )
     if (family !== expectedFamily) {
       out.write(
-        `! 这个访问密钥的运行时不是 ${expectedFamily}，注入的内容不按 ${name} 的格式：在管理界面「设置 → 连接与终端」为 ${name} 另建一个访问密钥\n`,
+        `! 这个访问密钥的运行时不是 ${expectedFamily}，注入的内容不按 ${name} 的格式：在管理界面「设置 → 终端与密钥」为 ${name} 另建一个访问密钥\n`,
       )
     }
   }

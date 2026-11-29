@@ -74,7 +74,8 @@ export const USAGE = `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] 
 命令不经过 shell 直接执行。参数里写的 $变量 会被外层的 shell 提前展开成空值；
 要在参数里用变量，或者要用管道、重定向时，写成 sh -c '…'，整段用单引号，变量放在双引号里：
 
-  kioku run -e PGPASSWORD=pg-main-password -- psql -h db.example.com -U app
+  kioku run -e PGPASSWORD=pg-main#password -- psql -h db.example.com -U app
+  kioku run -e DB_HOST=pg-main#host -e PGPASSWORD=pg-main#password -- sh -c 'psql -h "$DB_HOST" -U app'
   kioku run -e TOKEN=github-token --purpose '查看 issue' -- sh -c 'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/issues'
 
 退出码与命令相同，命令被信号结束时 kioku 也以同一个信号结束；参数不对、取值失败时为 2。

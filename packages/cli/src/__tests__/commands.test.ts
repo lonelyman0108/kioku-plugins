@@ -326,6 +326,7 @@ describe('新管理子命令集', () => {
       'doctor',
       'local',
       'open',
+      'cred',
       'run',
     ]) {
       expect(help).toContain(cmd)

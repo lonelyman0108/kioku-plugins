@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs'
 
 import { clean, CLEAN_USAGE } from './clean.ts'
+import { CRED_USAGE, credCommand } from './commands/cred.ts'
 import {
   CONNECT_USAGE,
   connectCommand,
@@ -72,6 +73,7 @@ const OVERVIEW = `用法：kioku <子命令> [参数…]
   import      把客户端自带的本地长期记忆迁进 Kioku
   local       使用 Docker Compose 管理本机 Kioku 服务（up / down / status / logs）
   open        在默认浏览器中打开 Kioku 管理界面
+  cred        列出、创建或更新托管加密凭据（ls / set）
   run         向 Kioku 取凭据的值，放进环境变量交给命令
 
 常用全局参数：--version / -v 查看版本号，--help / -h 查看帮助。
@@ -101,6 +103,15 @@ const VALUE_FLAGS = new Set([
   '--valid-to',
   '--expected-version',
   '--kind',
+  '--label',
+  '--desc',
+  '--primary',
+  '--field',
+  '-f',
+  '--plain-field',
+  '--secret-field',
+  '--field-stdin',
+  '--remove-field',
   '--tail',
   '--lines',
   '-n',
@@ -191,6 +202,7 @@ export async function main(
     return 0
   }
   if (sub === 'run') return run(rest)
+  if (sub === 'cred') return guarded('cred', CRED_USAGE, (a) => credCommand(a), rest)
   if (sub === 'search') return guarded('search', SEARCH_USAGE, (a) => searchCommand(a), rest)
   if (sub === 'get') return guarded('get', GET_USAGE, (a) => getCommand(a), rest)
   if (sub === 'ls') return guarded('ls', LS_USAGE, (a) => lsCommand(a), rest)

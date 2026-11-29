@@ -941,7 +941,7 @@ describe('runTui 交互工作台状态流', () => {
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
     await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Claude Code'))
 
-    // 选中 Claude Code 按 o 打开设置 → 连接与终端页面
+    // 选中 Claude Code 按 o 打开设置 → 终端与密钥页面
     ttyIn.emit('keypress', 'o', { name: 'o' })
     await vi.waitFor(() => expect(opened[0]).toBe('https://kioku.example.com/settings/keys'))
 
