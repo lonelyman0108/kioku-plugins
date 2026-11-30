@@ -88,16 +88,17 @@ describe('客户端多形态检测（detection）', () => {
 
       const binDir = join(tmp, 'bin')
       writeExec(join(binDir, 'codex'))
+      if (process.platform === 'win32') {
+        writeBin(join(binDir, 'codex.cmd'), '@echo off\r\n')
+      }
       const withPath = { ...env, PATH: binDir }
-      expect(await detectPlatformPresence('codex', withPath, { platform: 'darwin' })).toMatchObject(
-        {
-          presence: 'installed',
-          surfaces: ['cli'],
-          hasCli: true,
-          resolvedCmd: 'codex',
-          cmdSource: 'cli',
-        },
-      )
+      expect(await detectPlatformPresence('codex', withPath)).toMatchObject({
+        presence: 'installed',
+        surfaces: ['cli'],
+        hasCli: true,
+        resolvedCmd: 'codex',
+        cmdSource: 'cli',
+      })
     })
 
     it('macOS ChatGPT.app：含 codex-cli 判桌面端+内置 CLI，纯聊天版绝不误判', async () => {
@@ -704,12 +705,18 @@ describe('客户端多形态检测（detection）', () => {
       const targetBin = join(tmp, 'opt', 'agy', 'server')
       writeExec(targetBin)
       const wrapper = join(tmp, '.gemini', 'antigravity', 'bin', 'agentapi')
-      writeExec(wrapper, `#!/bin/sh\nexec ${targetBin} "$@"\n`)
+      const execTarget = targetBin.startsWith('/') ? targetBin : `"${targetBin}"`
+      writeExec(wrapper, `#!/bin/sh\nexec ${execTarget} "$@"\n`)
       expect(await detectPlatformPresence('agy', env, { platform: 'linux' })).toMatchObject({
         presence: 'installed',
         surfaces: ['desktop'],
       })
       rmSync(targetBin)
+      expect(await detectPlatformPresence('agy', env, { platform: 'linux' })).toMatchObject({
+        presence: 'config-only',
+        surfaces: [],
+      })
+      writeExec(wrapper, '#!/bin/sh\nexec /nonexistent/kioku/agy-server "$@"\n')
       expect(await detectPlatformPresence('agy', env, { platform: 'linux' })).toMatchObject({
         presence: 'config-only',
         surfaces: [],
@@ -839,6 +846,9 @@ describe('跨模块集成：identity 会话自动识别、connect 不预选 conf
   it('status --json 透出 surfaces/cmdSource，文本输出展示多形态说明', async () => {
     const binDir = join(tmp, 'bin')
     writeExec(join(binDir, 'codex'))
+    if (process.platform === 'win32') {
+      writeBin(join(binDir, 'codex.cmd'), '@echo off\r\n')
+    }
     if (process.platform === 'darwin') {
       writeExec(
         join(
