@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { KiokuFailure, UsageError, readProfile } from '../core.ts'
+import { readCliPreferences, writeCliPreferences } from '../identity.ts'
 import { login } from '../login.ts'
 import { setup } from '../setup.ts'
 
@@ -323,6 +324,14 @@ describe('kioku login', () => {
     expect(await readProfile('claude-code', env)).toMatchObject({ url: base, key: KEY })
     const settings = JSON.parse(readFileSync(join(dir, 'claude', 'settings.json'), 'utf8'))
     expect(settings.autoMemoryEnabled).toBe(false)
+    expect(await readCliPreferences(env)).toEqual({ serverUrl: base })
+  })
+
+  it('未传 --server-url 时回退读取 cli.json 中的全局服务地址', async () => {
+    await writeCliPreferences({ serverUrl: base }, env)
+    const result = await run(['pi', '--no-browser'])
+    expect(result.code).toBe(0)
+    expect(await readProfile('pi', env)).toMatchObject({ url: base, key: KEY })
   })
 })
 
@@ -412,5 +421,15 @@ describe('kioku setup 没给访问密钥时改用浏览器授权', () => {
       }),
     ).rejects.toThrow('没有改动它')
     expect(called).toBe(0)
+  })
+
+  it('kioku setup 在未传 --server-url 时回退读取 cli.json 中的全局服务地址，成功后同步写入 cli.json', async () => {
+    await writeCliPreferences({ serverUrl: base }, env)
+    const res = await runSetup(['pi'], {
+      readKey: async () => KEY,
+      login: null,
+    })
+    expect(res.code).toBe(0)
+    expect(await readProfile('pi', env)).toMatchObject({ url: base, key: KEY })
   })
 })

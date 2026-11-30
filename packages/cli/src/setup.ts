@@ -1,7 +1,8 @@
 // kioku setup：把平台交给 Kioku 接管：停用自带长期记忆，并按平台写入服务地址与访问密钥。
 
 import { ensureNoConflicts } from './conflicts.ts'
-import { KiokuFailure, UsageError, plain } from './core.ts'
+import { KiokuFailure, UsageError, plain, serverUrlProblem } from './core.ts'
+import { rememberServerUrl } from './identity.ts'
 import { deviceLogin } from './login.ts'
 import { platformNames, PLATFORMS } from './platforms.ts'
 import { readSecret } from './secret.ts'
@@ -81,6 +82,7 @@ export async function setup(
     stdin = process.stdin,
     readKey = readSecret,
     skipConflicts = false,
+    hints,
     // 在终端里运行、没给访问密钥时可以改用浏览器授权；不在终端里（管道、agent 的命令）时没有；传 null 是明说不要
     login = process.stdin.isTTY ? browserLogin(out) : null,
   }: {
@@ -90,6 +92,7 @@ export async function setup(
     stdin?: Reader
     readKey?: (opts: { env: Env; canLogin?: boolean; hasSaved?: boolean }) => Promise<string>
     skipConflicts?: boolean
+    hints?: boolean
     login?: ((opts: { url: string; id: string }) => Promise<string>) | null
   } = {},
 ): Promise<number> {
@@ -110,5 +113,21 @@ export async function setup(
   if (!platform.setup) {
     throw new KiokuFailure(`平台 ${id} 不支持自动配置`)
   }
-  return platform.setup(options, { env, out, cwd, readKey, plain, login })
+  const code = await platform.setup(options, {
+    env,
+    out,
+    cwd,
+    readKey,
+    plain,
+    login,
+    ...(hints !== undefined ? { hints } : {}),
+  })
+  if (code === 0 && !dryRun && !undo) {
+    const saved = await Promise.resolve(platform.readConfig?.(env)).catch(() => null)
+    const configuredUrl = saved?.url ?? (options.serverUrl?.trim().replace(/\/+$/, '') || undefined)
+    if (configuredUrl && !serverUrlProblem(configuredUrl)) {
+      await rememberServerUrl(configuredUrl, env).catch(() => {})
+    }
+  }
+  return code
 }

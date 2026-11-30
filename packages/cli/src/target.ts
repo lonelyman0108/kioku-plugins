@@ -1,16 +1,50 @@
 // kioku setup 给各平台定下要用的服务地址与访问密钥：这次给的优先，没给的沿用上次写下的；
 // 先看格式，再连一次 Kioku 核对，都过了才轮到各平台去写文件
 
+import { join } from 'node:path'
+
 import { whoami } from './api.ts'
 import {
   KiokuFailure,
   UsageError,
   keyFormatError,
   plain as defaultPlain,
+  profileDir,
   readProfile,
   serverUrlProblem,
 } from './core.ts'
+import { readText } from './files.ts'
 import type { Env, SavedProfile, SetupIo, SetupOptions } from './types.ts'
+
+// 解析 CLI 偏好目录（cli.json 所在目录）：
+// 优先 KIOKU_CONFIG_DIR → XDG_CONFIG_HOME/kioku → HOME|USERPROFILE/.config/kioku；
+// 仅在真实 process.env 且以上均未设置时回退 profileDir(env)，避免精简测试 env 误读写本机配置。
+export function cliConfigDir(env: Env = process.env): string | null {
+  const explicit = env.KIOKU_CONFIG_DIR?.trim()
+  if (explicit) return explicit
+  const xdg = env.XDG_CONFIG_HOME?.trim()
+  if (xdg) return join(xdg, 'kioku')
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim()
+  if (home) return join(home, '.config', 'kioku')
+  return env === process.env ? profileDir(env) : null
+}
+
+async function readRememberedServerUrl(env: Env): Promise<string | null> {
+  const dir = cliConfigDir(env)
+  if (!dir) return null
+  const raw = await readText(join(dir, 'cli.json')).catch(() => null)
+  if (!raw || !raw.trim()) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const value = (parsed as Record<string, unknown>).serverUrl
+    if (typeof value !== 'string') return null
+    const clean = value.trim().replace(/\/+$/, '')
+    return clean && !serverUrlProblem(clean) ? clean : null
+  } catch {
+    return null
+  }
+}
 
 // 服务地址：这次给的、环境变量里的、上次写下的，依次取；没有、格式不对时抛错
 export function resolveServerUrl(
@@ -37,9 +71,11 @@ export async function resolveTarget(
 ): Promise<{ url: string; key: string; saved: SavedProfile | null }> {
   const { env, out, readKey, plain, login, beforeLogin, readSaved } = io
   const formatPlain = plain ?? defaultPlain
-  // 上次写下的：平台有自己放的地方时由它读（readSaved），否则读 kioku setup 写的那个文件
+  // 上次写下的：平台有自己放的地方时由它读（readSaved），否则读 kioku setup 写的那个文件；
+  // 若本平台尚未保存地址，回退读取 cli.json 中记住的全局服务地址
   const saved = readSaved ? await readSaved() : await readProfile(id, env).catch(() => null)
-  const url = resolveServerUrl(options, env, saved)
+  const fallbackUrl = saved?.url ?? (await readRememberedServerUrl(env))
+  const url = resolveServerUrl(options, env, fallbackUrl ? { url: fallbackUrl } : null)
   // 已经有上次写下的访问密钥时，提示里直接回车是沿用它；没有时直接回车才是改用浏览器授权
   const hasSaved = Boolean(saved?.key)
   const canLogin = Boolean(login) && !hasSaved

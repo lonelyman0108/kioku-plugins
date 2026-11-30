@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,7 +17,13 @@ import {
   searchCommand,
 } from '../commands/memory.ts'
 import { KiokuFailure, UsageError, writeProfile } from '../core.ts'
-import { resolveIdentity, writeCliPreferences } from '../identity.ts'
+import {
+  cliConfigDir,
+  readCliPreferences,
+  rememberServerUrl,
+  resolveIdentity,
+  writeCliPreferences,
+} from '../identity.ts'
 import { importMemories } from '../import.ts'
 import { main } from '../index.ts'
 import type { Env } from '../types.ts'
@@ -420,8 +426,15 @@ function captureOut() {
 }
 
 describe('身份自动解析与切换（identity）', () => {
-  it('支持显式 --platform、环境变量与唯一本机配置自动识别', async () => {
-    await expect(resolveIdentity({ env })).rejects.toThrow(KiokuFailure)
+  it('支持显式 --platform、环境变量与唯一本机配置自动识别，并区分两态未配置提示', async () => {
+    await expect(resolveIdentity({ env })).rejects.toThrow(
+      '尚未配置 Kioku 服务与客户端：运行 kioku 完成配置',
+    )
+
+    await writeCliPreferences({ serverUrl: base }, env)
+    await expect(resolveIdentity({ env })).rejects.toThrow(
+      `已设置服务地址（${base}），但尚未接入客户端：运行 kioku 或 kioku connect 完成授权`,
+    )
 
     await writeProfile('pi', { url: base, key: KEY }, env)
     const single = await resolveIdentity({ env })
@@ -446,6 +459,35 @@ describe('身份自动解析与切换（identity）', () => {
       env: { ...env, KIOKU_SERVER_URL: base, KIOKU_API_KEY: KEY },
     })
     expect(byEnv.source).toBe('env')
+  })
+
+  it('cliConfigDir 严格按显式目录与 env 家目录解析，精简 env 不回落到本机默认配置', async () => {
+    const customDir = join(dir, 'custom-cfg')
+    const xdgDir = join(dir, 'xdg')
+    const isolatedHome = join(dir, 'isolated-home')
+
+    expect(
+      cliConfigDir({ KIOKU_CONFIG_DIR: customDir, XDG_CONFIG_HOME: xdgDir, HOME: isolatedHome }),
+    ).toBe(customDir)
+    expect(cliConfigDir({ XDG_CONFIG_HOME: xdgDir, HOME: isolatedHome })).toBe(
+      join(xdgDir, 'kioku'),
+    )
+    expect(cliConfigDir({ HOME: isolatedHome })).toBe(join(isolatedHome, '.config', 'kioku'))
+    expect(cliConfigDir({ USERPROFILE: isolatedHome })).toBe(join(isolatedHome, '.config', 'kioku'))
+    expect(cliConfigDir(process.env)).toBeTruthy()
+
+    // 精简 env 未设任何目录变量时返回 null，不读取也不写入本机真实 cli.json
+    const minimalEnv: Env = { HERMES_HOME: join(dir, 'hermes') }
+    expect(cliConfigDir(minimalEnv)).toBeNull()
+    expect(await readCliPreferences(minimalEnv)).toEqual({})
+    await rememberServerUrl(base, minimalEnv)
+    expect(await readCliPreferences(minimalEnv)).toEqual({})
+
+    // 仅设 env.HOME 时读写落在 env.HOME/.config/kioku/cli.json
+    const homeOnlyEnv: Env = { HOME: isolatedHome }
+    await rememberServerUrl(base, homeOnlyEnv)
+    expect(existsSync(join(isolatedHome, '.config', 'kioku', 'cli.json'))).toBe(true)
+    expect(await readCliPreferences(homeOnlyEnv)).toEqual({ serverUrl: base })
   })
 })
 

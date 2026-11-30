@@ -1,10 +1,10 @@
 // 插件自动安装、版本升级、安全卸载与连通性握手（whoami + MCP tools/list）
 
 import { readFileSync } from 'node:fs'
-import { cp, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { agyHome, bundledAgyDir } from './agy.ts'
+import { agyHome, bundledAgyDir, clearAgyPluginConfig, ensureAgyPluginEnabled } from './agy.ts'
 import { whoami } from './api.ts'
 import {
   capture,
@@ -15,10 +15,18 @@ import {
   profileDir,
   writeToolCache,
 } from './core.ts'
+import {
+  detectPlatformPresence,
+  formatPlatformCmd,
+  hasExplicitOrHostHome,
+  resolvePlatformCommand,
+  resolvePlatformCommandDetailed,
+  userHomeOf,
+} from './detection.ts'
+import { existingDshProfiles, installedProfiles } from './dsh.ts'
 import { hasInlineSecret, readSettings, safeWrite, serialize } from './files.ts'
-import { bundledGeminiDir } from './gemini.ts'
+import { bundledGeminiDir, geminiHome } from './gemini.ts'
 import { OPENCODE_PLUGIN, opencodeHome } from './opencode.ts'
-import { resolvePlatformCommand } from './panel.ts'
 import { PLATFORMS } from './platforms.ts'
 import type { Env, TargetConfig, WhoamiResponse } from './types.ts'
 import { stripAnsi } from './ui/width.ts'
@@ -110,7 +118,7 @@ async function copyBundledAgy({
   env: Env
   upgrade?: boolean
 }): Promise<PluginInstallResult> {
-  return copyManagedBundle({
+  const res = await copyManagedBundle({
     srcDir: bundledAgyDir(),
     targetDir: join(agyHome(env), 'plugins', 'kioku'),
     label: ' Antigravity 插件',
@@ -118,6 +126,21 @@ async function copyBundledAgy({
     upgrade,
     keepManual: true,
   })
+  const reenabled = await ensureAgyPluginEnabled(env).catch(() => false)
+  if (reenabled) {
+    if (res.status === 'already') {
+      return {
+        id: 'agy',
+        status: upgrade ? 'upgraded' : 'installed',
+        message: '已重新启用 Antigravity 插件（已解除 config.json 中的禁用状态）',
+      }
+    }
+    return {
+      ...res,
+      message: `${res.message}（并已在 config.json 中启用）`,
+    }
+  }
+  return res
 }
 
 export async function persistentGeminiDir(env: Env): Promise<string> {
@@ -149,7 +172,22 @@ export async function removeManagedAgyPlugin({ env }: { env: Env }): Promise<boo
   const marker = await readManagedMarker(targetDir)
   if (!marker) return false
   await rm(targetDir, { recursive: true, force: true })
+  await clearAgyPluginConfig(env).catch(() => {})
   return true
+}
+
+async function isGeminiLinkedTo(env: Env, targetDir: string): Promise<boolean> {
+  try {
+    const [linkedReal, targetReal] = await Promise.all([
+      realpath(join(geminiHome(env), 'extensions', 'kioku')),
+      realpath(targetDir),
+    ])
+    return process.platform === 'win32'
+      ? linkedReal.toLowerCase() === targetReal.toLowerCase()
+      : linkedReal === targetReal
+  } catch {
+    return false
+  }
 }
 
 async function runCliSteps(
@@ -177,7 +215,7 @@ export async function installPlugin(
   }
 
   const currentStatus = await platform.status({ env, cwd }).catch(() => ({ plugin: null }))
-  if (currentStatus.plugin === true && !upgrade && id !== 'agy') {
+  if (currentStatus.plugin === true && !upgrade && id !== 'agy' && id !== 'dsh') {
     return { id, status: 'already', message: `${platform.name} 插件已安装` }
   }
 
@@ -209,27 +247,66 @@ export async function installPlugin(
         )
         upgradedFiles++
       }
+      // 清理 OpenCode 本地旧版 npm 插件缓存，确保桌面端与 CLI 重启后拉取最新版本
+      let clearedCache = false
+      const cacheBase =
+        env.XDG_CACHE_HOME || (hasExplicitOrHostHome(env) ? join(userHomeOf(env), '.cache') : null)
+      if (cacheBase) {
+        const cachePkgDir = join(
+          cacheBase,
+          'opencode',
+          'node_modules',
+          '@kioku-memory',
+          'plugin-opencode',
+        )
+        const cacheStat = await lstat(cachePkgDir).catch(() => null)
+        if (cacheStat?.isDirectory()) {
+          const cachedLifecycle = await readFile(
+            join(cachePkgDir, 'lib', 'lifecycle.mjs'),
+            'utf8',
+          ).catch(() => null)
+          const cachedPkg = await readFile(join(cachePkgDir, 'package.json'), 'utf8')
+            .then((raw) => JSON.parse(raw) as { version?: unknown })
+            .catch(() => null)
+          const isOld =
+            (cachedLifecycle !== null && !cachedLifecycle.includes('deviceKeyOf')) ||
+            (typeof cachedPkg?.version === 'string' && cachedPkg.version !== CLI_VERSION)
+          if (upgradedFiles > 0 || isOld) {
+            await rm(cachePkgDir, { recursive: true, force: true }).catch(() => {})
+            clearedCache = true
+          }
+        }
+      }
       if (upgradedFiles > 0) {
         return {
           id,
           status: 'upgraded',
-          message: `已更新 ${upgradedFiles} 处 OpenCode 插件配置为 ${OPENCODE_PLUGIN}`,
+          message: `已更新 ${upgradedFiles} 处 OpenCode 插件配置为 ${OPENCODE_PLUGIN}${clearedCache ? '，并已清理旧缓存' : ''}`,
+        }
+      }
+      if (clearedCache) {
+        return {
+          id,
+          status: 'upgraded',
+          message: '已清理旧版 OpenCode 插件缓存，重启 OpenCode（桌面端或 CLI）后将自动拉取最新版',
         }
       }
     }
+    const commands = platform.install.commands.filter((cmd) => cmd !== 'opencode')
     return {
       id,
       status: currentStatus.plugin ? 'already' : 'manual',
       message: currentStatus.plugin
-        ? 'OpenCode 已在 opencode.json 中登记插件'
+        ? 'OpenCode 已在 opencode.json 中登记插件（重启桌面端或 CLI 生效）'
         : '运行 kioku connect opencode（或 kioku setup opencode）自动写入 opencode.json',
-      commands: platform.install.commands,
+      ...(commands.length ? { commands } : {}),
       after: platform.install.after,
     }
   }
 
   if (id === 'claude-code') {
-    const bin = resolvePlatformCommand(id, env) ?? platform.command(env)
+    const detailed = resolvePlatformCommandDetailed(id, env)
+    const bin = detailed?.cmd ?? platform.command(env)
     const steps = upgrade
       ? [
           ['plugin', 'marketplace', 'update'],
@@ -247,42 +324,104 @@ export async function installPlugin(
         message: `${upgrade ? '已更新' : '已安装'} Claude Code 插件`,
       }
     }
+    const presence = await detectPlatformPresence(id, env)
+    const isAppOrIde = presence.surfaces.includes('desktop') || presence.surfaces.includes('ide')
+    const commands = upgrade
+      ? ['/plugin marketplace update', '/plugin update kioku@kioku']
+      : platform.install.commands
     return {
       id,
       status: 'manual',
       message: res.found
-        ? '未能自动安装 Claude Code 插件，请在 Claude Code 会话内手动安装'
-        : '未找到 claude 命令，请在 Claude Code 会话内运行以下命令',
-      commands: platform.install.commands,
+        ? `未能自动${upgrade ? '更新' : '安装'} Claude Code 插件，请在 Claude Code 会话内手动执行`
+        : isAppOrIde
+          ? '未找到可执行 claude 命令，请在 Claude Code（IDE 扩展或桌面端 Code 标签页）会话内运行以下命令'
+          : '未找到 claude 命令，请在 Claude Code 会话内运行以下命令',
+      commands,
       after: platform.install.after,
     }
   }
 
   if (id === 'codex') {
-    const bin = resolvePlatformCommand(id, env) ?? platform.command(env)
-    const steps = upgrade
-      ? [
-          ['plugin', 'marketplace', 'update'],
-          ['plugin', 'add', 'kioku@kioku'],
-        ]
-      : [
+    const detailed = resolvePlatformCommandDetailed(id, env)
+    const bin = detailed?.cmd ?? platform.command(env)
+    const displayCmd = formatPlatformCmd(id, env)
+    let ok = false
+    let found = false
+    if (hasCommand(bin, env)) {
+      found = true
+      if (upgrade) {
+        const upNamed = await capture(bin, ['plugin', 'marketplace', 'upgrade', 'kioku'], env, {
+          timeout: 60_000,
+        })
+        if (!upNamed.found) {
+          found = false
+        } else {
+          let mpOk = upNamed.ok
+          if (!mpOk) {
+            const upAll = await capture(bin, ['plugin', 'marketplace', 'upgrade'], env, {
+              timeout: 60_000,
+            })
+            mpOk = upAll.ok
+          }
+          if (mpOk) {
+            const added = await capture(bin, ['plugin', 'add', 'kioku@kioku'], env, {
+              timeout: 60_000,
+            })
+            ok = added.ok
+          }
+        }
+      } else {
+        const mpAdd = await capture(
+          bin,
           ['plugin', 'marketplace', 'add', 'lonelyman0108/kioku-plugins'],
-          ['plugin', 'add', 'kioku@kioku'],
-        ]
-    const res = await runCliSteps(bin, steps, env)
-    if (res.ok) {
+          env,
+          { timeout: 60_000 },
+        )
+        if (!mpAdd.found) {
+          found = false
+        } else {
+          // 市场已存在时 marketplace add 可能返回非 0，继续尝试 plugin add
+          const added = await capture(bin, ['plugin', 'add', 'kioku@kioku'], env, {
+            timeout: 60_000,
+          })
+          ok = added.ok
+        }
+      }
+    }
+    if (ok) {
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新' : '已安装'} Codex 插件（打开 Codex 在 /hooks 中信任钩子）`,
+        message: `${upgrade ? '已更新' : '已安装'} Codex 插件（打开 Codex 在 /hooks 或桌面端 Settings > Hooks 中信任钩子）`,
         after: platform.install.after,
       }
     }
+    const presence = await detectPlatformPresence(id, env)
+    const commands = upgrade
+      ? [`${displayCmd} plugin marketplace upgrade kioku`, `${displayCmd} plugin add kioku@kioku`]
+      : [
+          `${displayCmd} plugin marketplace add lonelyman0108/kioku-plugins`,
+          `${displayCmd} plugin add kioku@kioku`,
+        ]
+    const embeddedPrefix =
+      detailed?.embeddedSurface === 'ide'
+        ? '通过 IDE 扩展内置 Codex CLI'
+        : '通过桌面端内置 Codex CLI'
+    const message = found
+      ? detailed?.source === 'embedded'
+        ? `未能${embeddedPrefix} 自动${upgrade ? '更新' : '安装'}插件，请手动运行`
+        : `未能自动${upgrade ? '更新' : '安装'} Codex 插件，手动运行`
+      : presence.surfaces.includes('desktop')
+        ? '未找到可用的 codex 命令（桌面端未检出内置 CLI），请安装 Codex CLI 后手动运行'
+        : presence.surfaces.includes('ide')
+          ? '未找到可用的 codex 命令（IDE 扩展未检出内置 CLI），请安装 Codex CLI 后手动运行'
+          : '未找到 codex 命令，手动运行'
     return {
       id,
       status: 'manual',
-      message: res.found ? '未能自动安装 Codex 插件，手动运行' : '未找到 codex 命令，手动运行',
-      commands: platform.install.commands,
+      message,
+      commands,
       after: platform.install.after,
     }
   }
@@ -296,6 +435,13 @@ export async function installPlugin(
         id,
         status: upgrade ? 'upgraded' : 'installed',
         message: `${upgrade ? '已重新链接' : '已链接'} Gemini CLI 扩展（${plain(targetDir)}）`,
+      }
+    }
+    if (upgrade && (await isGeminiLinkedTo(env, targetDir))) {
+      return {
+        id,
+        status: 'upgraded',
+        message: `已原地更新 Gemini CLI 扩展（${plain(targetDir)}）`,
       }
     }
     const quotedTarget = /\s/.test(targetDir) ? `"${targetDir}"` : targetDir
@@ -351,10 +497,15 @@ export async function installPlugin(
         message: `${upgrade ? '已更新' : '已安装'} Hermes 记忆提供方`,
       }
     }
+    const presence = await detectPlatformPresence(id, env)
     return {
       id,
       status: 'manual',
-      message: res.found ? '未能自动安装 Hermes 插件，手动运行' : '未找到 hermes 命令，手动运行',
+      message: res.found
+        ? '未能自动安装 Hermes 插件，手动运行'
+        : presence.surfaces.includes('desktop')
+          ? '未找到 hermes 命令（Hermes 桌面端安装记忆提供方需使用 hermes CLI，安装后手动运行）'
+          : '未找到 hermes 命令，手动运行',
       commands: platform.install.commands,
       after: platform.install.after,
     }
@@ -385,12 +536,15 @@ export async function installPlugin(
         message: `${upgrade ? '已更新' : '已安装'} OpenClaw 插件${restartNote}`,
       }
     }
+    const presence = await detectPlatformPresence(id, env)
     return {
       id,
       status: 'manual',
       message: installRes.found
         ? '未能自动安装 OpenClaw 插件，手动运行'
-        : '未找到 openclaw 命令，手动运行',
+        : presence.surfaces.includes('desktop')
+          ? '未找到 openclaw 命令（OpenClaw 桌面端需通过 openclaw 命令行安装插件，安装后手动运行）'
+          : '未找到 openclaw 命令，手动运行',
       commands: platform.install.commands,
       after: platform.install.after,
     }
@@ -407,12 +561,18 @@ export async function installPlugin(
       'zcode plugins enable kioku@kioku',
     ]
     if (!hasCommand(bin, env)) {
+      const presence = await detectPlatformPresence(id, env)
+      const isDesktop = presence.surfaces.includes('desktop')
       return {
         id,
         status: 'manual',
-        message: '未找到 zcode 命令，手动运行',
+        message: isDesktop
+          ? `未找到 zcode 命令（已准备本地插件目录 ${safeTarget}）：可在 ZCode 桌面端插件市场添加该本地路径并启用 kioku，或安装 zcode CLI 后手动运行`
+          : '未找到 zcode 命令，手动运行',
         commands: manualCommands,
-        after: platform.install.after,
+        after: isDesktop
+          ? `纯桌面端可在 ZCode「插件市场」添加本地路径 ${safeTarget} 安装并启用 kioku@kioku；${platform.install.after}`
+          : `也可在 ZCode 桌面端插件市场添加本地路径 ${safeTarget} 安装并启用 kioku；${platform.install.after}`,
       }
     }
     await capture(bin, ['plugins', 'marketplace', 'remove', 'kioku'], env, { timeout: 30_000 })
@@ -467,12 +627,91 @@ export async function installPlugin(
     }
   }
 
-  // DeepSeek Harness 需要用户指定目标 profile（如 web / tui）
+  // DeepSeek Harness 按 profile 隔离：优先自动适配已存在的 profile 与桌面端 desktop profile
+  const [existing, installed, presence] = await Promise.all([
+    existingDshProfiles(env),
+    installedProfiles(env),
+    detectPlatformPresence(id, env),
+  ])
+  const hasDesktop = presence.surfaces.includes('desktop') || existing.includes('desktop')
+  const desired = [...new Set([...existing, ...(hasDesktop ? ['desktop'] : [])])]
+  const targets = upgrade
+    ? installed.length
+      ? installed
+      : desired
+    : desired.filter((name) => !installed.includes(name))
+
+  if (!upgrade && desired.length > 0 && targets.length === 0) {
+    return {
+      id,
+      status: 'already',
+      message: `DeepSeek Harness 插件已安装（profile：${installed.map(plain).join('、')}）`,
+    }
+  }
+
+  const bin = resolvePlatformCommand(id, env)
+  const commandsFor = (profiles: string[]) =>
+    profiles.length
+      ? profiles.map(
+          (p) => `dsh plugin --profile ${plain(p)} add github:lonelyman0108/kioku-plugins`,
+        )
+      : platform.install.commands
+
+  if (bin && targets.length && hasCommand(bin, env)) {
+    const succeeded: string[] = []
+    const failed: string[] = []
+    for (const profileName of targets) {
+      const res = await capture(
+        bin,
+        ['plugin', '--profile', profileName, 'add', 'github:lonelyman0108/kioku-plugins'],
+        env,
+        { timeout: 120_000 },
+      )
+      if (res.ok) succeeded.push(profileName)
+      else failed.push(profileName)
+    }
+    if (!failed.length) {
+      return {
+        id,
+        status: upgrade ? 'upgraded' : 'installed',
+        message: `${upgrade ? '已更新' : '已安装'} DeepSeek Harness 插件（profile：${succeeded.map(plain).join('、')}）`,
+      }
+    }
+    const desktopFailed = failed.includes('desktop')
+    const doneNote = succeeded.length ? `（已完成：${succeeded.map(plain).join('、')}）` : ''
+    const lockHint = desktopFailed
+      ? '；若桌面端正在运行，请先退出 DeepSeek Harness 桌面端后重试'
+      : ''
+    return {
+      id,
+      status: 'manual',
+      message: `未能自动${upgrade ? '更新' : '安装'} DeepSeek Harness 的 ${failed.map(plain).join('、')} profile 插件${doneNote}${lockHint}`,
+      commands: commandsFor(failed),
+      after: desktopFailed
+        ? '请先退出 DeepSeek Harness 桌面端，运行上述命令后重启生效'
+        : platform.install.after,
+    }
+  }
+
+  if (!bin && hasDesktop) {
+    return {
+      id,
+      status: 'manual',
+      message:
+        '未找到 dsh 命令，请在 DeepSeek Harness 桌面端菜单点击「Manage dsh Command…」安装命令行后，退出桌面端再运行',
+      commands: commandsFor(targets.length ? targets : ['desktop']),
+      after:
+        '桌面端使用 desktop profile（执行前请先退出桌面端避免锁冲突），CLI 使用 web、tui 等 profile',
+    }
+  }
+
   return {
     id,
     status: 'manual',
-    message: 'DeepSeek Harness 需按 profile 分别安装扩展，请在要使用的 profile 上运行',
-    commands: platform.install.commands,
+    message: !bin
+      ? '未找到 dsh 命令，请安装 dsh 后在目标 profile 上运行'
+      : 'DeepSeek Harness 需按 profile 分别安装扩展，请在要使用的 profile 上运行',
+    commands: commandsFor(targets),
     after: platform.install.after,
   }
 }

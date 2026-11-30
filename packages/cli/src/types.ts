@@ -3,7 +3,9 @@
 export type Env = Record<string, string | undefined>
 
 export type PlatformPresence = 'installed' | 'config-only' | 'absent'
-export type PlatformInstallKind = 'cli' | 'desktop' | 'ide'
+export type PlatformSurface = 'cli' | 'desktop' | 'ide'
+export type PlatformInstallKind = PlatformSurface
+export type PlatformCommandSource = 'cli' | 'embedded'
 
 export interface Writer {
   write(chunk: string | Uint8Array): unknown

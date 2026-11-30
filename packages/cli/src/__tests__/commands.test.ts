@@ -1,9 +1,10 @@
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   connectCommand,
@@ -13,8 +14,9 @@ import {
   upgradeCommand,
 } from '../commands/manage.ts'
 import { statusCommand } from '../commands/status.ts'
-import { readProfile, readToolCacheSync, writeProfile } from '../core.ts'
+import { KiokuFailure, UsageError, readProfile, readToolCacheSync, writeProfile } from '../core.ts'
 import { doctor } from '../doctor.ts'
+import { readCliPreferences } from '../identity.ts'
 import { main } from '../index.ts'
 import { installPlugin } from '../installer.ts'
 import { PLATFORMS } from '../platforms.ts'
@@ -238,6 +240,8 @@ describe('新管理子命令集', () => {
     })
     expect(discCode).toBe(0)
     expect(discOut).toContain('已移除托管安装的 Antigravity 插件目录')
+    expect(discOut).not.toContain('若需卸载插件目录')
+    expect(discOut).not.toContain('kioku disconnect agy')
     expect(await readProfile('agy', env)).toBeNull()
     expect(existsSync(join(dir, 'agy', 'plugins', 'kioku'))).toBe(false)
     expect(JSON.parse(readFileSync(join(dir, 'agy', 'mcp_config.json'), 'utf8'))).toEqual({})
@@ -331,5 +335,136 @@ describe('新管理子命令集', () => {
     ]) {
       expect(help).toContain(cmd)
     }
+  })
+
+  it('未配置服务地址时 status / open 给出配置引导与 KIOKU_URL 提示，connect <平台> 在 TTY 下交互询问地址', async () => {
+    const envWithWrongVar = { ...env, KIOKU_URL: base }
+
+    let statusOut = ''
+    expect(
+      await statusCommand([], {
+        env: envWithWrongVar,
+        cwd: dir,
+        out: { write: (c) => (statusOut += c), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(statusOut).toContain('尚未配置服务地址')
+    expect(statusOut).toContain('运行 kioku 进入控制台配置')
+    expect(statusOut).toContain('kioku local up')
+    expect(statusOut).toContain('检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL')
+
+    await expect(
+      openCommand([], { env: envWithWrongVar, out: { write: () => true }, open: () => {} }),
+    ).rejects.toThrow(/运行 kioku 设置服务地址.*检测到环境变量 KIOKU_URL/)
+
+    // 非 TTY 指定平台且无服务地址仍抛 UsageError
+    await expect(
+      connectCommand(['agy'], {
+        env,
+        cwd: dir,
+        stdin: { isTTY: false } as never,
+        out: { isTTY: false, write: () => true },
+      }),
+    ).rejects.toThrow(UsageError)
+
+    // TTY 指定平台且无服务地址时交互式提示输入地址并写入 cli.json
+    const ttyIn = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      isRaw: false,
+      setRawMode: vi.fn((mode: boolean) => {
+        ttyIn.isRaw = mode
+      }),
+      resume: vi.fn(),
+      pause: vi.fn(),
+      async *[Symbol.asyncIterator](): AsyncGenerator<Buffer | string> {},
+    })
+    let ttyOutText = ''
+    const ttyOut = {
+      isTTY: true,
+      columns: 96,
+      write: (chunk: string | Uint8Array) => {
+        ttyOutText += String(chunk)
+        return true
+      },
+    }
+
+    const connectPromise = connectCommand(['agy', '--no-browser'], {
+      env: envWithWrongVar,
+      cwd: dir,
+      stdin: ttyIn as never,
+      out: ttyOut,
+      sleep: async () => {},
+      now: () => 0,
+      open: () => {},
+    })
+
+    await vi.waitFor(() => expect(ttyOutText).toContain('Kioku 的服务地址'))
+    expect(ttyOutText).toContain('检测到环境变量 KIOKU_URL')
+    for (const ch of base) {
+      ttyIn.emit('keypress', ch, { name: ch })
+    }
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+
+    expect(await connectPromise).toBe(0)
+    expect(await readCliPreferences(envWithWrongVar)).toEqual({ serverUrl: base })
+    expect(await readProfile('agy', envWithWrongVar)).toMatchObject({ url: base, key: KEY })
+  })
+
+  it('kioku connect 遇非法 KIOKU_SERVER_URL：非 TTY 立即报错，TTY 先展示提示并询问地址再选平台', async () => {
+    const badEnv = { ...env, KIOKU_SERVER_URL: 'ftp://bad.example.com' }
+
+    // 非 TTY 下立即按格式错误失败，不静默回退
+    await expect(
+      connectCommand(['agy'], {
+        env: badEnv,
+        cwd: dir,
+        stdin: { isTTY: false } as never,
+        out: { isTTY: false, write: () => true },
+      }),
+    ).rejects.toThrow(KiokuFailure)
+
+    // TTY 下先展示环境变量警告并询问服务地址，确认后再进入平台多选
+    const ttyIn = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      isRaw: false,
+      setRawMode: vi.fn((mode: boolean) => {
+        ttyIn.isRaw = mode
+      }),
+      resume: vi.fn(),
+      pause: vi.fn(),
+      async *[Symbol.asyncIterator](): AsyncGenerator<Buffer | string> {},
+    })
+    let ttyOutText = ''
+    const ttyOut = {
+      isTTY: true,
+      columns: 96,
+      write: (chunk: string | Uint8Array) => {
+        ttyOutText += String(chunk)
+        return true
+      },
+    }
+
+    const connectPromise = connectCommand([], {
+      env: badEnv,
+      cwd: dir,
+      stdin: ttyIn as never,
+      out: ttyOut,
+      sleep: async () => {},
+      now: () => 0,
+      open: () => {},
+    })
+
+    await vi.waitFor(() => expect(ttyOutText).toContain('Kioku 的服务地址'))
+    expect(ttyOutText).toContain('环境变量 KIOKU_SERVER_URL 格式有误')
+    expect(ttyOutText).not.toContain('接入哪些平台')
+
+    for (const ch of base) {
+      ttyIn.emit('keypress', ch, { name: ch })
+    }
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+
+    await vi.waitFor(() => expect(ttyOutText).toContain('接入哪些平台'))
+    ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+    expect(await connectPromise).toBe(0)
   })
 })

@@ -1,8 +1,5 @@
 // kioku setup 与 kioku doctor 认得的平台：命令行位置、配置目录、状态读取、接入与巡检。
 
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-
 import { agyHome, inspectAgy, preflightAgy, setupAgy, statusAgy } from './agy.ts'
 import {
   claudeHome,
@@ -23,7 +20,7 @@ import {
   setupHermes,
   statusHermes,
 } from './hermes.ts'
-import { inspectOpenclaw, setupOpenclaw, statusOpenclaw } from './openclaw.ts'
+import { inspectOpenclaw, openclawHome, setupOpenclaw, statusOpenclaw } from './openclaw.ts'
 import {
   inspectOpenCode,
   opencodeHome,
@@ -42,7 +39,7 @@ const claudeCode: PlatformDescriptor = {
   home: claudeHome,
   status: statusClaudeCode,
   install: {
-    where: '在 Claude Code 里',
+    where: '在 Claude Code 会话（终端 / IDE 扩展 / 桌面端 Code 标签页）里',
     commands: ['/plugin install kioku --marketplace lonelyman0108/kioku-plugins'],
     after:
       '地址与访问密钥已写入 ~/.config/kioku/claude-code.json（也可在 /plugin 里另填），新开会话生效',
@@ -66,9 +63,10 @@ const codex: PlatformDescriptor = {
       'codex plugin marketplace add lonelyman0108/kioku-plugins',
       'codex plugin add kioku@kioku',
     ],
-    after: '打开 codex，在 /hooks 里信任 kioku 的三个钩子，新开会话生效',
+    after:
+      '打开 Codex，在 /hooks（桌面端在 Settings > Hooks）里信任 kioku 的三个钩子，新开会话生效',
   },
-  detect: () => false,
+  detect: (env: Env) => Boolean(env.CODEX_THREAD_ID),
   readConfig: (env: Env) => readProfile('codex', env),
   setup: setupCodex,
   preflight: preflightCodex,
@@ -113,7 +111,7 @@ const openclaw: PlatformDescriptor = {
   name: 'OpenClaw',
   runtimeFamily: 'openclaw',
   command: (env: Env) => env.KIOKU_OPENCLAW_BIN || 'openclaw',
-  home: (env: Env) => join(env.OPENCLAW_HOME || homedir(), '.openclaw'),
+  home: openclawHome,
   status: statusOpenclaw,
   install: {
     commands: ['openclaw plugins install npm:@kioku-memory/openclaw', 'openclaw gateway restart'],
@@ -134,7 +132,8 @@ const dsh: PlatformDescriptor = {
   status: statusDsh,
   install: {
     commands: ['dsh plugin --profile <profile> add github:lonelyman0108/kioku-plugins'],
-    after: '<profile> 换成要用的 profile（web、tui 这些各装一次），重启 dsh 生效',
+    after:
+      '<profile> 换成要用的 profile（桌面端用 desktop，CLI 用 web、tui 等各装一次），重启 dsh 生效',
   },
   detect: () => false,
   readConfig: (env: Env) => readProfile('dsh', env),

@@ -10,6 +10,7 @@ import { assertServerSupported } from './api.ts'
 import { ensureNoConflicts } from './conflicts.ts'
 import { configure, orphanHint } from './connect.ts'
 import { KiokuFailure, UsageError, fetchFailure, isRedirect, plain, redirectError } from './core.ts'
+import { readCliPreferences, rememberServerUrl } from './identity.ts'
 import { platformNames, PLATFORMS } from './platforms.ts'
 import { startDeviceAuthWait, type DeviceWaitHandle } from './prompts.ts'
 import { resolveServerUrl } from './target.ts'
@@ -535,7 +536,12 @@ export async function login(
   const options = parseLoginArgs(argv)
   const platform = PLATFORMS[options.platform]
   const saved = await Promise.resolve(platform.readConfig?.(env)).catch(() => null)
-  const url = resolveServerUrl(options, env, saved)
+  const prefs = saved?.url ? null : await readCliPreferences(env).catch(() => null)
+  const url = resolveServerUrl(
+    options,
+    env,
+    saved ?? (prefs?.serverUrl ? { url: prefs.serverUrl } : null),
+  )
   // 申请之前先看这个平台的配置写不写得进去、有没有冲突：访问密钥只在签发时给一次
   await platform.preflight?.({ env, cwd })
   const conflictStatus = await ensureNoConflicts(options.platform, platform.name, {
@@ -552,7 +558,9 @@ export async function login(
   )
   // 拿到的访问密钥交给这个平台的 setup：核对、写文件都照它的规矩
   try {
-    return await configure(options.platform, { url, key }, { env, out, cwd }, { hints: true })
+    const code = await configure(options.platform, { url, key }, { env, out, cwd }, { hints: true })
+    if (code === 0) await rememberServerUrl(url, env).catch(() => {})
+    return code
   } catch (err) {
     if (!(err instanceof KiokuFailure)) throw err
     // 访问密钥已经签发、却没有写下来：说清楚，别让它悄悄留着

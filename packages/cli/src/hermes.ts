@@ -4,10 +4,10 @@
 // 不自己动它的 YAML
 
 import { stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { KiokuFailure, capture, keyFormatError, serverUrlProblem } from './core.ts'
+import { KiokuFailure, capture, keyFormatError, plain, serverUrlProblem } from './core.ts'
+import { resolvePlatformCommand, userHomeOf } from './detection.ts'
 import { readText, safeWrite } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type {
@@ -36,7 +36,7 @@ const URL_KEY = 'KIOKU_SERVER_URL'
 const API_KEY = 'KIOKU_API_KEY'
 
 export function hermesHome(env: Env): string {
-  return env.HERMES_HOME || join(homedir(), '.hermes')
+  return env.HERMES_HOME || join(userHomeOf(env), '.hermes')
 }
 
 // .env 里的一行「名字=值」。值两边成对的引号去掉；没加引号的值后面的「 # 注释」不算值。不是这种行时为 null
@@ -99,7 +99,8 @@ export function withEnv(text: string | null, values: Record<string, string | nul
 
 // 调 hermes 命令。找不到这个命令时返回 null；失败（含超时）时抛 KiokuFailure（不带输出：里面可能有别的配置）
 async function hermes(env: Env, args: string[]): Promise<string | null> {
-  const result = await capture(env.KIOKU_HERMES_BIN || 'hermes', args, env, { timeout: 30_000 })
+  const bin = resolvePlatformCommand('hermes', env) ?? (env.KIOKU_HERMES_BIN || 'hermes')
+  const result = await capture(bin, args, env, { timeout: 30_000 })
   if (!result.found) return null
   if (!result.ok) throw new KiokuFailure(`hermes ${args.slice(0, 3).join(' ')} 没有成功`)
   return result.stdout
@@ -140,6 +141,55 @@ async function applySettings(
   }
 }
 
+function parseYamlScalar(raw: string): string {
+  const trimmed = raw.trim()
+  const quoted = /^(["'])(.*)\1(?:\s+#.*)?$/.exec(trimmed)
+  if (quoted) return quoted[2]
+  return trimmed.replace(/\s+#.*$/, '').trim()
+}
+
+interface HermesDiskMemory {
+  provider: string
+  memoryEnabled: string | undefined
+  userProfileEnabled: string | undefined
+  cfgFile: string
+}
+
+// 没有 hermes 命令时只读回退解析 ~/.hermes/config.yaml 的 memory 段，避免纯桌面端全部无法判断
+async function readHermesDiskMemory(env: Env): Promise<HermesDiskMemory | null> {
+  const cfgFile = join(hermesHome(env), 'config.yaml')
+  const text = await readText(cfgFile).catch(() => null)
+  if (text === null) return null
+  let inMemory = false
+  let blockIndent: number | null = null
+  let provider = ''
+  let memoryEnabled: string | undefined
+  let userProfileEnabled: string | undefined
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue
+    const indent = line.length - line.trimStart().length
+    const trimmed = line.trim()
+    if (!inMemory) {
+      if (indent === 0 && /^memory\s*:\s*(?:#.*)?$/.test(trimmed)) {
+        inMemory = true
+      }
+      continue
+    }
+    if (indent === 0) break
+    if (blockIndent === null) blockIndent = indent
+    if (indent !== blockIndent) continue
+    const match = /^([A-Za-z0-9_]+)\s*:\s*(.*)$/.exec(trimmed)
+    if (!match) continue
+    const [, key, rawVal] = match
+    const val = parseYamlScalar(rawVal)
+    if (key === 'provider') provider = val
+    else if (key === 'memory_enabled') memoryEnabled = val
+    else if (key === 'user_profile_enabled') userProfileEnabled = val
+  }
+  if (!inMemory) return null
+  return { provider, memoryEnabled, userProfileEnabled, cfgFile }
+}
+
 function manual(out: Writer, settings: [string, string][], state: 'no-hermes' | 'failed'): void {
   out.write(
     state === 'no-hermes'
@@ -147,6 +197,11 @@ function manual(out: Writer, settings: [string, string][], state: 'no-hermes' | 
       : 'Hermes 的配置没有改成（它的命令失败了，或者这份安装的配置是托管的），这几项要自己处理：\n',
   )
   for (const [key, value] of settings) out.write(`  hermes config set ${key} ${value || '""'}\n`)
+  if (state === 'no-hermes') {
+    out.write(
+      '（如仅安装 Hermes 桌面端，可在桌面端设置中调整，或编辑 ~/.hermes/config.yaml 的 memory 段）\n',
+    )
+  }
 }
 
 async function installed(env: Env): Promise<boolean> {
@@ -250,7 +305,29 @@ export async function inspectHermes(
 
   const provider = await configValue(env, 'memory.provider')
   if (provider === null) {
-    note('没有找到 hermes 命令，无法查看它的配置：用 hermes memory status 看')
+    const disk = await readHermesDiskMemory(env)
+    if (!disk) {
+      note('没有找到 hermes 命令，无法查看它的配置：用 hermes memory status 看')
+      return
+    }
+    note(
+      `没有找到 hermes 命令，以下状态从 ${plain(disk.cfgFile)} 只读解析（也可在 Hermes 桌面端设置中调整）`,
+    )
+    if (disk.provider === 'kioku') ok('Hermes 选的记忆提供方是 kioku')
+    else {
+      warn(
+        'Hermes 现在选的记忆提供方不是 kioku：运行 kioku setup hermes，或在桌面端设置 / config.yaml 调整',
+      )
+    }
+    const builtin: string[] = []
+    if (!/^false$/i.test(disk.memoryEnabled ?? '')) builtin.push('MEMORY.md')
+    if (!/^false$/i.test(disk.userProfileEnabled ?? '')) builtin.push('USER.md')
+    if (builtin.length) {
+      warn(
+        `Hermes 内置的 ${builtin.join('、')} 还开着，会和 Kioku 各记一份：运行 kioku setup hermes，或在 config.yaml 关掉`,
+      )
+    } else ok('Hermes 内置的记忆文件已停用')
+    note('只在本机的会话里生效；消息网关来的会话里不注入、不上报、不给工具')
     return
   }
   const flags: [string | null | undefined, string][] = [
@@ -276,11 +353,20 @@ export async function inspectHermes(
 }
 
 // 给向导的面板：记忆提供方装没装；自带的记忆停没停（选的是 kioku、内置的两份都关了才算停了；
-// 没有 hermes 命令、命令失败时为 null）
+// 没有 hermes 命令时回退只读解析 config.yaml，均无或命令失败时为 null）
 export async function statusHermes({ env }: { env: Env }): Promise<PlatformStatus> {
   const plugin = await installed(env)
   const provider = await configValue(env, 'memory.provider')
-  if (provider === null || provider === undefined) return { plugin, memory: null }
+  if (provider === undefined) return { plugin, memory: null }
+  if (provider === null) {
+    const disk = await readHermesDiskMemory(env)
+    if (!disk) return { plugin, memory: null }
+    const off =
+      disk.provider === 'kioku' &&
+      /^false$/i.test(disk.memoryEnabled ?? '') &&
+      /^false$/i.test(disk.userProfileEnabled ?? '')
+    return { plugin, memory: off ? 'off' : 'on' }
+  }
   const flags = [
     await configValue(env, 'memory.memory_enabled'),
     await configValue(env, 'memory.user_profile_enabled'),

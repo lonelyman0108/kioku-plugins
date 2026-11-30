@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
@@ -22,7 +30,7 @@ import {
 } from '../core.ts'
 import { doctor } from '../doctor.ts'
 import { installPlugin } from '../installer.ts'
-import { detectLegacyPlugin } from '../legacy.ts'
+import { detectLegacyPlugin, removeLegacySource } from '../legacy.ts'
 import { actionsFor, scan } from '../panel.ts'
 import type { Env } from '../types.ts'
 
@@ -583,5 +591,77 @@ describe('旧版插件、市场来源与缓存识别及 kioku migrate 流程', (
     expect(execOut).toContain('✓ 已签发新访问密钥')
     expect((await readProfile('opencode', env))?.key).toBe(NEW_KEY)
     expect((await readProfile('agy', env))?.key).toBe(OLD_KEY)
+  })
+
+  it('detectLegacyPlugin 与 removeLegacySource(codex)：扫 config.toml 市场段、.agents/plugins/marketplace.json 与 cache 旧插件，降级命令使用内嵌路径', async () => {
+    mkdirSync(join(dir, 'codex', 'plugins', 'cache', 'kioku', 'kioku', '0.5.0', 'lib'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(dir, 'codex', 'config.toml'),
+      '[marketplaces.kioku]\nsource = "lonelyman0108/kioku"\n',
+    )
+    writeFileSync(
+      join(dir, 'codex', 'plugins', 'cache', 'kioku', 'kioku', '0.5.0', 'lib', 'lifecycle.mjs'),
+      'export const TIMEOUTS = {}\n',
+    )
+    mkdirSync(join(dir, '.agents', 'plugins'), { recursive: true })
+    writeFileSync(
+      join(dir, '.agents', 'plugins', 'marketplace.json'),
+      JSON.stringify({ name: 'kioku-local', repo: 'lonelyman0108/kioku' }),
+    )
+
+    const found = await detectLegacyPlugin('codex', { env, cwd: dir })
+    expect(found.legacySource).toContain('lonelyman0108/kioku')
+    expect(found.legacyMarketplaces).toEqual(['kioku', 'kioku-local'])
+    expect(found.outdatedPlugin).toBe('重构前的 Codex 插件')
+
+    if (process.platform === 'darwin') {
+      const embedded = join(
+        dir,
+        'Applications',
+        'ChatGPT.app',
+        'Contents',
+        'Resources',
+        'codex-cli',
+        'bin',
+        'codex',
+      )
+      mkdirSync(dirname(embedded), { recursive: true })
+      writeFileSync(embedded, '#!/bin/sh\nexit 1\n', 'utf8')
+      chmodSync(embedded, 0o755)
+      const removed = await removeLegacySource('codex', found, {
+        env: { ...env, PATH: '' },
+        cwd: dir,
+      })
+      expect(removed.removed).toBe(false)
+      expect(removed.manualCommands[0]).toBe(`"${embedded}" plugin marketplace remove kioku`)
+    }
+  })
+
+  it('removeLegacySource(opencode)：含明文凭据的 opencode.json 写回时不留 .kioku-backup 备份', async () => {
+    const ocDir = join(dir, 'opencode')
+    mkdirSync(ocDir, { recursive: true })
+    const ocFile = join(ocDir, 'opencode.json')
+    writeFileSync(
+      ocFile,
+      JSON.stringify(
+        {
+          plugin: ['@kioku-memory/plugin-opencode@0.5.0'],
+          provider: { openai: { options: { api_key: 'sk-test-inline-secret' } } },
+        },
+        null,
+        2,
+      ),
+    )
+    const found = await detectLegacyPlugin('opencode', { env, cwd: dir })
+    expect(found.legacySource).toContain('0.5.0')
+
+    const res = await removeLegacySource('opencode', found, { env, cwd: dir })
+    expect(res.removed).toBe(true)
+    expect(JSON.parse(readFileSync(ocFile, 'utf8')).plugin).toEqual([
+      '@kioku-memory/plugin-opencode',
+    ])
+    expect(existsSync(`${ocFile}.kioku-backup`)).toBe(false)
   })
 })

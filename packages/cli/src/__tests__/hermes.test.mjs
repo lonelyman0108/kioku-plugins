@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { doctor } from '../doctor.ts'
 import { fakeCommand, mode } from '../../../core/lib/__tests__/fakeCommand.mjs'
 import { KiokuFailure } from '../core.ts'
+import { statusHermes } from '../hermes.ts'
 import { setup } from '../setup.ts'
 
 const KEY = 'kioku_test_key'
@@ -81,7 +82,15 @@ if (action === 'set') { data[key] = value; fs.writeFileSync(file, JSON.stringify
 else if (action === 'get') console.log('some banner\\n' + (data[key] ?? ''))
 `,
   )
-  env = { HERMES_HOME: home, KIOKU_HERMES_BIN: bin, PATH: process.env.PATH }
+  env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    KIOKU_CONFIG_DIR: join(dir, 'kioku-config'),
+    KIOKU_APP_DIRS: '',
+    HERMES_HOME: home,
+    KIOKU_HERMES_BIN: bin,
+    PATH: process.env.PATH,
+  }
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -297,5 +306,23 @@ describe('kioku doctor hermes', () => {
     const result = await run(doctor, ['hermes'])
     expect(result.text).toContain('没有找到 hermes 命令')
     expect(result.code).toBe(0)
+  })
+
+  it('无 hermes 命令但存在 config.yaml 时只读解析 memory 段状态与诊断', async () => {
+    await run(setup, ['hermes', '--server-url', base])
+    env.KIOKU_HERMES_BIN = join(dir, 'no-such-hermes')
+    mkdirSync(join(home, 'plugins', 'kioku'), { recursive: true })
+    writeFileSync(join(home, 'plugins', 'kioku', 'plugin.yaml'), 'name: kioku\n')
+    writeFileSync(
+      join(home, 'config.yaml'),
+      'memory:\n  provider: kioku\n  memory_enabled: false\n  user_profile_enabled: false\n',
+    )
+
+    expect(await statusHermes({ env })).toEqual({ plugin: true, memory: 'off' })
+    const doc = await run(doctor, ['hermes'])
+    expect(doc.code).toBe(0)
+    expect(doc.text).toContain('只读解析')
+    expect(doc.text).toContain('✓ Hermes 选的记忆提供方是 kioku')
+    expect(doc.text).toContain('✓ Hermes 内置的记忆文件已停用')
   })
 })

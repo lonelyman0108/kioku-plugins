@@ -43,7 +43,13 @@ import {
   waitUntil,
 } from '../local.ts'
 import { openBrowser } from '../login.ts'
-import { defaultServerUrl, scanPlatform } from '../panel.ts'
+import {
+  defaultServerUrl,
+  effectivePresence,
+  formatPlatformSurfaces,
+  scanPlatform,
+  serverEnvHint,
+} from '../panel.ts'
 import { platformNames, PLATFORMS } from '../platforms.ts'
 import { isCancel, loadPrompts } from '../prompts.ts'
 import { setup } from '../setup.ts'
@@ -132,37 +138,75 @@ export async function connectCommand(
   const interactive = Boolean(stdin?.isTTY && out?.isTTY)
 
   let ids = options.platforms
-  let url: string | null = options.serverUrl
-    ? resolveServerUrl(options, env, null)
-    : (env.KIOKU_SERVER_URL ?? '').trim().replace(/\/+$/, '') || (await defaultServerUrl(env))
+  let url: string | null = null
+  let suggestedUrl: string | undefined
+  if (options.serverUrl) {
+    url = resolveServerUrl(options, env, null)
+  } else {
+    const rawEnvUrl = (env.KIOKU_SERVER_URL ?? '').trim().replace(/\/+$/, '')
+    const envUrlProblem = rawEnvUrl ? serverUrlProblem(rawEnvUrl) : null
+    if (rawEnvUrl && !envUrlProblem) {
+      url = rawEnvUrl
+    } else if (rawEnvUrl && envUrlProblem) {
+      if (!interactive) throw new KiokuFailure(envUrlProblem)
+      suggestedUrl = (await defaultServerUrl(env)) ?? undefined
+    } else {
+      url = await defaultServerUrl(env)
+    }
+  }
 
+  let ui: Awaited<ReturnType<typeof loadPrompts>> = null
   if (!ids.length) {
     if (!interactive) {
       throw new UsageError(`要指定要接入的客户端（${platformNames()}），或在终端里运行以交互选择`)
     }
-    const ui = await loadPrompts({ input: stdin, output: out, env })
+    ui = await loadPrompts({ input: stdin, output: out, env })
     if (!ui) throw new KiokuFailure('交互式向导不可用')
-    if (!url) {
+  }
+
+  if (!url && interactive) {
+    ui ??= await loadPrompts({ input: stdin, output: out, env })
+    if (ui) {
+      const envHint = serverEnvHint(env)
+      if (envHint) ui.log.warn(envHint)
       const entered = await ui.text({
         message: 'Kioku 的服务地址',
         placeholder: 'https://kioku.example.com',
+        ...(suggestedUrl ? { initialValue: suggestedUrl } : {}),
         validate: (v) => serverUrlProblem((v ?? '').trim().replace(/\/+$/, '')) ?? undefined,
       })
       if (isCancel(entered)) return 0
       url = String(entered).trim().replace(/\/+$/, '')
     }
+  }
+
+  if (!ids.length && ui) {
     const rows = await Promise.all(
       Object.keys(PLATFORMS).map((id) => scanPlatform(id, { env, cwd, url })),
     )
     const candidates = rows.filter((r) => !(r.connection === 'ok' && !r.otherServer))
     const picked = await ui.multiselect({
       message: '接入哪些平台',
-      options: (candidates.length ? candidates : rows).map((r) => ({
-        value: r.id,
-        label: r.name,
-        hint: r.present ? undefined : '本机未检测到',
-      })),
-      initialValues: rows.filter((r) => r.present && r.connection !== 'ok').map((r) => r.id),
+      options: (candidates.length ? candidates : rows).map((r) => {
+        const presence = effectivePresence(r)
+        const surfaceText = presence === 'installed' ? formatPlatformSurfaces(r) : null
+        const hint =
+          presence === 'installed'
+            ? surfaceText && surfaceText !== 'CLI'
+              ? surfaceText
+              : undefined
+            : presence === 'config-only'
+              ? '仅发现配置，未找到程序'
+              : '本机未检测到'
+        return {
+          value: r.id,
+          label: r.name,
+          ...(hint ? { hint } : {}),
+        }
+      }),
+      initialValues: rows
+        .filter((r) => effectivePresence(r) === 'installed' && r.connection !== 'ok')
+        .map((r) => r.id),
       required: true,
     })
     if (isCancel(picked) || !picked.length) return 0
@@ -309,6 +353,7 @@ export async function disconnectCommand(
     cwd,
     stdin,
     skipConflicts: true,
+    hints: false,
     login: null,
   })
   if (!dryRun && platform === 'agy') {
@@ -422,7 +467,11 @@ export async function openCommand(
     undefined
   const resolved = (url || (await defaultServerUrl(env))) ?? ''
   if (!resolved) {
-    throw new KiokuFailure('没有找到 Kioku 服务地址：用 --server-url 指定，或先运行 kioku connect')
+    const envHint = serverEnvHint(env)
+    const suffix = envHint ? `（${envHint}）` : ''
+    throw new KiokuFailure(
+      `尚未配置 Kioku 服务地址：运行 kioku 设置服务地址、用 --server-url 指定，或先运行 kioku connect${suffix}`,
+    )
   }
   const problem = serverUrlProblem(resolved)
   if (problem) throw new KiokuFailure(problem)

@@ -4,11 +4,11 @@
 
 import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { plain, profileDir, profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
+import { userHomeOf } from './detection.ts'
 import { type JsonSettings, readSettings } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
@@ -16,7 +16,7 @@ import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } fro
 export function zcodeHome(env: Env): string {
   if (env.ZCODE_HOME) return env.ZCODE_HOME
   if (env.ZCODE_DATA_BASE_DIR) return env.ZCODE_DATA_BASE_DIR
-  return join(env.HOME || env.USERPROFILE || homedir(), '.zcode')
+  return join(userHomeOf(env), '.zcode')
 }
 
 export function zcodeConfigFile(env: Env): string {
@@ -97,9 +97,9 @@ function zcodeInstallHint(env: Env): string {
   const persistent = join(profileDir(env), 'plugins', 'zcode')
   if (existsSync(join(persistent, 'marketplace.json'))) {
     const quoted = /\s/.test(persistent) ? `"${persistent}"` : persistent
-    return `运行 kioku connect zcode 自动启用，或手动运行：\n  zcode plugins marketplace add ${plain(quoted)}\n  zcode plugins install kioku@kioku\n  zcode plugins enable kioku@kioku`
+    return `运行 kioku connect zcode 自动启用，在 ZCode 桌面端插件市场添加本地路径 ${plain(persistent)}，或手动运行：\n  zcode plugins marketplace add ${plain(quoted)}\n  zcode plugins install kioku@kioku\n  zcode plugins enable kioku@kioku`
   }
-  return '运行 kioku connect zcode 自动安装并启用插件（或克隆 lonelyman0108/kioku-plugins 后对 plugins/zcode 执行 zcode plugins marketplace add / install / enable）'
+  return '运行 kioku connect zcode 自动安装并启用插件（纯桌面端也可在 ZCode 插件市场添加本地插件目录，或克隆 lonelyman0108/kioku-plugins 后对 plugins/zcode 执行 zcode plugins marketplace add / install / enable）'
 }
 
 export async function setupZcode(options: SetupOptions, io: SetupIo): Promise<number> {
@@ -116,7 +116,7 @@ export async function setupZcode(options: SetupOptions, io: SetupIo): Promise<nu
     await rm(join(profileDir(env), 'zcode-state'), { recursive: true, force: true }).catch(() => {})
     if (await zcodePluginActive(env)) {
       out.write(
-        '插件要另外卸载：zcode plugins uninstall kioku@kioku && zcode plugins marketplace remove kioku\n',
+        '插件要另外卸载：zcode plugins uninstall kioku@kioku && zcode plugins marketplace remove kioku（纯桌面端可在 ZCode 插件管理界面卸载）\n',
       )
     } else if (await removeManagedZcodeBundleIfUnused(env)) {
       out.write(`已清理托管的 ZCode 插件缓存目录 ${join(profileDir(env), 'plugins', 'zcode')}\n`)

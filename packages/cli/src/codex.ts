@@ -6,7 +6,6 @@
 // 注释会被它挪到别的段后面
 
 import { readdir, rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -19,6 +18,7 @@ import {
   shownUrl,
   writeProfile,
 } from './core.ts'
+import { formatPlatformCmd, userHomeOf } from './detection.ts'
 import { hasInlineSecret, readText, safeWrite } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
@@ -27,7 +27,7 @@ const SERVER = 'mcp_servers.kioku'
 const MARKETPLACE = 'lonelyman0108/kioku-plugins'
 
 export function codexHome(env: Env): string {
-  return env.CODEX_HOME || join(homedir(), '.codex')
+  return env.CODEX_HOME || join(userHomeOf(env), '.codex')
 }
 
 // TOML 的基本字符串：反斜杠与双引号要转义。地址与访问密钥都只有可见的 ASCII 字符
@@ -200,17 +200,20 @@ function shown(url: string): string {
   }
 }
 
-const NEXT_STEPS = `接下来在 Codex 这一边：
-  1. codex plugin marketplace add ${MARKETPLACE}
-  2. codex plugin add kioku@kioku
-  3. 打开 codex，在 /hooks 里信任 kioku 的三个钩子（没信任过的钩子不会运行）
+function nextSteps(cmd: string): string {
+  return `接下来在 Codex 这一边：
+  1. ${cmd} plugin marketplace add ${MARKETPLACE}
+  2. ${cmd} plugin add kioku@kioku
+  3. 打开 Codex，在 /hooks（桌面端在 Settings > Hooks）里信任 kioku 的三个钩子（没信任过的钩子不会运行）
 `
+}
 
 async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<number> {
   const file = join(codexHome(env), 'config.toml')
   const text = await readText(file)
   const found = scanConfig(text)
   const profile = profileFile('codex', env)
+  const cmd = formatPlatformCmd('codex', env)
   if (!found.owned.length) out.write(`${file} 里没有 Kioku 的 MCP 服务，不用改\n`)
   else {
     out.write(`${file}\n  ${SERVER}：去掉\n`)
@@ -227,8 +230,8 @@ async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<nu
     if (await removeProfile('codex', env)) out.write(`已删掉 ${profile}\n`)
     await removePendingTurns(env)
   }
-  out.write('Codex 自带的 Memories 没有重新打开：要用的话运行 codex features enable memories\n')
-  out.write('插件要另外卸载：codex plugin remove kioku@kioku\n')
+  out.write(`Codex 自带的 Memories 没有重新打开：要用的话运行 ${cmd} features enable memories\n`)
+  out.write(`插件要另外卸载：${cmd} plugin remove kioku@kioku（重启 Codex 或桌面端后生效）\n`)
   return 0
 }
 
@@ -236,6 +239,7 @@ export async function setupCodex(options: SetupOptions, io: SetupIo): Promise<nu
   const { env, out } = io
   if (options.undo) return undo(options, io)
   const file = join(codexHome(env), 'config.toml')
+  const cmd = formatPlatformCmd('codex', env)
 
   const checkSupported = (parsed: ReturnType<typeof scanConfig>) => {
     if (!parsed.unsupported) return
@@ -285,10 +289,12 @@ export async function setupCodex(options: SetupOptions, io: SetupIo): Promise<nu
   if (!sameProfile) await writeProfile('codex', { url, key }, env)
   if (found.memoriesUnknown) {
     out.write(
-      `! ${file} 里 features 的写法认不出来，没有核对 Memories：运行 codex features disable memories 关掉它\n`,
+      `! ${file} 里 features 的写法认不出来，没有核对 Memories：运行 ${cmd} features disable memories 关掉它\n`,
     )
   }
-  out.write(`Codex 已配好，新开会话生效。\n${found.plugin || io.hints === false ? '' : NEXT_STEPS}`)
+  out.write(
+    `Codex 已配好，重启 Codex（或新开会话）生效。\n${found.plugin || io.hints === false ? '' : nextSteps(cmd)}`,
+  )
   return 0
 }
 
@@ -309,6 +315,7 @@ export async function inspectCodex(
   const file = join(codexHome(env), 'config.toml')
   const found = scanConfig(await readText(file))
   const profile = await readProfile('codex', env).catch(() => null)
+  const cmd = formatPlatformCmd('codex', env)
   if (!profile) {
     warn('没有 kioku setup codex 写下的地址与访问密钥，钩子不会生效：运行 kioku setup codex')
   }
@@ -325,13 +332,15 @@ export async function inspectCodex(
   if (found.plugin) ok('Codex 的 kioku 插件已启用')
   else {
     warn(
-      `Codex 的 kioku 插件没有启用：codex plugin marketplace add ${MARKETPLACE}，再 codex plugin add kioku@kioku`,
+      `Codex 的 kioku 插件没有启用：${cmd} plugin marketplace add ${MARKETPLACE}，再 ${cmd} plugin add kioku@kioku`,
     )
   }
-  note('钩子要在 Codex 的 /hooks 里信任过才会运行，这里无法检测')
+  note('钩子要在 Codex 的 /hooks（桌面端在 Settings > Hooks）里信任过才会运行，这里无法检测')
 
   if (found.memoriesUnknown && !found.memories) {
-    warn(`${file} 里 features 的写法认不出来，没有核对 Memories：用 codex features list 看它开没开`)
+    warn(
+      `${file} 里 features 的写法认不出来，没有核对 Memories：用 ${cmd} features list 看它开没开`,
+    )
   } else if (found.memories?.value) {
     warn('Codex 自带的 Memories 开着，会和 Kioku 各记一份：运行 kioku setup codex 关掉它')
   } else ok('Codex 自带的 Memories 没有启用')

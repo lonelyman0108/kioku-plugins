@@ -6,6 +6,7 @@ import { lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
+import { hasExplicitOrHostHome, userHomeOf } from './detection.ts'
 import type { Env } from './types.ts'
 
 // 与服务端 contracts 的上限一致
@@ -281,10 +282,12 @@ async function claudeCode({
   path?: string
   client?: string
 }): Promise<SourceReadResult> {
+  if (path === undefined && !env.CLAUDE_CONFIG_DIR && !hasExplicitOrHostHome(env)) {
+    return { root: join('.claude', 'projects'), found: false, entries: [] }
+  }
+  const home = userHomeOf(env)
   // 先变成绝对路径：相对路径取上一级的名字会取到 . 或 ..
-  const root = resolve(
-    path ?? join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects'),
-  )
+  const root = resolve(path ?? join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects'))
   const info =
     path !== undefined ? await lstat(root).catch(() => null) : await stat(root).catch(() => null)
   if (!info?.isDirectory()) return { root, found: false, entries: [] }
@@ -299,14 +302,14 @@ async function claudeCode({
     }
   }
   const projects: Array<{ name: string; rawDir: string; dir: string }> = direct
-    ? [{ name: claudeProjectName(basename(dirname(root))), rawDir: root, dir: root }]
+    ? [{ name: claudeProjectName(basename(dirname(root)), home), rawDir: root, dir: root }]
     : (
         await Promise.all(
           (await readdir(root).catch(() => [] as string[])).sort().map(async (name) => {
             const projDir = join(root, name)
             const memDir = join(projDir, 'memory')
             if (!(await isRealDir(projDir)) || !(await isRealDir(memDir))) return null
-            return { name: claudeProjectName(name), rawDir: name, dir: memDir }
+            return { name: claudeProjectName(name, home), rawDir: name, dir: memDir }
           }),
         )
       ).filter((item): item is { name: string; rawDir: string; dir: string } => item !== null)
@@ -435,7 +438,12 @@ function hermes({
   path?: string
   client?: string
 }): Promise<SourceReadResult> {
-  const root = resolve(path ?? join(env.HERMES_HOME || join(homedir(), '.hermes'), 'memories'))
+  if (path === undefined && !env.HERMES_HOME && !hasExplicitOrHostHome(env)) {
+    return Promise.resolve({ root: join('.hermes', 'memories'), found: false, entries: [] })
+  }
+  const root = resolve(
+    path ?? join(env.HERMES_HOME || join(userHomeOf(env), '.hermes'), 'memories'),
+  )
   return fromFiles(root, [
     {
       file: 'MEMORY.md',
@@ -461,7 +469,10 @@ async function openclaw({
   path?: string
   client?: string
 }): Promise<SourceReadResult> {
-  const root = resolve(path ?? join(env.OPENCLAW_HOME || homedir(), '.openclaw', 'workspace'))
+  if (path === undefined && !env.OPENCLAW_HOME && !hasExplicitOrHostHome(env)) {
+    return { root: join('.openclaw', 'workspace'), found: false, entries: [] }
+  }
+  const root = resolve(path ?? join(env.OPENCLAW_HOME || userHomeOf(env), '.openclaw', 'workspace'))
   const notes = join(root, 'memory')
   const daily: SourceFileSpec[] = ((await isRealDir(notes)) ? await markdownFiles(notes) : [])
     // 一天可以有几个：2026-11-10.md，或者带后缀的 2026-11-10-<名字>.md

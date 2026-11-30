@@ -5,14 +5,17 @@ import { UsageError, plain, shownUrl } from '../core.ts'
 import {
   defaultServerUrl,
   effectivePresence,
+  formatPlatformSurfaces,
   platformDetails,
   scan,
+  serverEnvHint,
   type PanelState,
   type PlatformRow,
 } from '../panel.ts'
 import type { Env, Writer } from '../types.ts'
 import { osc8Link } from '../ui/clipboard.ts'
 import { createTheme, renderBox } from '../ui/theme.ts'
+import { wrapWidth } from '../ui/width.ts'
 
 export const STATUS_USAGE = `用法：kioku status [--server-url <地址>] [--json]
 
@@ -36,11 +39,24 @@ export function parseStatusArgs(argv: string[]): { serverUrl?: string; json: boo
   return options
 }
 
-function serverLines(state: PanelState, out: Writer & { isTTY?: boolean }, env: Env): string[] {
+function serverLines(
+  state: PanelState,
+  out: Writer & { isTTY?: boolean },
+  env: Env,
+  contentWidth: number,
+): string[] {
   const theme = createTheme({ stream: out, env })
   const { server } = state
   if (!server) {
-    return [`${theme.warn('!')} 尚未配置服务器地址（运行 kioku connect 或传入 --server-url）`]
+    const lines = wrapWidth(
+      `${theme.warn('!')} 尚未配置服务地址（运行 kioku 进入控制台配置、kioku local up 本机启动，或传入 --server-url）`,
+      contentWidth,
+    )
+    const envHint = serverEnvHint(env)
+    if (envHint) {
+      lines.push(...wrapWidth(`  ${theme.warn(`! ${envHint}`)}`, contentWidth))
+    }
+    return lines
   }
   const urlShown = osc8Link(shownUrl(server.url), shownUrl(server.url), { stream: out, env })
   if (!server.reachable) {
@@ -90,8 +106,13 @@ function platformSummaryLines(
       lines.push(
         `${theme.bold(row.name)}  ${headBadge}${details.facts.length ? ` · ${details.facts.join(' · ')}` : ''}`,
       )
-      if (details.details.length) {
-        lines.push(`  ${theme.muted(details.details.join(' · '))}`)
+      const detailParts = [...details.details]
+      if (presence === 'installed') {
+        const surfaceText = formatPlatformSurfaces(row)
+        if (surfaceText) detailParts.unshift(`形态 ${surfaceText}`)
+      }
+      if (detailParts.length) {
+        lines.push(`  ${theme.muted(detailParts.join(' · '))}`)
       }
       if (row.connection === 'ok' && row.who) {
         const { key } = row.who
@@ -146,12 +167,14 @@ export async function statusCommand(
   }
 
   const theme = createTheme({ stream: out, env })
+  const boxWidth = Math.min(92, (out.columns ?? 88) - 2)
+  const contentWidth = Math.max(24, boxWidth - 4)
   const box = renderBox({
     title: 'Kioku 状态',
-    width: Math.min(92, (out.columns ?? 88) - 2),
+    width: boxWidth,
     theme,
     sections: [
-      { title: '服务端', lines: serverLines(state, out, env) },
+      { title: '服务端', lines: serverLines(state, out, env, contentWidth) },
       { title: '本机客户端', lines: platformSummaryLines(state, out, env) },
     ],
   })

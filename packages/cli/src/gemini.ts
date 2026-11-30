@@ -3,8 +3,7 @@
 // 在 ~/.gemini/settings.json 里写入 mcpServers.kioku；并把自带记忆工具 save_memory 加进 excludeTools 停用
 
 import { existsSync } from 'node:fs'
-import { rm, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -16,13 +15,14 @@ import {
   removeProfile,
   writeProfile,
 } from './core.ts'
+import { userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
 export function geminiHome(env: Env): string {
   if (env.GEMINI_CLI_HOME) return join(env.GEMINI_CLI_HOME, '.gemini')
-  return join(env.HOME || homedir(), '.gemini')
+  return join(userHomeOf(env), '.gemini')
 }
 
 export function geminiSettingsFile(env: Env): string {
@@ -122,6 +122,20 @@ async function extensionInstalled(env: Env, cwd: string): Promise<boolean> {
   return false
 }
 
+async function removeManagedGeminiBundleIfUnused(env: Env, cwd: string): Promise<boolean> {
+  if (await extensionInstalled(env, cwd)) return false
+  const targetDir = join(profileDir(env), 'plugins', 'gemini')
+  try {
+    const raw = await readFile(join(targetDir, '.kioku-managed.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { managedBy?: unknown } | null
+    if (parsed?.managedBy !== '@kioku-memory/cli') return false
+  } catch {
+    return false
+  }
+  await rm(targetDir, { recursive: true, force: true })
+  return true
+}
+
 export async function preflightGemini({ env }: { env: Env }): Promise<void> {
   const file = geminiSettingsFile(env)
   const { settings } = await readSettings(file)
@@ -158,6 +172,10 @@ export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<n
       )
       if (await extensionInstalled(env, cwd)) {
         out.write('扩展要另外卸载：gemini extensions uninstall kioku\n')
+      } else if (await removeManagedGeminiBundleIfUnused(env, cwd)) {
+        out.write(
+          `已清理托管的 Gemini CLI 扩展缓存目录 ${join(profileDir(env), 'plugins', 'gemini')}\n`,
+        )
       }
     }
     return 0

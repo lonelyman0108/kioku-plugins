@@ -127,7 +127,7 @@ describe('kioku setup pi', () => {
     await run(setup, ['pi', '--server-url', base])
     const undone = await run(setup, ['pi', '--undo'])
     expect(undone.text).toContain('pi remove')
-    expect(readdirSync(join(dir, 'kioku'))).toEqual([])
+    expect(readdirSync(join(dir, 'kioku'))).toEqual(['cli.json'])
     expect((await run(setup, ['pi', '--undo'])).code).toBe(0)
   })
 })

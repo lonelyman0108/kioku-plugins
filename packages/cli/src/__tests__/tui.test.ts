@@ -6,7 +6,12 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import { readCliPreferences, writeCliPreferences } from '../identity.ts'
-import { defaultServerUrl, detectPlatformPresence, type PlatformRow } from '../panel.ts'
+import {
+  defaultServerUrl,
+  detectPlatformPresence,
+  serverEnvHint,
+  type PlatformRow,
+} from '../panel.ts'
 import { createLineInput } from '../ui/lineInput.ts'
 import { createTheme } from '../ui/theme.ts'
 import { renderTuiFrame, runTui, type TuiDeps, type TuiModal, type TuiState } from '../ui/tui.ts'
@@ -230,6 +235,18 @@ describe('renderTuiFrame 纯渲染布局与弹出层对齐', () => {
         remainingSec: 598,
         codeCopied: true,
         linkCopied: false,
+      },
+      {
+        kind: 'onboarding',
+        title: '首次使用 Kioku',
+        prompt: '尚未设置服务地址，请先指定服务端后再接入本机客户端：',
+        hint: '检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL',
+        options: [
+          { value: 'server', label: '填写已有服务地址', hint: '已有远端或本机服务' },
+          { value: 'local', label: '在本机启动 Kioku', hint: '用 Docker Compose 部署' },
+          { value: 'skip', label: '暂不配置，先查看面板' },
+        ],
+        cursor: 0,
       },
       {
         kind: 'help',
@@ -470,6 +487,7 @@ describe('runTui 交互工作台状态流', () => {
       doctor: doctorMock,
       setup: async (args, io) => {
         setupCalls.push(args)
+        expect(io?.hints).toBe(false)
         io?.out?.write(args.includes('--dry-run') ? '将移除 mcpServers.kioku\n' : '✓ 已断开\n')
         return 0
       },
@@ -577,18 +595,27 @@ describe('runTui 交互工作台状态流', () => {
       mkdirSync(join(tmp, '.gemini', 'antigravity'), { recursive: true })
       mkdirSync(join(tmp, '.gemini', 'config'), { recursive: true })
 
-      expect(await detectPlatformPresence('gemini', env)).toMatchObject({
+      expect(await detectPlatformPresence('gemini', env, { platform: 'darwin' })).toMatchObject({
         presence: 'absent',
         hasCli: false,
       })
-      expect(await detectPlatformPresence('agy', env)).toMatchObject({
+      // 仅残余目录不判已安装，须检出实际 App/CLI/扩展
+      expect(await detectPlatformPresence('agy', env, { platform: 'darwin' })).toMatchObject({
+        presence: 'config-only',
+        surfaces: [],
+        hasCli: false,
+      })
+
+      mkdirSync(join(tmp, 'Applications', 'Antigravity.app'), { recursive: true })
+      expect(await detectPlatformPresence('agy', env, { platform: 'darwin' })).toMatchObject({
         presence: 'installed',
         installKind: 'desktop',
+        surfaces: ['desktop'],
         hasCli: false,
       })
 
       writeFileSync(join(tmp, '.gemini', 'settings.json'), '{}', 'utf8')
-      expect(await detectPlatformPresence('gemini', env)).toMatchObject({
+      expect(await detectPlatformPresence('gemini', env, { platform: 'darwin' })).toMatchObject({
         presence: 'config-only',
         hasCli: false,
       })
@@ -596,9 +623,12 @@ describe('runTui 交互工作台状态流', () => {
       mkdirSync(join(tmp, '.vscode', 'extensions', 'anthropic.claude-code-2.0.0'), {
         recursive: true,
       })
-      expect(await detectPlatformPresence('claude-code', env)).toMatchObject({
+      expect(
+        await detectPlatformPresence('claude-code', env, { platform: 'darwin' }),
+      ).toMatchObject({
         presence: 'installed',
         installKind: 'ide',
+        surfaces: ['ide'],
         hasCli: false,
       })
     } finally {
@@ -1052,6 +1082,366 @@ describe('runTui 交互工作台状态流', () => {
       expect(await readCliPreferences(env)).toEqual({ serverUrl: 'https://kioku.example.com' })
     } finally {
       rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('serverEnvHint 识别非法 KIOKU_SERVER_URL 与误用 KIOKU_URL，合法或未设置时返回 null', () => {
+    expect(serverEnvHint({})).toBeNull()
+    expect(serverEnvHint({ KIOKU_SERVER_URL: 'https://kioku.example.com' })).toBeNull()
+    expect(serverEnvHint({ KIOKU_SERVER_URL: 'ftp://kioku.example.com' })).toContain(
+      'KIOKU_SERVER_URL 格式有误',
+    )
+    expect(serverEnvHint({ KIOKU_URL: 'https://kioku.example.com' })).toBe(
+      '检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL',
+    )
+    expect(
+      serverEnvHint({
+        KIOKU_SERVER_URL: 'https://kioku.example.com',
+        KIOKU_URL: 'https://other.example.com',
+      }),
+    ).toBeNull()
+  })
+
+  it('未配置服务地址时渲染置顶提醒、窄屏顶栏与前置底栏快捷键（含零客户端场景）', () => {
+    const theme = createTheme({ color: false })
+    const noServerWithClient = makeState({
+      url: null,
+      server: null,
+      serverEnvHint: '检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL',
+      platforms: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          present: true,
+          presence: 'installed',
+          connection: 'none',
+          plugin: false,
+          memory: 'on',
+        },
+      ],
+      selectedId: 'codex',
+    })
+
+    const wideLines = renderTuiFrame(noServerWithClient, 104, 24, theme)
+    const wideText = wideLines.join('\n')
+    expect(wideText).toContain('尚未配置服务地址')
+    expect(wideText).toContain('接入客户端前须先指定 Kioku 服务地址')
+    expect(wideText).toContain('检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL')
+    expect(wideText.indexOf('尚未配置服务地址')).toBeLessThan(wideText.indexOf('服务与权限'))
+
+    const shortcutLine = wideLines.at(-1)!
+    expect(shortcutLine).toContain('[s] 配置服务')
+    expect(shortcutLine).toContain('[l] 本机启动')
+    expect(shortcutLine.indexOf('[s] 配置服务')).toBeLessThan(shortcutLine.indexOf('[d] 诊断'))
+
+    const narrowLines = renderTuiFrame(noServerWithClient, 64, 20, theme)
+    expect(narrowLines[0]).toContain('○ 未设服务地址 · s')
+
+    const zeroClients = renderTuiFrame(
+      makeState({ url: null, server: null, platforms: [], selectedId: '' }),
+      96,
+      20,
+      theme,
+    ).join('\n')
+    expect(zeroClients).toContain('尚未配置服务地址')
+    expect(zeroClients).toContain('尚未在本机检出已安装的 AI 客户端')
+  })
+
+  it('首次进入未配置服务地址时自动弹出引导，支持 Esc 跳过、刷新不重弹、Enter 唤起、s/Enter 保存并衔接下一步', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'kioku-tui-onboarding-'))
+    try {
+      const env = {
+        HOME: tmp,
+        USERPROFILE: tmp,
+        KIOKU_CONFIG_DIR: join(tmp, 'kioku'),
+        KIOKU_URL: 'https://kioku.example.com',
+      }
+      const { ttyIn, out, writes } = createFakeTty(104, 28)
+      let needsSetup = false
+      const deps: Partial<TuiDeps> = {
+        defaultServerUrl: async () => null,
+        serverHealth: async () => ({
+          reachable: true,
+          version: '0.8.0',
+          problem: null,
+          needsSetup,
+        }),
+        scanLocalPlatform: async (id) => ({
+          row: {
+            id,
+            name: id === 'codex' ? 'Codex' : id,
+            present: id === 'codex',
+            presence: id === 'codex' ? 'installed' : 'absent',
+            connection: 'none',
+            plugin: id === 'codex' ? false : null,
+            memory: id === 'codex' ? 'on' : null,
+          },
+          config: null,
+        }),
+      }
+
+      const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.join(''))
+        expect(text).toContain('首次使用 Kioku')
+        expect(text).toContain('检测到环境变量 KIOKU_URL')
+      })
+
+      // 按 Esc 跳过引导，进入主面板并展示置顶提醒
+      const beforeEsc = writes.length
+      ttyIn.emit('keypress', '', { name: 'escape' })
+      await vi.waitFor(() => {
+        const after = stripAnsi(writes.slice(beforeEsc).join(''))
+        expect(after).toContain('服务与权限')
+        expect(after).not.toContain('首次使用 Kioku')
+      })
+      expect(stripAnsi(writes.join(''))).toContain('尚未配置服务地址')
+
+      // 按 r 刷新不会再次自动弹出引导
+      const beforeRefresh = writes.length
+      ttyIn.emit('keypress', 'r', { name: 'r' })
+      await flush()
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeRefresh).join(''))).not.toContain('首次使用 Kioku'),
+      )
+
+      // 在未接入客户端上按 Enter 直接唤起引导弹窗，再按回车选第一项进入地址输入并保存
+      const beforeEnter = writes.length
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() => {
+        const after = stripAnsi(writes.slice(beforeEnter).join(''))
+        expect(after).toContain('首次使用 Kioku')
+        expect(after).toContain('配置服务端后即可接入 Codex')
+      })
+
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('设置服务地址'))
+
+      for (const ch of 'https://kioku.example.com') {
+        ttyIn.emit('keypress', ch, { name: ch })
+      }
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.join(''))).toContain(
+          '已切换到 https://kioku.example.com，按 [Enter] 接入当前客户端或按 [a] 批量接入',
+        ),
+      )
+
+      // 若服务端待初始化，切换后提示按 [o] 初始化管理员
+      needsSetup = true
+      const beforeNeedsSetup = writes.length
+      ttyIn.emit('keypress', 's', { name: 's' })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeNeedsSetup).join(''))).toContain('设置服务地址'),
+      )
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeNeedsSetup).join(''))).toContain(
+          '请按 [o] 打开网页初始化管理员',
+        ),
+      )
+
+      expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+      expect(await readCliPreferences(env)).toEqual({ serverUrl: 'https://kioku.example.com' })
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('首次引导弹窗支持按 l 直通本机启动、按 q 直接退出，且遇到 broken 配置时不自动弹窗', async () => {
+    // 场景一：按 l 直通本机检测并采用运行中的本机服务
+    const tmp = mkdtempSync(join(tmpdir(), 'kioku-tui-onboard-local-'))
+    try {
+      const env = { HOME: tmp, KIOKU_CONFIG_DIR: join(tmp, 'kioku') }
+      const { ttyIn, out, writes } = createFakeTty(104, 28)
+      const done = runTui({
+        env,
+        cwd: tmp,
+        stdin: ttyIn,
+        out,
+        deps: {
+          defaultServerUrl: async () => null,
+          serverHealth: async () => ({
+            reachable: true,
+            version: '0.8.0',
+            problem: null,
+            needsSetup: false,
+          }),
+          scanLocalPlatform: async (id) => ({
+            row: { id, name: id, present: false, connection: 'none', plugin: null, memory: null },
+            config: null,
+          }),
+          local: {
+            healthy: async () => true,
+            hasCompose: async () => true,
+            portBusy: async () => false,
+            prepareDir: async () => {
+              throw new Error('unexpected')
+            },
+            composeUp: async () => {},
+            composeState: async () => 'running',
+            latestRelease: async () => ({ ref: 'v0.8.0', imageTag: '0.8.0', release: true }),
+            setupCodeIn: async () => null,
+            setupDone: async () => true,
+            waitUntil: async () => true,
+          },
+        },
+      })
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('首次使用 Kioku'))
+      ttyIn.emit('keypress', 'l', { name: 'l' })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.join(''))).toContain('本机 18920 端口已有 Kioku 运行'),
+      )
+      expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+      expect(await readCliPreferences(env)).toEqual({ serverUrl: 'http://127.0.0.1:18920' })
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+
+    // 场景二：在引导弹窗中直接按 q 退出
+    {
+      const { ttyIn, out, writes } = createFakeTty(104, 28)
+      const done = runTui({
+        env: {},
+        cwd: '/tmp',
+        stdin: ttyIn,
+        out,
+        deps: {
+          defaultServerUrl: async () => null,
+          scanLocalPlatform: async (id) => ({
+            row: { id, name: id, present: false, connection: 'none', plugin: null, memory: null },
+            config: null,
+          }),
+        },
+      })
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('首次使用 Kioku'))
+      ttyIn.emit('keypress', 'q', { name: 'q' })
+      await expect(done).resolves.toBe(0)
+    }
+
+    // 场景三：存在 broken 配置文件时不自动弹出首次引导
+    {
+      const { ttyIn, out, writes } = createFakeTty(104, 28)
+      const done = runTui({
+        env: {},
+        cwd: '/tmp',
+        stdin: ttyIn,
+        out,
+        deps: {
+          defaultServerUrl: async () => null,
+          scanLocalPlatform: async (id) => ({
+            row: {
+              id,
+              name: id === 'codex' ? 'Codex' : id,
+              present: id === 'codex',
+              presence: id === 'codex' ? 'installed' : 'absent',
+              connection: id === 'codex' ? 'broken' : 'none',
+              reason: id === 'codex' ? '配置文件损坏' : undefined,
+              plugin: null,
+              memory: null,
+            },
+            config: null,
+          }),
+        },
+      })
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('配置文件损坏'))
+      expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
+      expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+    }
+  })
+
+  it('首轮扫描完成前按 Enter/c 不误弹首次引导；矮屏 48×12 引导框保留 Esc 跳过且批量接入标注内置 CLI 扩展', async () => {
+    // 1. 首轮扫描未完成时按 Enter / c 只提示正在读取配置，绝不误弹首次引导
+    {
+      let resolveUrl!: (url: string | null) => void
+      const urlPromise = new Promise<string | null>((resolve) => {
+        resolveUrl = resolve
+      })
+      const { ttyIn, out, writes } = createFakeTty(104, 28)
+      const done = runTui({
+        env: {},
+        cwd: '/tmp',
+        stdin: ttyIn,
+        out,
+        deps: {
+          defaultServerUrl: () => urlPromise,
+          serverHealth: async () => ({
+            reachable: true,
+            version: '0.8.0',
+            problem: null,
+            needsSetup: false,
+          }),
+          scanLocalPlatform: async (id) => ({
+            row: {
+              id,
+              name: id === 'codex' ? 'Codex' : id,
+              present: id === 'codex',
+              presence: id === 'codex' ? 'installed' : 'absent',
+              surfaces: id === 'codex' ? ['ide'] : [],
+              installKind: id === 'codex' ? 'ide' : undefined,
+              cmdSource: id === 'codex' ? 'embedded' : undefined,
+              connection: 'none',
+              plugin: null,
+              memory: null,
+            },
+            config: null,
+          }),
+        },
+      })
+
+      await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0))
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      ttyIn.emit('keypress', 'c', { name: 'c' })
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('正在读取配置，请稍候'))
+      expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
+
+      resolveUrl('https://kioku.example.com')
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('kioku.example.com'))
+      expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
+
+      // 批量接入多选框对带内置 CLI 的编辑器扩展标明「编辑器扩展（内置 CLI）」
+      ttyIn.emit('keypress', 'a', { name: 'a' })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.join(''))
+        expect(text).toContain('批量接入客户端')
+        expect(text).toContain('编辑器扩展（内置 CLI）')
+      })
+      ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+      expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+    }
+
+    // 2. 48×12 矮屏带环境变量警告的首次引导框不裁剪底部 Esc 跳过
+    {
+      const state = makeState({
+        url: null,
+        server: null,
+        platforms: [],
+        selectedId: '',
+        modal: {
+          kind: 'onboarding',
+          title: '首次使用 Kioku',
+          prompt: '尚未设置服务地址，请先指定服务端后再接入本机客户端：',
+          hint: '环境变量 KIOKU_SERVER_URL 格式有误：服务地址要以 http:// 或 https:// 开头',
+          options: [
+            { value: 'server', label: '填写已有服务地址', hint: '已有远端或本机服务' },
+            { value: 'local', label: '在本机启动 Kioku', hint: '用 Docker Compose 部署' },
+            { value: 'skip', label: '暂不配置，先查看面板' },
+          ],
+          cursor: 0,
+        },
+      })
+      const lines = renderTuiFrame(state, 48, 12, createTheme({ color: false }))
+      expect(lines).toHaveLength(12)
+      for (const line of lines) {
+        expect(displayWidth(stripAnsi(line))).toBeLessThanOrEqual(48)
+      }
+      const joined = stripAnsi(lines.join('\n'))
+      expect(joined).toContain('首次使用 Kioku')
+      expect(joined).toContain('填写已有服务地址')
+      expect(joined).toContain('在本机启动 Kioku')
+      expect(joined).toContain('暂不配置，先查看面板')
+      expect(joined).toContain('Esc 跳过')
     }
   })
 })

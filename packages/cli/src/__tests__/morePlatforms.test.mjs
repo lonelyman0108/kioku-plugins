@@ -211,4 +211,89 @@ describe('opencode / gemini / agy 接入与检查', () => {
     expect(secretSafe.code).toBe(0)
     expect(existsSync(`${mcpPath}.kioku-backup`)).toBe(false)
   })
+
+  it('Antigravity：识别 config.json 插件禁用状态，巡检并撤销旧版 antigravity/mcp_config.json 残留', async () => {
+    whoFamily = 'agy'
+    const defaultEnv = {
+      HOME: join(dir, 'home'),
+      KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+    }
+    const agyDir = join(dir, 'home', '.gemini', 'config')
+    mkdirSync(join(agyDir, 'plugins', 'kioku'), { recursive: true })
+    writeFileSync(
+      join(agyDir, 'plugins', 'kioku', 'plugin.json'),
+      JSON.stringify({ name: 'kioku' }),
+    )
+    writeFileSync(
+      join(agyDir, 'config.json'),
+      JSON.stringify({ plugins: { kioku: { enabled: false } } }),
+    )
+
+    const legacyAppMcp = join(dir, 'home', '.gemini', 'antigravity', 'mcp_config.json')
+    mkdirSync(join(dir, 'home', '.gemini', 'antigravity'), { recursive: true })
+    writeFileSync(
+      legacyAppMcp,
+      JSON.stringify({
+        mcpServers: { kioku: { url: 'http://127.0.0.1:9/v1/mcp' }, keep: { url: 'x' } },
+      }),
+    )
+
+    // config.json 禁用时 status 返回 plugin: false，doctor 报告禁用与旧版残留
+    expect(await PLATFORMS.agy.status({ env: defaultEnv, cwd: dir })).toEqual({
+      plugin: false,
+      memory: 'none',
+    })
+    let setupText = ''
+    await setup(['agy', '--server-url', base], {
+      env: defaultEnv,
+      cwd: dir,
+      out: { write: (c) => (setupText += c) },
+      readKey: async () => KEY,
+      login: null,
+    })
+    expect(setupText).toContain('Antigravity 已配好')
+
+    let docText = ''
+    await doctor(['agy'], {
+      env: defaultEnv,
+      cwd: dir,
+      out: { write: (c) => (docText += c) },
+    })
+    expect(docText).toContain('处于禁用状态')
+    expect(docText).toContain('旧版 Antigravity 配置')
+
+    // --undo 一并清理旧版 mcp_config.json 中的 kioku（保留其他服务）
+    let undoText = ''
+    await PLATFORMS.agy.setup(
+      { dryRun: false, undo: true, check: false },
+      {
+        env: defaultEnv,
+        cwd: dir,
+        out: { write: (c) => (undoText += c) },
+        readKey: async () => '',
+        plain: (s) => s,
+        login: null,
+        hints: false,
+      },
+    )
+    expect(undoText).toContain('去掉旧版残留的 mcpServers.kioku')
+    expect(undoText).not.toContain('若需卸载插件目录')
+    expect(JSON.parse(readFileSync(legacyAppMcp, 'utf8'))).toEqual({
+      mcpServers: { keep: { url: 'x' } },
+    })
+  })
+
+  it('Gemini CLI：--undo 在扩展未启用时回收托管插件缓存目录', async () => {
+    whoFamily = 'gemini'
+    const managedDir = join(dir, 'kioku', 'plugins', 'gemini')
+    mkdirSync(managedDir, { recursive: true })
+    writeFileSync(
+      join(managedDir, '.kioku-managed.json'),
+      JSON.stringify({ name: 'kioku', managedBy: '@kioku-memory/cli', version: '0.6.0' }),
+    )
+    const undone = await run(setup, ['gemini', '--undo'])
+    expect(undone.code).toBe(0)
+    expect(undone.text).toContain('已清理托管的 Gemini CLI 扩展缓存目录')
+    expect(existsSync(managedDir)).toBe(false)
+  })
 })

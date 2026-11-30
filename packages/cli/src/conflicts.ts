@@ -1,22 +1,33 @@
 // 冲突记忆工具（Lore 与常见记忆 MCP）的只读探测与按平台清理。
 // 只解除当前目标平台上的冲突配置或插件挂载，不跨平台改动，不删用户服务端数据目录（如 ~/.lore/docker）。
 
-import { lstat, rm, unlink } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { lstat, readdir, realpath, rm, unlink } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 
 import { agyHome, agyMcpFile } from './agy.ts'
-import { zcodeConfigFile, zcodeHome } from './zcode.ts'
+import { claudeHome } from './claudeCode.ts'
 import { bracketDelta, codexHome, headerOf } from './codex.ts'
-import { KiokuFailure, capture, hasCommand, plain } from './core.ts'
+import {
+  type CaptureResult,
+  KiokuFailure,
+  capture,
+  hasCommand,
+  killTree,
+  launch,
+  plain,
+} from './core.ts'
+import { hasExplicitOrHostHome, resolvePlatformCommand, userHomeOf } from './detection.ts'
 import { dshHome } from './dsh.ts'
 import { hasInlineSecret, readSettings, readText, safeWrite, serialize } from './files.ts'
 import { geminiHome, geminiSettingsFile } from './gemini.ts'
 import { hermesHome, withEnv } from './hermes.ts'
 import { confirm } from './import.ts'
+import { openclawHome } from './openclaw.ts'
 import { opencodeHome } from './opencode.ts'
 import { piHome } from './pi.ts'
 import type { Env, Reader, Writer } from './types.ts'
+import { zcodeConfigFile, zcodeHome } from './zcode.ts'
 
 export const CONFLICT_TOOLS: Record<string, string> = {
   lore: 'Lore',
@@ -25,6 +36,7 @@ export const CONFLICT_TOOLS: Record<string, string> = {
   'mcp-memory': 'MCP Memory',
   cipher: 'Cipher',
   'claude-mem': 'Claude-Mem',
+  hindsight: 'Hindsight',
   'unknown-memory': '疑似记忆 MCP',
 }
 
@@ -64,26 +76,69 @@ const LORE_OPENCODE_MARKER = '@lore-managed-opencode-plugin'
 const DSH_BEGIN_MARKER = '# >>> lore (managed) >>>'
 const DSH_END_MARKER = '# <<< lore (managed) <<<'
 
-function homeOf(env: Env): string {
-  return env.HOME || homedir()
+function claudeJsonFile(env: Env): string | null {
+  if (env.CLAUDE_CONFIG_DIR) return join(env.CLAUDE_CONFIG_DIR, '.claude.json')
+  return hasExplicitOrHostHome(env) ? join(userHomeOf(env), '.claude.json') : null
 }
 
-function claudeHome(env: Env): string {
-  return env.CLAUDE_CONFIG_DIR || join(homeOf(env), '.claude')
+function loreHomeOf(env: Env): string | null {
+  const explicit = env.LORE_HOME?.trim()
+  if (explicit) return explicit
+  return hasExplicitOrHostHome(env) ? join(userHomeOf(env), '.lore') : null
 }
 
-function claudeJsonFile(env: Env): string {
-  return env.CLAUDE_CONFIG_DIR
-    ? join(env.CLAUDE_CONFIG_DIR, '.claude.json')
-    : join(homeOf(env), '.claude.json')
-}
-
-function openclawHome(env: Env): string {
-  return join(env.OPENCLAW_HOME || homeOf(env), '.openclaw')
-}
-
-function loreHomeOf(env: Env): string {
-  return env.LORE_HOME?.trim() || join(homeOf(env), '.lore')
+function captureInDir(
+  name: string,
+  args: string[],
+  env: Env,
+  {
+    cwd,
+    timeout,
+    maxBuffer = 8 * 1024 * 1024,
+  }: { cwd: string; timeout?: number; maxBuffer?: number },
+): Promise<CaptureResult> {
+  let run: ReturnType<typeof launch>
+  try {
+    run = launch(name, args, env)
+  } catch {
+    return Promise.resolve({ found: true, ok: false, stdout: '', stderr: '', output: '' })
+  }
+  if (!run) {
+    return Promise.resolve({ found: false, ok: false, stdout: '', stderr: '', output: '' })
+  }
+  return new Promise((resolvePromise) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const child = execFile(
+      run.file,
+      run.args,
+      { env, cwd, maxBuffer, ...run.options },
+      (err, stdout, stderr) => {
+        if (timer) clearTimeout(timer)
+        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+          resolvePromise({ found: false, ok: false, stdout: '', stderr: '', output: '' })
+        } else {
+          const out = String(stdout ?? '')
+          const errOut = String(stderr ?? '')
+          resolvePromise({
+            found: true,
+            ok: !err,
+            stdout: out,
+            stderr: errOut,
+            output: `${out}\n${errOut}`,
+          })
+        }
+      },
+    )
+    if (timeout) {
+      const terminate = killTree as (
+        proc: ReturnType<typeof execFile>,
+        signal: NodeJS.Signals,
+        opts: { shell?: boolean },
+      ) => boolean
+      timer = setTimeout(() => terminate(child, 'SIGTERM', { shell: run.shell }), timeout)
+      timer.unref?.()
+    }
+  })
 }
 
 // 文本或 JSON 设置里有没有带密钥：有的话修改文件时不留明文备份
@@ -111,13 +166,6 @@ function backupAllowed(file: string, hasSecret: boolean, noBackupFiles?: Set<str
   return true
 }
 
-function hasTextSecret(text: string): boolean {
-  return (
-    /\bBearer\s+\S+/i.test(text) ||
-    /\b(?:api[_-]?token|api[_-]?key|authorization)\s*[:=]\s*["']?[^"'\s#]+/i.test(text)
-  )
-}
-
 function serializeSpec(entry: unknown): string {
   if (typeof entry === 'string') return entry.toLowerCase()
   try {
@@ -125,6 +173,34 @@ function serializeSpec(entry: unknown): string {
   } catch {
     return ''
   }
+}
+
+// 识别 Kioku 自身的包名、插件路径或钩子命令，避免父目录或域名包含其他工具名时误伤自身
+function isKiokuSelfName(rawName: string): boolean {
+  const lower = String(rawName ?? '')
+    .trim()
+    .toLowerCase()
+  return Boolean(lower && lower.includes('kioku'))
+}
+
+function isKiokuSpec(rawText: string): boolean {
+  const text = String(rawText ?? '')
+  if (!text) return false
+  return (
+    /@kioku-memory\/|\bkioku-(?:plugins|memory|mcp|cli|bridge)\b|\bkioku_bridge\.py\b/i.test(
+      text,
+    ) ||
+    /(?:^|[/\\])(?:plugins|extensions|hooks|skills)[/\\]kioku(?:[-_][a-z0-9]+)?(?:[/\\.]|$|["'\s])/i.test(
+      text,
+    ) ||
+    /[/\\]plugins[/\\](?:agy|claude-code|codex|gemini|opencode|openclaw|pi|dsh|hermes|zcode)[/\\]hooks[/\\]forward\.mjs\b/i.test(
+      text,
+    ) ||
+    /(?:^|[\s"'=])kioku(?:\.(?:m?js|cjs|ts|exe|cmd))?\s+(?:lifecycle|mcp|hook|run|connect)\b/i.test(
+      text,
+    ) ||
+    /[/\\]kioku\.(?:m?js|cjs|ts)(?:["'\s]|$)/i.test(text)
+  )
 }
 
 // 识别 MCP 条目属于哪款记忆工具；只命中泛用名 memory 但特征不明的仅告警不自动删
@@ -136,6 +212,7 @@ export function matchMcpTool(
     .trim()
     .toLowerCase()
   const spec = serializeSpec(entry)
+  if (isKiokuSelfName(key) || isKiokuSpec(spec)) return null
 
   if (
     key === 'lore' ||
@@ -168,6 +245,9 @@ export function matchMcpTool(
   if (/@modelcontextprotocol\/server-memory|mcp-server-memory/.test(spec)) {
     return { tool: 'mcp-memory', toolName: CONFLICT_TOOLS['mcp-memory'], removable: true }
   }
+  if (key === 'hindsight' || /hindsight[-_]memory|vectorize-io\/hindsight/.test(spec)) {
+    return { tool: 'hindsight', toolName: CONFLICT_TOOLS.hindsight, removable: true }
+  }
   if (key === 'memory' || key === 'memory-mcp' || key === 'long-term-memory') {
     return {
       tool: 'unknown-memory',
@@ -179,17 +259,297 @@ export function matchMcpTool(
   return null
 }
 
+type MatchedConflictTool = { tool: string; toolName: string }
+
+function conflictOf(tool: keyof typeof CONFLICT_TOOLS): MatchedConflictTool {
+  return { tool, toolName: CONFLICT_TOOLS[tool] }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function samePath(a: string, b: string): boolean {
+  const ra = resolve(a)
+  const rb = resolve(b)
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb
+}
+
+function uniquePaths(paths: string[]): string[] {
+  const out: string[] = []
+  for (const p of paths) {
+    if (!out.some((existing) => samePath(existing, p))) out.push(p)
+  }
+  return out
+}
+
+function formatCmd(bin: string | null, fallback: string): string {
+  if (!bin) return fallback
+  const safe = plain(bin)
+  return /\s/.test(safe) ? `"${safe}"` : safe
+}
+
+// 匹配插件名、市场名、目录名、提供方名或钩子名（排除任何 kioku 自身标识）
+function matchConflictName(rawName: string): MatchedConflictTool | null {
+  const lower = String(rawName ?? '')
+    .trim()
+    .toLowerCase()
+  if (!lower || lower.includes('kioku')) return null
+  const base =
+    lower.includes('@') && !lower.startsWith('@') ? lower.slice(0, lower.indexOf('@')) : lower
+  if (
+    base === 'lore' ||
+    base === 'lore-memory' ||
+    base === 'lore_memory' ||
+    base === 'lore-skills' ||
+    base === 'lore-mcp' ||
+    base === 'lore-local' ||
+    lower.startsWith('@loremem/')
+  ) {
+    return conflictOf('lore')
+  }
+  if (
+    base === 'mem0' ||
+    base === 'mem0-mcp' ||
+    base === 'mem0_memory' ||
+    base === 'mem0-memory' ||
+    base === 'openmemory' ||
+    base === 'opencode-mem0' ||
+    lower.startsWith('@mem0/')
+  ) {
+    return conflictOf('mem0')
+  }
+  if (
+    base === 'supermemory' ||
+    base === 'supermemory_memory' ||
+    base === 'supermemory-memory' ||
+    base === 'opencode-supermemory' ||
+    base === 'claude-supermemory' ||
+    lower.startsWith('@supermemory/')
+  ) {
+    return conflictOf('supermemory')
+  }
+  if (base === 'claude-mem') {
+    return conflictOf('claude-mem')
+  }
+  if (base === 'cipher' || base === 'byterover-cipher' || lower.startsWith('@byterover/cipher')) {
+    return conflictOf('cipher')
+  }
+  if (base === 'hindsight' || base === 'hindsight-memory' || base === 'hindsight_memory') {
+    return conflictOf('hindsight')
+  }
+  if (base === 'mcp-server-memory' || lower === '@modelcontextprotocol/server-memory') {
+    return conflictOf('mcp-memory')
+  }
+  return null
+}
+
+// 匹配命令行、依赖规格、路径或市场来源里的冲突记忆工具特征
+function matchConflictSpec(rawText: string): MatchedConflictTool | null {
+  const text = String(rawText ?? '')
+  if (!text || isKiokuSpec(text)) return null
+  if (
+    /[/\\](?:hooks|plugins|extensions|skills)[/\\]lore(?:[-_]memory)?(?:[/\\.]|$|["'\s])/i.test(
+      text,
+    ) ||
+    /@loremem\/|\blore-(?:mcp|memory|skills|lifecycle|plugin)\b|\blore_memory\b|\/lore(?:\.git)?(?:$|#|\s|["'])|\/api\/mcp\?client_type=/i.test(
+      text,
+    )
+  ) {
+    return conflictOf('lore')
+  }
+  if (/\bclaude-mem\b|thedotmack\/claude-mem/i.test(text)) {
+    return conflictOf('claude-mem')
+  }
+  if (/\bmem0(?:[-_]mcp|[-_]memory|ai)?\b|@mem0\/|\bopenmemory\b/i.test(text)) {
+    return conflictOf('mem0')
+  }
+  if (/\bsupermemory\b|supermemory\.ai|@supermemory\//i.test(text)) {
+    return conflictOf('supermemory')
+  }
+  if (/@byterover\/cipher|\bbyterover-cipher\b/i.test(text)) {
+    return conflictOf('cipher')
+  }
+  if (/@modelcontextprotocol\/server-memory|\bmcp-server-memory\b/i.test(text)) {
+    return conflictOf('mcp-memory')
+  }
+  if (/\bhindsight[-_]memory\b|\bvectorize-io\/hindsight\b/i.test(text)) {
+    return conflictOf('hindsight')
+  }
+  return null
+}
+
+// 去掉 JSONC 的注释与尾随逗号（仅保留字符串内的原始内容）
+function stripJsonc(raw: string): string {
+  const body = raw.replace(/^\uFEFF/, '')
+  let noComments = ''
+  let i = 0
+  let inString = false
+  let inLineComment = false
+  let inBlockComment = false
+  while (i < body.length) {
+    const ch = body[i]
+    const next = body[i + 1]
+    if (inLineComment) {
+      if (ch === '\n' || ch === '\r') {
+        inLineComment = false
+        noComments += ch
+      }
+      i++
+      continue
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false
+        i += 2
+        continue
+      }
+      if (ch === '\n' || ch === '\r') noComments += ch
+      i++
+      continue
+    }
+    if (inString) {
+      noComments += ch
+      if (ch === '\\' && i + 1 < body.length) {
+        noComments += body[i + 1]
+        i += 2
+        continue
+      }
+      if (ch === '"') inString = false
+      i++
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      noComments += ch
+      i++
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true
+      i += 2
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true
+      i += 2
+      continue
+    }
+    noComments += ch
+    i++
+  }
+
+  let out = ''
+  inString = false
+  for (let j = 0; j < noComments.length; j++) {
+    const ch = noComments[j]
+    if (inString) {
+      out += ch
+      if (ch === '\\' && j + 1 < noComments.length) {
+        out += noComments[++j]
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === ',') {
+      let k = j + 1
+      while (k < noComments.length && /\s/.test(noComments[k])) k++
+      if (noComments[k] === '}' || noComments[k] === ']') continue
+    }
+    out += ch
+  }
+  return out
+}
+
+async function readConfigJson(
+  file: string,
+  jsonc = false,
+): Promise<{ settings: Record<string, unknown>; text: string | null }> {
+  if (!jsonc) return readSettings(file)
+  const text = await readText(file)
+  if (text === null) return { settings: {}, text: null }
+  const stripped = stripJsonc(text)
+  if (!stripped.trim()) return { settings: {}, text }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stripped)
+  } catch {
+    parsed = null
+  }
+  if (!isPlainObject(parsed)) {
+    throw new KiokuFailure(`${file} 不是 JSON 对象，没有改动它`)
+  }
+  return { settings: parsed, text }
+}
+
 async function readJsonSafe(
   file: string,
+  jsonc = false,
 ): Promise<
   | { ok: true; settings: Record<string, unknown>; text: string | null }
   | { ok: false; error: string }
 > {
   try {
-    return { ok: true, ...(await readSettings(file)) }
+    return { ok: true, ...(await readConfigJson(file, jsonc)) }
   } catch (err) {
     return { ok: false, error: err instanceof KiokuFailure ? err.message : `无法读取 ${file}` }
   }
+}
+
+function getNestedObject(
+  root: Record<string, unknown>,
+  path: string[],
+): Record<string, unknown> | null {
+  let cur: unknown = root
+  for (const key of path) {
+    if (!isPlainObject(cur) || !Object.hasOwn(cur, key)) return null
+    cur = cur[key]
+  }
+  return isPlainObject(cur) ? cur : null
+}
+
+function removeKeyAtPath(
+  root: Record<string, unknown>,
+  path: string[],
+  targetKey: string,
+  pruneEmptyParents: boolean,
+): { next: Record<string, unknown>; changed: boolean } {
+  const leaf = getNestedObject(root, path)
+  if (!leaf || !Object.hasOwn(leaf, targetKey)) return { next: root, changed: false }
+
+  const rebuild = (
+    node: Record<string, unknown>,
+    depth: number,
+  ): { value: Record<string, unknown>; empty: boolean } => {
+    const key = path[depth]
+    const copy = { ...node }
+    if (depth === path.length - 1) {
+      const nextLeaf = { ...(copy[key] as Record<string, unknown>) }
+      delete nextLeaf[targetKey]
+      if (Object.keys(nextLeaf).length) copy[key] = nextLeaf
+      else delete copy[key]
+      return { value: copy, empty: Object.keys(copy).length === 0 }
+    }
+    const child = rebuild(copy[key] as Record<string, unknown>, depth + 1)
+    if (pruneEmptyParents && child.empty) delete copy[key]
+    else copy[key] = child.value
+    return { value: copy, empty: Object.keys(copy).length === 0 }
+  }
+
+  return { next: rebuild(root, 0).value, changed: true }
+}
+
+function formatContainerLabel(path: string[], name: string): string {
+  if (path.length === 3 && path[0] === 'projects' && path[2] === 'mcpServers') {
+    return `projects[${plain(path[1])}].mcpServers.${name}`
+  }
+  return `${path.join('.')}.${name}`
 }
 
 async function scanJsonMcp(
@@ -198,34 +558,47 @@ async function scanJsonMcp(
     platform,
     file,
     containerKey = 'mcpServers',
+    containerPath,
+    pruneEmptyParents = true,
+    jsonc = false,
     onRemove,
   }: {
     platform: string
     file: string
     containerKey?: string
+    containerPath?: string[]
+    pruneEmptyParents?: boolean
+    jsonc?: boolean
     onRemove?: (
       name: string,
       matched: NonNullable<ReturnType<typeof matchMcpTool>>,
-    ) => Promise<void>
+    ) => Promise<boolean | void>
   },
 ): Promise<void> {
-  const res = await readJsonSafe(file)
+  const path = containerPath ?? [containerKey]
+  const res = await readJsonSafe(file, jsonc)
   if (!res.ok || res.text === null) return
-  const container = res.settings?.[containerKey]
-  if (!container || typeof container !== 'object' || Array.isArray(container)) return
+  const container = getNestedObject(res.settings, path)
+  if (!container) return
 
+  const pathId = path.length === 1 && path[0] === containerKey ? '' : `${path.join('/')}:`
   for (const [name, entry] of Object.entries(container)) {
+    if (isKiokuSelfName(name)) continue
     const matched = matchMcpTool(name, entry)
     if (!matched) continue
+    const label = formatContainerLabel(path, name)
+    const hint =
+      matched.hint ??
+      (matched.removable && jsonc ? '清理 .jsonc 时会按标准 JSON 重排并去除注释' : undefined)
     items.push({
-      id: `${platform}:${matched.tool}:mcp:${file}#${name}`,
+      id: `${platform}:${matched.tool}:mcp:${file}#${pathId}${name}`,
       platform,
       tool: matched.tool,
       toolName: matched.toolName,
       kind: matched.removable ? 'mcp' : 'warning',
-      summary: `${containerKey}.${name}（${plain(file)}）`,
+      summary: `${label}（${plain(file)}）`,
       removable: matched.removable,
-      ...(matched.hint ? { hint: matched.hint } : {}),
+      ...(hint ? { hint } : {}),
       ...(matched.removable
         ? {
             remove: async (
@@ -235,22 +608,19 @@ async function scanJsonMcp(
                 noBackupFiles: new Set(),
               },
             ) => {
-              if (onRemove) await onRemove(name, matched)
-              const latest = await readSettings(file)
-              const current = latest.settings?.[containerKey]
-              if (
-                !current ||
-                typeof current !== 'object' ||
-                Array.isArray(current) ||
-                !Object.hasOwn(current, name)
-              ) {
-                return { changed: false, message: `${plain(file)} 里的 ${name} 已不在` }
+              const removedByCli = Boolean(onRemove ? await onRemove(name, matched) : false)
+              const latest = await readConfigJson(file, jsonc)
+              const { next, changed } = removeKeyAtPath(
+                latest.settings,
+                path,
+                name,
+                pruneEmptyParents,
+              )
+              if (!changed) {
+                return removedByCli
+                  ? { changed: true, message: `已从 ${plain(file)} 移除 ${label}` }
+                  : { changed: false, message: `${plain(file)} 里的 ${name} 已不在` }
               }
-              const next = { ...latest.settings }
-              const nextContainer = { ...(current as Record<string, unknown>) }
-              delete nextContainer[name]
-              if (Object.keys(nextContainer).length) next[containerKey] = nextContainer
-              else delete next[containerKey]
               await safeWrite(file, serialize(next, latest.text), latest.text, {
                 backup: backupAllowed(
                   file,
@@ -258,10 +628,129 @@ async function scanJsonMcp(
                   noBackupFiles,
                 ),
               })
-              return { changed: true, message: `已从 ${plain(file)} 移除 ${containerKey}.${name}` }
+              const jsoncNote = jsonc ? '（已按标准 JSON 重排并去除注释）' : ''
+              return { changed: true, message: `已从 ${plain(file)} 移除 ${label}${jsoncNote}` }
             },
           }
         : {}),
+    })
+  }
+}
+
+function collectHookCommands(entry: unknown): string[] {
+  if (!isPlainObject(entry)) return []
+  const cmds: string[] = []
+  if (typeof entry.command === 'string' && entry.command.trim()) cmds.push(entry.command)
+  if (Array.isArray(entry.hooks)) {
+    for (const inner of entry.hooks) {
+      if (isPlainObject(inner) && typeof inner.command === 'string' && inner.command.trim()) {
+        cmds.push(inner.command)
+      }
+    }
+  }
+  return cmds
+}
+
+function filterHookEntriesByTool(
+  entries: unknown[],
+  targetTool: string,
+): { filtered: unknown[]; changed: boolean } {
+  const filtered: unknown[] = []
+  let changed = false
+  for (const entry of entries) {
+    if (!isPlainObject(entry)) {
+      filtered.push(entry)
+      continue
+    }
+    if (
+      typeof entry.command === 'string' &&
+      matchConflictSpec(entry.command)?.tool === targetTool
+    ) {
+      changed = true
+      continue
+    }
+    if (Array.isArray(entry.hooks)) {
+      const keptInner = entry.hooks.filter(
+        (h) =>
+          !(
+            isPlainObject(h) &&
+            typeof h.command === 'string' &&
+            matchConflictSpec(h.command)?.tool === targetTool
+          ),
+      )
+      if (keptInner.length < entry.hooks.length) {
+        changed = true
+        if (keptInner.length > 0) filtered.push({ ...entry, hooks: keptInner })
+        continue
+      }
+    }
+    filtered.push(entry)
+  }
+  return { filtered, changed }
+}
+
+// 扫描 { hooks: { <Event>: [ { hooks?: [{ command }] } | { command } ] } } 结构（Codex / Claude Code / Gemini 共用）
+async function scanNestedHooksObject(
+  items: ConflictItem[],
+  { platform, file }: { platform: string; file: string },
+): Promise<void> {
+  const res = await readJsonSafe(file)
+  if (!res.ok || res.text === null || !isPlainObject(res.settings.hooks)) return
+
+  const foundTools = new Map<string, string>()
+  for (const entries of Object.values(res.settings.hooks)) {
+    if (!Array.isArray(entries)) continue
+    for (const entry of entries) {
+      for (const cmd of collectHookCommands(entry)) {
+        const matched = matchConflictSpec(cmd)
+        if (matched && !foundTools.has(matched.tool)) {
+          foundTools.set(matched.tool, matched.toolName)
+        }
+      }
+    }
+  }
+
+  for (const [tool, toolName] of foundTools) {
+    items.push({
+      id: `${platform}:${tool}:hooks:${file}`,
+      platform,
+      tool,
+      toolName,
+      kind: 'hook',
+      summary: `${plain(file)} 里的 ${toolName} 钩子`,
+      removable: true,
+      remove: async (
+        { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+      ) => {
+        const latest = await readSettings(file)
+        const curHooks = latest.settings.hooks
+        if (!isPlainObject(curHooks)) {
+          return { changed: false, message: `${plain(file)} 已无 hooks` }
+        }
+        const nextHooks: Record<string, unknown> = {}
+        let changed = false
+        for (const [ev, entries] of Object.entries(curHooks)) {
+          if (!Array.isArray(entries)) {
+            nextHooks[ev] = entries
+            continue
+          }
+          const { filtered, changed: evChanged } = filterHookEntriesByTool(entries, tool)
+          if (evChanged) changed = true
+          if (filtered.length) nextHooks[ev] = filtered
+        }
+        if (!changed) return { changed: false, message: `${toolName} 钩子已不在` }
+        const next = { ...latest.settings }
+        if (Object.keys(nextHooks).length) next.hooks = nextHooks
+        else delete next.hooks
+        await safeWrite(file, serialize(next, latest.text), latest.text, {
+          backup: backupAllowed(
+            file,
+            hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+            noBackupFiles,
+          ),
+        })
+        return { changed: true, message: `已从 ${plain(file)} 移除 ${toolName} 钩子` }
+      },
     })
   }
 }
@@ -276,6 +765,8 @@ async function scanPathRemoval(
     target,
     summary,
     checkDir,
+    beforeRemove,
+    afterRemove,
   }: {
     platform: string
     tool: string
@@ -284,6 +775,8 @@ async function scanPathRemoval(
     target: string
     summary: string
     checkDir?: (dir: string) => Promise<boolean>
+    beforeRemove?: () => Promise<boolean>
+    afterRemove?: (ctx: { env: Env; cwd: string; noBackupFiles: Set<string> }) => Promise<void>
   },
 ): Promise<void> {
   let st
@@ -301,13 +794,20 @@ async function scanPathRemoval(
       kind,
       summary,
       removable: true,
-      remove: async () => {
+      remove: async (
+        ctx = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set<string>() },
+      ) => {
+        const preHandled = beforeRemove ? await beforeRemove() : false
         try {
           await unlink(target)
+          if (afterRemove) await afterRemove(ctx)
           return { changed: true, message: `已移除符号链接 ${plain(target)}` }
         } catch (err) {
           if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-            return { changed: false, message: `${plain(target)} 已不在` }
+            if (afterRemove) await afterRemove(ctx)
+            return preHandled
+              ? { changed: true, message: `已卸载 ${plain(target)}` }
+              : { changed: false, message: `${plain(target)} 已不在` }
           }
           throw new KiokuFailure(`无法移除 ${plain(target)}`)
         }
@@ -326,8 +826,16 @@ async function scanPathRemoval(
         kind,
         summary,
         removable: true,
-        remove: async () => {
-          await rm(target, { recursive: true, force: true })
+        remove: async (
+          ctx = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set<string>() },
+        ) => {
+          const preHandled = beforeRemove ? await beforeRemove() : false
+          const existed = Boolean(await lstat(target).catch(() => null))
+          if (existed) await rm(target, { recursive: true, force: true })
+          if (afterRemove) await afterRemove(ctx)
+          if (!existed && !preHandled) {
+            return { changed: false, message: `${plain(target)} 已不在` }
+          }
           return { changed: true, message: `已移除目录 ${plain(target)}` }
         },
       })
@@ -355,6 +863,47 @@ async function scanPathRemoval(
   })
 }
 
+// 扫描 plugins/cache 下的直接与嵌套（<marketplace>/<plugin>）冲突缓存目录
+async function scanPluginCacheDir(
+  items: ConflictItem[],
+  { platform, cacheDir }: { platform: string; cacheDir: string },
+): Promise<void> {
+  const topEntries = await readdir(cacheDir).catch(() => [] as string[])
+  for (const name of topEntries.sort()) {
+    if (name.toLowerCase().includes('kioku')) continue
+    const full = join(cacheDir, name)
+    const direct = matchConflictName(name)
+    if (direct) {
+      await scanPathRemoval(items, {
+        platform,
+        tool: direct.tool,
+        toolName: direct.toolName,
+        kind: 'plugin',
+        target: full,
+        summary: `插件缓存 ${plain(full)}`,
+      })
+      continue
+    }
+    const st = await lstat(full).catch(() => null)
+    if (!st?.isDirectory()) continue
+    const children = await readdir(full).catch(() => [] as string[])
+    for (const child of children.sort()) {
+      if (child.toLowerCase().includes('kioku')) continue
+      const nested = matchConflictName(child)
+      if (!nested) continue
+      const nestedPath = join(full, child)
+      await scanPathRemoval(items, {
+        platform,
+        tool: nested.tool,
+        toolName: nested.toolName,
+        kind: 'plugin',
+        target: nestedPath,
+        summary: `插件缓存 ${plain(nestedPath)}`,
+      })
+    }
+  }
+}
+
 async function hasJsonName(file: string, expectedNames: string[]): Promise<boolean> {
   const res = await readJsonSafe(file)
   if (!res.ok || res.text === null) return false
@@ -363,16 +912,339 @@ async function hasJsonName(file: string, expectedNames: string[]): Promise<boole
 
 // ── Antigravity (agy) ────────────────────────────────────────────────────────
 
+const AGY_CONFLICT_PLUGIN_DIRS: Array<[string, string]> = [
+  ['lore', 'lore'],
+  ['lore', 'lore-memory'],
+  ['mem0', 'mem0'],
+  ['mem0', 'openmemory'],
+  ['claude-mem', 'claude-mem'],
+  ['supermemory', 'supermemory'],
+  ['cipher', 'cipher'],
+]
+
+async function hasAgyPluginManifest(dir: string, expectedNames: string[]): Promise<boolean> {
+  for (const rel of [
+    'plugin.json',
+    join('.antigravity-plugin', 'plugin.json'),
+    join('.gemini-plugin', 'plugin.json'),
+  ]) {
+    if (await hasJsonName(join(dir, rel), expectedNames)) return true
+  }
+  return false
+}
+
+async function removeAgyConfigPluginKey(
+  configFile: string,
+  pluginKey: string,
+  noBackupFiles: Set<string>,
+): Promise<boolean> {
+  const res = await readJsonSafe(configFile)
+  if (!res.ok || res.text === null || !isPlainObject(res.settings.plugins)) return false
+  if (!Object.hasOwn(res.settings.plugins, pluginKey)) return false
+  const latest = await readSettings(configFile)
+  const curPlugins = latest.settings.plugins
+  if (!isPlainObject(curPlugins) || !Object.hasOwn(curPlugins, pluginKey)) return false
+  const nextPlugins = { ...curPlugins }
+  delete nextPlugins[pluginKey]
+  const next = { ...latest.settings }
+  if (Object.keys(nextPlugins).length) next.plugins = nextPlugins
+  else delete next.plugins
+  await safeWrite(configFile, serialize(next, latest.text), latest.text, {
+    backup: backupAllowed(
+      configFile,
+      hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+      noBackupFiles,
+    ),
+  })
+  return true
+}
+
+function matchAgyHooksSpec(spec: Record<string, unknown>): Map<string, string> {
+  const found = new Map<string, string>()
+  for (const [evKey, entries] of Object.entries(spec)) {
+    if (evKey === 'enabled' || !Array.isArray(entries)) continue
+    for (const entry of entries) {
+      for (const cmd of collectHookCommands(entry)) {
+        const matched = matchConflictSpec(cmd)
+        if (matched && !found.has(matched.tool)) {
+          found.set(matched.tool, matched.toolName)
+        }
+      }
+    }
+  }
+  return found
+}
+
+// 扫描 Antigravity hooks.json：顶层键为钩子名，内部包含平铺事件数组与 matcher 分组事件数组
+async function scanAgyHooks(items: ConflictItem[], { file }: { file: string }): Promise<void> {
+  const res = await readJsonSafe(file)
+  if (!res.ok || res.text === null) return
+
+  for (const [hookName, spec] of Object.entries(res.settings)) {
+    if (!isPlainObject(spec)) continue
+    const nameMatch = matchConflictName(hookName)
+    if (nameMatch) {
+      items.push({
+        id: `agy:${nameMatch.tool}:hook:${file}#${hookName}`,
+        platform: 'agy',
+        tool: nameMatch.tool,
+        toolName: nameMatch.toolName,
+        kind: 'hook',
+        summary: `钩子 ${plain(hookName)}（${plain(file)}）`,
+        removable: true,
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          const latest = await readSettings(file)
+          if (!Object.hasOwn(latest.settings, hookName)) {
+            return { changed: false, message: `${plain(file)} 里的钩子 ${plain(hookName)} 已不在` }
+          }
+          const next = { ...latest.settings }
+          delete next[hookName]
+          await safeWrite(file, serialize(next, latest.text), latest.text, {
+            backup: backupAllowed(
+              file,
+              hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+              noBackupFiles,
+            ),
+          })
+          return { changed: true, message: `已从 ${plain(file)} 移除钩子 ${plain(hookName)}` }
+        },
+      })
+      continue
+    }
+
+    const foundTools = matchAgyHooksSpec(spec)
+    for (const [tool, toolName] of foundTools) {
+      items.push({
+        id: `agy:${tool}:hook:${file}#${hookName}:${tool}`,
+        platform: 'agy',
+        tool,
+        toolName,
+        kind: 'hook',
+        summary: `${plain(file)} 里的 ${toolName} 钩子（${plain(hookName)}）`,
+        removable: true,
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          const latest = await readSettings(file)
+          const curSpec = latest.settings[hookName]
+          if (!isPlainObject(curSpec)) {
+            return { changed: false, message: `${plain(file)} 里的钩子 ${plain(hookName)} 已不在` }
+          }
+          const nextSpec: Record<string, unknown> = {}
+          let changed = false
+          let hasAnyEvent = false
+          for (const [evKey, entries] of Object.entries(curSpec)) {
+            if (evKey === 'enabled' || !Array.isArray(entries)) {
+              nextSpec[evKey] = entries
+              continue
+            }
+            const { filtered, changed: evChanged } = filterHookEntriesByTool(entries, tool)
+            if (evChanged) changed = true
+            if (filtered.length) {
+              nextSpec[evKey] = filtered
+              hasAnyEvent = true
+            }
+          }
+          if (!changed) return { changed: false, message: `${toolName} 钩子已不在` }
+          const next = { ...latest.settings }
+          if (hasAnyEvent) next[hookName] = nextSpec
+          else delete next[hookName]
+          await safeWrite(file, serialize(next, latest.text), latest.text, {
+            backup: backupAllowed(
+              file,
+              hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+              noBackupFiles,
+            ),
+          })
+          return {
+            changed: true,
+            message: `已从 ${plain(file)} 移除 ${toolName} 钩子（${plain(hookName)}）`,
+          }
+        },
+      })
+    }
+  }
+}
+
+function matchAgyPluginPath(rawPath: string): MatchedConflictTool | null {
+  const trimmed = rawPath.trim()
+  if (!trimmed || isKiokuSpec(trimmed)) return null
+  const tail =
+    trimmed
+      .replace(/[/\\]+$/, '')
+      .split(/[/\\]/)
+      .pop() ?? ''
+  if (isKiokuSelfName(tail)) return null
+  return matchConflictName(tail) ?? matchConflictSpec(trimmed)
+}
+
+async function scanAgyPluginsJson(
+  items: ConflictItem[],
+  { file }: { file: string },
+): Promise<void> {
+  const res = await readJsonSafe(file)
+  if (!res.ok || res.text === null) return
+
+  for (const field of ['entries', 'inherits'] as const) {
+    const list = res.settings[field]
+    if (!Array.isArray(list)) continue
+    for (const entry of list) {
+      if (!isPlainObject(entry)) continue
+      const entryPath = typeof entry.path === 'string' ? entry.path : ''
+      const entryKey = entryPath || serializeSpec(entry)
+      const pathMatch = matchAgyPluginPath(entryPath)
+      if (pathMatch) {
+        items.push({
+          id: `agy:${pathMatch.tool}:plugins-json:${file}#${field}:${entryKey}`,
+          platform: 'agy',
+          tool: pathMatch.tool,
+          toolName: pathMatch.toolName,
+          kind: 'plugin',
+          summary: `${plain(file)} 的 ${field} 里的 ${plain(entryPath || pathMatch.toolName)}`,
+          removable: true,
+          remove: async (
+            { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+          ) => {
+            const latest = await readSettings(file)
+            const curList = latest.settings[field]
+            if (!Array.isArray(curList)) {
+              return { changed: false, message: `${plain(file)} 的 ${field} 已不在` }
+            }
+            const filtered = curList.filter((item) => {
+              const p = isPlainObject(item) && typeof item.path === 'string' ? item.path : ''
+              return (p || serializeSpec(item)) !== entryKey
+            })
+            if (filtered.length === curList.length) {
+              return { changed: false, message: `${plain(entryPath || pathMatch.toolName)} 已不在` }
+            }
+            const next = { ...latest.settings }
+            if (filtered.length) next[field] = filtered
+            else delete next[field]
+            await safeWrite(file, serialize(next, latest.text), latest.text, {
+              backup: backupAllowed(
+                file,
+                hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+                noBackupFiles,
+              ),
+            })
+            return {
+              changed: true,
+              message: `已从 ${plain(file)} 移除 ${field} 里的 ${plain(entryPath || pathMatch.toolName)}`,
+            }
+          },
+        })
+        continue
+      }
+
+      if (!Array.isArray(entry.include_only)) continue
+      const seenInclude = new Set<string>()
+      for (const rawItem of entry.include_only) {
+        if (typeof rawItem !== 'string' || seenInclude.has(rawItem)) continue
+        const incMatch = matchConflictName(rawItem) ?? matchConflictSpec(rawItem)
+        if (!incMatch) continue
+        seenInclude.add(rawItem)
+        items.push({
+          id: `agy:${incMatch.tool}:plugins-json-include:${file}#${field}:${entryKey}:${rawItem}`,
+          platform: 'agy',
+          tool: incMatch.tool,
+          toolName: incMatch.toolName,
+          kind: 'plugin',
+          summary: `${plain(file)} 的 ${field}（${plain(entryPath || incMatch.toolName)}）的 include_only 里的 ${plain(rawItem)}`,
+          removable: true,
+          remove: async (
+            { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+          ) => {
+            const latest = await readSettings(file)
+            const curList = latest.settings[field]
+            if (!Array.isArray(curList)) {
+              return { changed: false, message: `${plain(file)} 的 ${field} 已不在` }
+            }
+            let changed = false
+            const nextList: unknown[] = []
+            for (const item of curList) {
+              if (!isPlainObject(item) || !Array.isArray(item.include_only)) {
+                nextList.push(item)
+                continue
+              }
+              const itemPath = typeof item.path === 'string' ? item.path : ''
+              const matchesEntry = entryPath
+                ? itemPath === entryPath
+                : item.include_only.includes(rawItem)
+              if (!matchesEntry || !item.include_only.includes(rawItem)) {
+                nextList.push(item)
+                continue
+              }
+              changed = true
+              const nextInclude = item.include_only.filter((x) => x !== rawItem)
+              if (nextInclude.length > 0) {
+                nextList.push({ ...item, include_only: nextInclude })
+              }
+            }
+            if (!changed) {
+              return { changed: false, message: `${plain(rawItem)} 已不在` }
+            }
+            const next = { ...latest.settings }
+            if (nextList.length) next[field] = nextList
+            else delete next[field]
+            await safeWrite(file, serialize(next, latest.text), latest.text, {
+              backup: backupAllowed(
+                file,
+                hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+                noBackupFiles,
+              ),
+            })
+            return {
+              changed: true,
+              message: `已从 ${plain(file)} 的 ${field} 移除 include_only 里的 ${plain(rawItem)}`,
+            }
+          },
+        })
+      }
+    }
+  }
+}
+
 async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
   const home = agyHome(env)
-  await scanJsonMcp(items, { platform: 'agy', file: agyMcpFile(env), containerKey: 'mcpServers' })
+  const includeLegacy = !env.AGY_HOME && hasExplicitOrHostHome(env)
+  const legacyDirs = includeLegacy
+    ? [
+        join(userHomeOf(env), '.gemini', 'antigravity'),
+        join(userHomeOf(env), '.gemini', 'antigravity-ide'),
+        join(userHomeOf(env), '.gemini', 'antigravity-cli'),
+      ]
+    : []
 
-  for (const [tool, dirName] of [
-    ['lore', 'lore'],
-    ['mem0', 'mem0'],
-    ['claude-mem', 'claude-mem'],
-  ]) {
-    for (const dir of [join(home, 'plugins', dirName), join(cwd, '.agents', 'plugins', dirName)]) {
+  const mcpFiles = uniquePaths([
+    agyMcpFile(env),
+    join(cwd, '.agents', 'mcp_config.json'),
+    ...legacyDirs.map((dir) => join(dir, 'mcp_config.json')),
+  ])
+  for (const file of mcpFiles) {
+    await scanJsonMcp(items, { platform: 'agy', file, containerKey: 'mcpServers' })
+  }
+
+  const hookFiles = uniquePaths([
+    join(home, 'hooks.json'),
+    join(cwd, '.agents', 'hooks.json'),
+    ...legacyDirs.map((dir) => join(dir, 'hooks.json')),
+  ])
+  for (const file of hookFiles) {
+    await scanAgyHooks(items, { file })
+  }
+
+  const configFile = join(home, 'config.json')
+  const handledConfigKeys = new Set<string>()
+  for (const [tool, dirName] of AGY_CONFLICT_PLUGIN_DIRS) {
+    const dirs = uniquePaths([
+      join(home, 'plugins', dirName),
+      join(cwd, '.agents', 'plugins', dirName),
+    ])
+    for (const dir of dirs) {
+      const isGlobalPlugin = samePath(dir, join(home, 'plugins', dirName))
+      const beforeCount = items.length
       await scanPathRemoval(items, {
         platform: 'agy',
         tool,
@@ -380,86 +1252,228 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
         kind: 'plugin',
         target: dir,
         summary: `插件目录 ${plain(dir)}`,
-        checkDir: (p) => hasJsonName(join(p, 'plugin.json'), [dirName]),
+        checkDir: (p) => hasAgyPluginManifest(p, [...new Set([dirName, tool])]),
+        ...(isGlobalPlugin
+          ? {
+              afterRemove: async ({ noBackupFiles }) => {
+                await removeAgyConfigPluginKey(configFile, dirName, noBackupFiles).catch(() => {})
+              },
+            }
+          : {}),
+      })
+      if (isGlobalPlugin && items.length > beforeCount && items[items.length - 1].removable) {
+        handledConfigKeys.add(dirName)
+      }
+    }
+  }
+
+  const cfgRes = await readJsonSafe(configFile)
+  if (cfgRes.ok && cfgRes.text !== null && isPlainObject(cfgRes.settings.plugins)) {
+    for (const pluginKey of Object.keys(cfgRes.settings.plugins)) {
+      if (handledConfigKeys.has(pluginKey)) continue
+      const matched = matchConflictName(pluginKey)
+      if (!matched) continue
+      items.push({
+        id: `agy:${matched.tool}:config-plugin:${configFile}#${pluginKey}`,
+        platform: 'agy',
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'plugin',
+        summary: `插件配置 plugins.${plain(pluginKey)}（${plain(configFile)}）`,
+        removable: true,
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          const changed = await removeAgyConfigPluginKey(configFile, pluginKey, noBackupFiles)
+          return changed
+            ? {
+                changed: true,
+                message: `已从 ${plain(configFile)} 移除 plugins.${plain(pluginKey)}`,
+              }
+            : {
+                changed: false,
+                message: `${plain(configFile)} 里的 plugins.${plain(pluginKey)} 已不在`,
+              }
+        },
       })
     }
+  }
+
+  for (const file of uniquePaths([
+    join(home, 'plugins.json'),
+    join(cwd, '.agents', 'plugins.json'),
+  ])) {
+    await scanAgyPluginsJson(items, { file })
   }
 }
 
 // ── Gemini CLI (gemini) ──────────────────────────────────────────────────────
 
+const GEMINI_CONFLICT_EXTENSIONS: Array<[string, string]> = [
+  ['lore', 'lore'],
+  ['mem0', 'mem0'],
+  ['mem0', 'openmemory'],
+  ['claude-mem', 'claude-mem'],
+  ['supermemory', 'supermemory'],
+  ['cipher', 'cipher'],
+]
+
 async function scanGeminiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
   const home = geminiHome(env)
-  await scanJsonMcp(items, {
-    platform: 'gemini',
-    file: geminiSettingsFile(env),
-    containerKey: 'mcpServers',
-  })
+  const geminiBin = resolvePlatformCommand('gemini', env)
 
-  for (const dir of [
-    join(home, 'extensions', 'lore'),
-    join(cwd, '.gemini', 'extensions', 'lore'),
-  ]) {
-    await scanPathRemoval(items, {
+  for (const file of uniquePaths([
+    geminiSettingsFile(env),
+    join(cwd, '.gemini', 'settings.json'),
+  ])) {
+    await scanJsonMcp(items, {
       platform: 'gemini',
-      tool: 'lore',
-      toolName: 'Lore',
-      kind: 'plugin',
-      target: dir,
-      summary: `Gemini 扩展 ${plain(dir)}`,
-      checkDir: (p) => hasJsonName(join(p, 'gemini-extension.json'), ['lore']),
+      file,
+      containerKey: 'mcpServers',
     })
+    await scanNestedHooksObject(items, { platform: 'gemini', file })
+  }
+
+  for (const [tool, dirName] of GEMINI_CONFLICT_EXTENSIONS) {
+    const userExtDir = join(home, 'extensions', dirName)
+    for (const dir of uniquePaths([userExtDir, join(cwd, '.gemini', 'extensions', dirName)])) {
+      const isUserExt = samePath(dir, userExtDir)
+      await scanPathRemoval(items, {
+        platform: 'gemini',
+        tool,
+        toolName: CONFLICT_TOOLS[tool],
+        kind: 'plugin',
+        target: dir,
+        summary: `Gemini 扩展 ${plain(dir)}`,
+        checkDir: (p) =>
+          hasJsonName(join(p, 'gemini-extension.json'), [...new Set([dirName, tool])]),
+        ...(isUserExt && geminiBin
+          ? {
+              beforeRemove: async () => {
+                const res = await capture(geminiBin, ['extensions', 'uninstall', dirName], env, {
+                  timeout: 20_000,
+                })
+                return res.ok
+              },
+            }
+          : {}),
+      })
+    }
   }
 }
 
 // ── Claude Code (claude-code) ────────────────────────────────────────────────
 
 const CLAUDE_CONFLICT_PLUGINS = [
-  { prefix: 'lore@', tool: 'lore', toolName: 'Lore' },
-  { prefix: 'claude-mem@', tool: 'claude-mem', toolName: 'Claude-Mem' },
+  { prefix: 'lore@', tool: 'lore', toolName: CONFLICT_TOOLS.lore },
+  { prefix: 'lore-memory@', tool: 'lore', toolName: CONFLICT_TOOLS.lore },
+  { prefix: 'claude-mem@', tool: 'claude-mem', toolName: CONFLICT_TOOLS['claude-mem'] },
+  { prefix: 'mem0@', tool: 'mem0', toolName: CONFLICT_TOOLS.mem0 },
+  { prefix: 'openmemory@', tool: 'mem0', toolName: CONFLICT_TOOLS.mem0 },
+  { prefix: 'supermemory@', tool: 'supermemory', toolName: CONFLICT_TOOLS.supermemory },
+  { prefix: 'cipher@', tool: 'cipher', toolName: CONFLICT_TOOLS.cipher },
 ]
+
+function matchClaudeConflictPlugin(pluginId: string) {
+  const normalized = pluginId.trim().toLowerCase()
+  return CLAUDE_CONFLICT_PLUGINS.find((p) => normalized.startsWith(p.prefix)) ?? null
+}
 
 async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
   const home = claudeHome(env)
-  const settingsFile = join(home, 'settings.json')
-  const hasClaude = hasCommand('claude', env)
+  const userSettingsFile = join(home, 'settings.json')
+  const claudeBin = resolvePlatformCommand('claude-code', env)
+  const hasClaude = claudeBin !== null
 
   const removeClaudeMcp = async (name: string) => {
-    if (hasClaude) {
-      await capture('claude', ['mcp', 'remove', name], env, { timeout: 15_000 })
+    if (!claudeBin) return false
+    const res = await captureInDir(claudeBin, ['mcp', 'remove', name], env, {
+      cwd,
+      timeout: 15_000,
+    })
+    return res.ok
+  }
+  const removeClaudeProjectMcp = async (name: string) => {
+    if (!claudeBin) return false
+    const res = await captureInDir(claudeBin, ['mcp', 'remove', name, '--scope', 'project'], env, {
+      cwd,
+      timeout: 15_000,
+    })
+    return res.ok
+  }
+
+  // ~/.claude.json（顶层与当前项目 local scope 的 projects[cwd].mcpServers）
+  const claudeJson = claudeJsonFile(env)
+  if (claudeJson) {
+    await scanJsonMcp(items, {
+      platform: 'claude-code',
+      file: claudeJson,
+      containerKey: 'mcpServers',
+      onRemove: removeClaudeMcp,
+    })
+    const claudeJsonRes = await readJsonSafe(claudeJson)
+    if (
+      claudeJsonRes.ok &&
+      claudeJsonRes.text !== null &&
+      isPlainObject(claudeJsonRes.settings.projects)
+    ) {
+      const realCwd = await realpath(cwd).catch(() => null)
+      for (const projectKey of Object.keys(claudeJsonRes.settings.projects)) {
+        const matchedCwd =
+          samePath(projectKey, cwd) ||
+          (realCwd !== null &&
+            (samePath(projectKey, realCwd) ||
+              samePath(await realpath(projectKey).catch(() => projectKey), realCwd)))
+        if (!matchedCwd) continue
+        await scanJsonMcp(items, {
+          platform: 'claude-code',
+          file: claudeJson,
+          containerPath: ['projects', projectKey, 'mcpServers'],
+          pruneEmptyParents: false,
+          onRemove: removeClaudeMcp,
+        })
+      }
     }
   }
 
-  // ~/.claude.json、settings.json、项目 .mcp.json 里的 mcpServers
-  await scanJsonMcp(items, {
-    platform: 'claude-code',
-    file: claudeJsonFile(env),
-    containerKey: 'mcpServers',
-    onRemove: removeClaudeMcp,
-  })
-  await scanJsonMcp(items, {
-    platform: 'claude-code',
-    file: settingsFile,
-    containerKey: 'mcpServers',
-    onRemove: removeClaudeMcp,
-  })
+  // 项目 .mcp.json
   await scanJsonMcp(items, {
     platform: 'claude-code',
     file: join(cwd, '.mcp.json'),
     containerKey: 'mcpServers',
-    onRemove: removeClaudeMcp,
+    onRemove: removeClaudeProjectMcp,
   })
 
-  const res = await readJsonSafe(settingsFile)
-  if (res.ok && res.text !== null) {
-    const enabled = res.settings?.enabledPlugins
-    if (enabled && typeof enabled === 'object' && !Array.isArray(enabled)) {
+  // 用户级与项目级 settings.json（绝不触碰独立产品 Claude Desktop 的 claude_desktop_config.json）
+  const settingsFiles = uniquePaths([
+    userSettingsFile,
+    join(cwd, '.claude', 'settings.json'),
+    join(cwd, '.claude', 'settings.local.json'),
+  ])
+  const seenPluginIds = new Set<string>()
+
+  for (const settingsFile of settingsFiles) {
+    const isUserSettings = samePath(settingsFile, userSettingsFile)
+    await scanJsonMcp(items, {
+      platform: 'claude-code',
+      file: settingsFile,
+      containerKey: 'mcpServers',
+      onRemove: isUserSettings ? removeClaudeMcp : undefined,
+    })
+    await scanNestedHooksObject(items, { platform: 'claude-code', file: settingsFile })
+
+    const res = await readJsonSafe(settingsFile)
+    if (!res.ok || res.text === null) continue
+
+    const enabled = res.settings.enabledPlugins
+    if (isPlainObject(enabled)) {
       for (const [pluginId, on] of Object.entries(enabled)) {
         if (on !== true) continue
-        const match = CLAUDE_CONFLICT_PLUGINS.find((p) => pluginId.startsWith(p.prefix))
+        const match = matchClaudeConflictPlugin(pluginId)
         if (!match) continue
+        seenPluginIds.add(pluginId.toLowerCase())
         items.push({
-          id: `claude-code:${match.tool}:plugin:${pluginId}`,
+          id: `claude-code:${match.tool}:plugin:${settingsFile}#${pluginId}`,
           platform: 'claude-code',
           tool: match.tool,
           toolName: match.toolName,
@@ -469,25 +1483,37 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
-            if (hasCommand('claude', env)) {
-              await capture('claude', ['plugin', 'uninstall', pluginId], env, { timeout: 20_000 })
+            const bin = resolvePlatformCommand('claude-code', env)
+            let removedByCli = false
+            if (isUserSettings && bin) {
+              const cliRes = await capture(bin, ['plugin', 'uninstall', pluginId], env, {
+                timeout: 20_000,
+              })
+              removedByCli = cliRes.ok
             }
             const latest = await readSettings(settingsFile)
-            const curEnabled = latest.settings?.enabledPlugins
-            if (
-              curEnabled &&
-              typeof curEnabled === 'object' &&
-              !Array.isArray(curEnabled) &&
-              Object.hasOwn(curEnabled, pluginId)
-            ) {
+            const curEnabled = latest.settings.enabledPlugins
+            let fileChanged = false
+            if (isPlainObject(curEnabled) && Object.hasOwn(curEnabled, pluginId)) {
               const next = { ...latest.settings }
-              const nextPlugins = { ...(curEnabled as Record<string, unknown>) }
+              const nextPlugins = { ...curEnabled }
               delete nextPlugins[pluginId]
               if (Object.keys(nextPlugins).length) next.enabledPlugins = nextPlugins
               else delete next.enabledPlugins
               await safeWrite(settingsFile, serialize(next, latest.text), latest.text, {
-                backup: backupAllowed(settingsFile, hasJsonSecret(latest.settings), noBackupFiles),
+                backup: backupAllowed(
+                  settingsFile,
+                  hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+                  noBackupFiles,
+                ),
               })
+              fileChanged = true
+            }
+            if (!fileChanged && !removedByCli) {
+              return {
+                changed: false,
+                message: `${plain(settingsFile)} 里的 ${plain(pluginId)} 已不在`,
+              }
             }
             return { changed: true, message: `已卸载 Claude Code 插件 ${plain(pluginId)}` }
           },
@@ -495,8 +1521,8 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
       }
     }
 
-    const envMap = res.settings?.env
-    if (envMap && typeof envMap === 'object' && !Array.isArray(envMap)) {
+    const envMap = res.settings.env
+    if (isPlainObject(envMap)) {
       const foundKeys = LORE_ENV_KEYS.filter((k) => Object.hasOwn(envMap, k))
       if (foundKeys.length) {
         items.push({
@@ -511,11 +1537,11 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
             const latest = await readSettings(settingsFile)
-            const curEnv = latest.settings?.env
-            if (!curEnv || typeof curEnv !== 'object' || Array.isArray(curEnv)) {
+            const curEnv = latest.settings.env
+            if (!isPlainObject(curEnv)) {
               return { changed: false, message: `${plain(settingsFile)} 里的 env 已不在` }
             }
-            const nextEnv = { ...(curEnv as Record<string, unknown>) }
+            const nextEnv = { ...curEnv }
             let changed = false
             for (const k of LORE_ENV_KEYS) {
               if (Object.hasOwn(nextEnv, k)) {
@@ -537,19 +1563,82 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
     }
   }
 
-  for (const [tool, dirName] of [
-    ['lore', 'lore'],
-    ['claude-mem', 'claude-mem'],
-  ]) {
-    await scanPathRemoval(items, {
-      platform: 'claude-code',
-      tool,
-      toolName: CONFLICT_TOOLS[tool],
-      kind: 'plugin',
-      target: join(home, 'plugins', 'cache', dirName),
-      summary: `插件缓存 ${plain(join(home, 'plugins', 'cache', dirName))}`,
-    })
+  // installed_plugins.json 中残留的已安装冲突插件（无 CLI 时与 settings.json 一次同时清理）
+  const installedFile = join(home, 'plugins', 'installed_plugins.json')
+  const installedRes = await readJsonSafe(installedFile)
+  if (installedRes.ok && installedRes.text !== null) {
+    const usesNestedPlugins = isPlainObject(installedRes.settings.plugins)
+    const container = usesNestedPlugins
+      ? (installedRes.settings.plugins as Record<string, unknown>)
+      : installedRes.settings
+    const seenInstalledIds = new Set<string>()
+    for (const pluginId of Object.keys(container)) {
+      const normalized = pluginId.toLowerCase()
+      if (seenInstalledIds.has(normalized)) continue
+      if (hasClaude && seenPluginIds.has(normalized)) continue
+      const match = matchClaudeConflictPlugin(pluginId)
+      if (!match) continue
+      seenInstalledIds.add(normalized)
+      seenPluginIds.add(normalized)
+      items.push({
+        id: `claude-code:${match.tool}:installed:${pluginId}`,
+        platform: 'claude-code',
+        tool: match.tool,
+        toolName: match.toolName,
+        kind: 'plugin',
+        summary: `已安装插件 ${plain(pluginId)}（${plain(installedFile)}）`,
+        removable: true,
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          const bin = resolvePlatformCommand('claude-code', env)
+          let uninstalledByCli = false
+          if (bin) {
+            const resUninstall = await capture(bin, ['plugin', 'uninstall', pluginId], env, {
+              timeout: 20_000,
+            })
+            uninstalledByCli = resUninstall.ok
+          }
+          const latest = await readSettings(installedFile)
+          const path = isPlainObject(latest.settings.plugins) ? ['plugins'] : []
+          const targetObj = path.length
+            ? (latest.settings.plugins as Record<string, unknown>)
+            : latest.settings
+          let changed = false
+          if (Object.hasOwn(targetObj, pluginId)) {
+            const nextContainer = { ...targetObj }
+            delete nextContainer[pluginId]
+            const next = path.length
+              ? { ...latest.settings, plugins: nextContainer }
+              : nextContainer
+            await safeWrite(installedFile, serialize(next, latest.text), latest.text, {
+              backup: backupAllowed(
+                installedFile,
+                hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+                noBackupFiles,
+              ),
+            })
+            changed = true
+          }
+          if (!changed && !uninstalledByCli) {
+            return {
+              changed: false,
+              message: `${plain(installedFile)} 里的 ${plain(pluginId)} 已不在`,
+            }
+          }
+          return {
+            changed: true,
+            message: `已卸载 Claude Code 插件 ${plain(pluginId)}`,
+          }
+        },
+      })
+    }
   }
+
+  await scanPluginCacheDir(items, {
+    platform: 'claude-code',
+    cacheDir: join(home, 'plugins', 'cache'),
+  })
 
   const guidanceFile = join(home, 'lore-guidance.md')
   if ((await lstat(guidanceFile).catch(() => null))?.isFile()) {
@@ -562,6 +1651,9 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
       summary: `指引文件 ${plain(guidanceFile)}`,
       removable: true,
       remove: async () => {
+        if (!(await lstat(guidanceFile).catch(() => null))) {
+          return { changed: false, message: `${plain(guidanceFile)} 已不在` }
+        }
         await rm(guidanceFile, { force: true })
         return { changed: true, message: `已删除 ${plain(guidanceFile)}` }
       },
@@ -582,7 +1674,9 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
         kind: 'guidance',
         summary: `${plain(claudeMd)} 里的 lore-guidance.md 导入行`,
         removable: true,
-        remove: async () => {
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
           const latest = await readText(claudeMd)
           if (latest === null) return { changed: false, message: `${plain(claudeMd)} 已不在` }
           const eol = latest.includes('\r\n') ? '\r\n' : '\n'
@@ -592,7 +1686,9 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
           const normalized =
             next && latest.endsWith('\n') && !next.endsWith(eol) ? `${next}${eol}` : next
           if (normalized === latest) return { changed: false, message: '导入行已不在' }
-          await safeWrite(claudeMd, normalized, latest)
+          await safeWrite(claudeMd, normalized, latest, {
+            backup: backupAllowed(claudeMd, hasInlineSecret(latest), noBackupFiles),
+          })
           return { changed: true, message: `已从 ${plain(claudeMd)} 移除 lore-guidance.md 导入行` }
         },
       })
@@ -612,7 +1708,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
 
 // ── Codex (codex) ────────────────────────────────────────────────────────────
 
-// 按行扫描 Codex config.toml 里除 kioku 之外的插件段与 MCP 段，复用 codex.ts 的标题解析
+// 按行扫描 Codex config.toml 里除 kioku 之外的插件段、市场段与 MCP 段，复用 codex.ts 的标题解析
 function scanCodexTomlSections(text: string) {
   const eol = text?.includes('\r\n') ? '\r\n' : '\n'
   const lines = text ? text.split(/\r?\n/) : []
@@ -663,204 +1759,447 @@ function removeTomlSections(text: string, targetPrefixes: string[]): string {
   return kept.length ? `${kept.join(eol)}${eol}` : ''
 }
 
-async function scanCodexConflicts(items: ConflictItem[], { env }: { env: Env }) {
-  const home = codexHome(env)
-  const cfgPath = join(home, 'config.toml')
-  const text = await readText(cfgPath).catch(() => null)
-  const hasCodex = hasCommand('codex', env)
+const CODEX_INLINE_MCP_CANDIDATES = new Set([
+  'lore',
+  'lore-skills',
+  'mem0',
+  'openmemory',
+  'supermemory',
+  'claude-mem',
+])
 
-  if (text !== null) {
-    const { lines, sections } = scanCodexTomlSections(text)
-    // 把 [mcp_servers.<name>] 和它的子段（如 [mcp_servers.<name>.http_headers]）归成一组
-    const mcpGroups = new Map<string, { root: string; lines: string[] }>()
-    for (const sec of sections) {
-      const pluginMatch = /^plugins\.["']?(lore@[^"']+|claude-mem@[^"']+)["']?$/.exec(sec.name)
-      if (pluginMatch) {
-        const pluginName = pluginMatch[1]
-        const tool = pluginName.startsWith('lore@') ? 'lore' : 'claude-mem'
-        items.push({
-          id: `codex:${tool}:toml-plugin:${sec.name}`,
-          platform: 'codex',
-          tool,
-          toolName: CONFLICT_TOOLS[tool],
-          kind: 'plugin',
-          summary: `[${sec.name}]（${plain(cfgPath)}）`,
-          removable: true,
-          remove: async (
-            { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
-          ) => {
-            if (hasCodex && tool === 'lore') {
-              await capture('codex', ['plugin', 'marketplace', 'remove', 'lore'], env, {
-                timeout: 15_000,
-              })
-            }
-            const latest = await readText(cfgPath)
-            if (latest === null) return { changed: false, message: `${plain(cfgPath)} 已不在` }
-            const next = removeTomlSections(latest, [sec.name])
-            if (next === latest) return { changed: false, message: `[${sec.name}] 已不在` }
-            await safeWrite(cfgPath, next, latest, {
-              backup: backupAllowed(cfgPath, hasTextSecret(latest), noBackupFiles),
-            })
-            return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${sec.name}]` }
-          },
-        })
-        continue
-      }
-      const mcpMatch = /^mcp_servers\.("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^.]+)(?:\.|$)/.exec(
-        sec.name,
-      )
-      if (mcpMatch) {
-        const serverName = mcpMatch[1].replace(/^["']|["']$/g, '')
-        if (serverName === 'kioku') continue
-        const group = mcpGroups.get(serverName) ?? { root: `mcp_servers.${mcpMatch[1]}`, lines: [] }
-        for (const idx of sec.indices) group.lines.push(lines[idx])
-        mcpGroups.set(serverName, group)
-      }
+// 只在顶层 mcp_servers.* / mcp_servers = { ... } 或 [mcp_servers] 段内识别行内表与带点键，避免误报其他段
+function findCodexInlineMcpServers(text: string): Set<string> {
+  const found = new Set<string>()
+  const lines = text ? text.split(/\r?\n/) : []
+  let currentSection = ''
+  let depth = 0
+  let inTopInlineMcp = false
+
+  for (const line of lines) {
+    const header = depth === 0 ? headerOf(line) : null
+    if (header !== null) {
+      currentSection = header.trim()
+      inTopInlineMcp = false
+      continue
     }
 
-    // 行内表或带点键写法的 MCP（如 mcp_servers.lore = ...）按行删不安全，仅提示
-    for (const inlineName of [
-      'lore',
-      'lore-skills',
-      'mem0',
-      'openmemory',
-      'supermemory',
-      'claude-mem',
-    ]) {
-      const escaped = inlineName.replaceAll('-', '\\-')
-      const inlineRe = new RegExp(
-        String.raw`^\s*(?:mcp_servers\s*\.\s*["']?${escaped}["']?\s*[.=]|["']?${escaped}["']?\s*=\s*\{)`,
-        'm',
-      )
-      if (!mcpGroups.has(inlineName) && inlineRe.test(text)) {
-        const matched = matchMcpTool(inlineName, '')
-        if (matched) {
-          items.push({
-            id: `codex:${matched.tool}:inline:${inlineName}`,
-            platform: 'codex',
-            tool: matched.tool,
-            toolName: matched.toolName,
-            kind: 'warning',
-            summary: `${plain(cfgPath)} 里用行内表或带点键定义了 ${inlineName}（未自动修改，需手动删掉）`,
-            removable: false,
-          })
+    if (depth === 0) {
+      const dotted =
+        /^\s*mcp_servers\s*\.\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z0-9_-]+))\s*[.=]/.exec(line)
+      const dottedName = dotted?.[1] ?? dotted?.[2] ?? dotted?.[3]
+      if (dottedName && CODEX_INLINE_MCP_CANDIDATES.has(dottedName.toLowerCase())) {
+        found.add(dottedName.toLowerCase())
+      }
+      if (currentSection === '' && /^\s*mcp_servers\s*=\s*\{/.test(line)) {
+        inTopInlineMcp = true
+      } else if (
+        currentSection === 'mcp_servers' ||
+        currentSection === '"mcp_servers"' ||
+        currentSection === "'mcp_servers'"
+      ) {
+        const keyMatch = /^\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z0-9_-]+))\s*(?:\.|\s*=\s*\{)/.exec(
+          line,
+        )
+        const name = keyMatch?.[1] ?? keyMatch?.[2] ?? keyMatch?.[3]
+        if (name && CODEX_INLINE_MCP_CANDIDATES.has(name.toLowerCase())) {
+          found.add(name.toLowerCase())
         }
       }
     }
 
-    for (const [serverName, group] of mcpGroups) {
-      const matched = matchMcpTool(serverName, group.lines.join('\n'))
+    if (inTopInlineMcp && depth <= 1) {
+      for (const candidate of CODEX_INLINE_MCP_CANDIDATES) {
+        const escaped = candidate.replaceAll('-', '\\-')
+        if (new RegExp(String.raw`(?:^|[{,\s])["']?${escaped}["']?\s*=`).test(line)) {
+          found.add(candidate)
+        }
+      }
+    }
+
+    depth = Math.max(0, depth + bracketDelta(line))
+    if (inTopInlineMcp && depth === 0) inTopInlineMcp = false
+  }
+
+  return found
+}
+
+async function scanCodexTomlFile(
+  items: ConflictItem[],
+  {
+    cfgPath,
+    env,
+    codexBin,
+    isUserConfig,
+  }: { cfgPath: string; env: Env; codexBin: string | null; isUserConfig: boolean },
+): Promise<void> {
+  const text = await readText(cfgPath).catch(() => null)
+  if (text === null) return
+
+  const { lines, sections } = scanCodexTomlSections(text)
+  // 把 [mcp_servers.<name>] / [marketplaces.<name>] 和各自子段归成一组
+  const mcpGroups = new Map<string, { root: string; lines: string[] }>()
+  const marketplaceGroups = new Map<string, { root: string; lines: string[] }>()
+  const displayCodex = formatCmd(codexBin, 'codex')
+
+  for (const sec of sections) {
+    const pluginMatch = /^plugins\.["']?([^"']+)["']?$/.exec(sec.name)
+    if (pluginMatch) {
+      const pluginName = pluginMatch[1]
+      const matched = matchConflictName(pluginName)
       if (!matched) continue
+      const at = pluginName.lastIndexOf('@')
+      const marketplace = at >= 0 ? pluginName.slice(at + 1) : ''
       items.push({
-        id: `codex:${matched.tool}:mcp:${serverName}`,
+        id: `codex:${matched.tool}:toml-plugin:${cfgPath}#${sec.name}`,
         platform: 'codex',
         tool: matched.tool,
         toolName: matched.toolName,
-        kind: matched.removable ? 'mcp' : 'warning',
-        summary: `[${group.root}]（${plain(cfgPath)}）`,
-        removable: matched.removable,
-        ...(matched.hint ? { hint: matched.hint } : {}),
-        ...(matched.removable
-          ? {
-              remove: async (
-                { noBackupFiles } = {
-                  env: process.env,
-                  cwd: process.cwd(),
-                  noBackupFiles: new Set(),
-                },
-              ) => {
-                if (hasCodex) {
-                  await capture('codex', ['mcp', 'remove', serverName], env, { timeout: 15_000 })
-                }
-                const latest = await readText(cfgPath)
-                if (latest === null) return { changed: false, message: `${plain(cfgPath)} 已不在` }
-                const next = removeTomlSections(latest, [group.root, `mcp_servers.${serverName}`])
-                if (next === latest) return { changed: false, message: `[${group.root}] 已不在` }
-                await safeWrite(cfgPath, next, latest, {
-                  backup: backupAllowed(cfgPath, hasTextSecret(latest), noBackupFiles),
-                })
-                return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${group.root}]` }
-              },
+        kind: 'plugin',
+        summary: `[${sec.name}]（${plain(cfgPath)}）`,
+        removable: true,
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          let removedByCli = false
+          if (isUserConfig && codexBin) {
+            const rmPlugin = await capture(codexBin, ['plugin', 'remove', pluginName], env, {
+              timeout: 20_000,
+            })
+            if (rmPlugin.ok) removedByCli = true
+            if (marketplace && matchConflictName(marketplace)) {
+              const rmMarket = await capture(
+                codexBin,
+                ['plugin', 'marketplace', 'remove', marketplace],
+                env,
+                { timeout: 15_000 },
+              )
+              if (rmMarket.ok) removedByCli = true
             }
-          : {}),
+          }
+          const latest = await readText(cfgPath)
+          if (latest === null) {
+            return removedByCli
+              ? { changed: true, message: `已卸载 Codex 插件 ${plain(pluginName)}` }
+              : { changed: false, message: `${plain(cfgPath)} 已不在` }
+          }
+          const next = removeTomlSections(latest, [sec.name])
+          if (next === latest) {
+            return removedByCli
+              ? { changed: true, message: `已卸载 Codex 插件 ${plain(pluginName)}` }
+              : { changed: false, message: `[${sec.name}] 已不在` }
+          }
+          await safeWrite(cfgPath, next, latest, {
+            backup: backupAllowed(cfgPath, hasInlineSecret(latest), noBackupFiles),
+          })
+          return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${sec.name}]` }
+        },
       })
+      continue
+    }
+
+    const marketMatch = /^marketplaces\.("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^.]+)(?:\.|$)/.exec(
+      sec.name,
+    )
+    if (marketMatch) {
+      const mpName = marketMatch[1].replace(/^["']|["']$/g, '')
+      if (isKiokuSelfName(mpName)) continue
+      const group = marketplaceGroups.get(mpName) ?? {
+        root: `marketplaces.${marketMatch[1]}`,
+        lines: [],
+      }
+      for (const idx of sec.indices) group.lines.push(lines[idx])
+      marketplaceGroups.set(mpName, group)
+      continue
+    }
+
+    const mcpMatch = /^mcp_servers\.("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^.]+)(?:\.|$)/.exec(
+      sec.name,
+    )
+    if (mcpMatch) {
+      const serverName = mcpMatch[1].replace(/^["']|["']$/g, '')
+      if (isKiokuSelfName(serverName)) continue
+      const group = mcpGroups.get(serverName) ?? { root: `mcp_servers.${mcpMatch[1]}`, lines: [] }
+      for (const idx of sec.indices) group.lines.push(lines[idx])
+      mcpGroups.set(serverName, group)
     }
   }
 
-  for (const [sub, desc] of [
-    [join('plugins', 'lore-local-marketplace'), '本地插件市场'],
-    [join('plugins', 'cache', 'lore'), '插件缓存'],
-    [join('hooks', 'lore'), '钩子目录'],
-  ]) {
-    await scanPathRemoval(items, {
+  for (const [mpName, group] of marketplaceGroups) {
+    const body = group.lines.join('\n')
+    if (isKiokuSpec(body)) continue
+    const matched = matchConflictName(mpName) ?? matchConflictSpec(body)
+    if (!matched) continue
+    items.push({
+      id: `codex:${matched.tool}:toml-marketplace:${cfgPath}#${mpName}`,
       platform: 'codex',
-      tool: 'lore',
-      toolName: 'Lore',
+      tool: matched.tool,
+      toolName: matched.toolName,
       kind: 'plugin',
-      target: join(home, sub),
-      summary: `${desc} ${plain(join(home, sub))}`,
+      summary: `[${group.root}]（${plain(cfgPath)}）`,
+      removable: true,
+      remove: async (
+        { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+      ) => {
+        let removedByCli = false
+        if (isUserConfig && codexBin) {
+          const res = await capture(codexBin, ['plugin', 'marketplace', 'remove', mpName], env, {
+            timeout: 15_000,
+          })
+          if (res.ok) removedByCli = true
+        }
+        const latest = await readText(cfgPath)
+        if (latest === null) {
+          return removedByCli
+            ? { changed: true, message: `已移除 Codex 插件市场 ${plain(mpName)}` }
+            : { changed: false, message: `${plain(cfgPath)} 已不在` }
+        }
+        const next = removeTomlSections(latest, [group.root, `marketplaces.${mpName}`])
+        if (next === latest) {
+          return removedByCli
+            ? { changed: true, message: `已移除 Codex 插件市场 ${plain(mpName)}` }
+            : { changed: false, message: `[${group.root}] 已不在` }
+        }
+        await safeWrite(cfgPath, next, latest, {
+          backup: backupAllowed(cfgPath, hasInlineSecret(latest), noBackupFiles),
+        })
+        return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${group.root}]` }
+      },
     })
   }
 
-  const hooksFile = join(home, 'hooks.json')
-  const hooksRes = await readJsonSafe(hooksFile)
-  if (hooksRes.ok && hooksRes.text !== null && hooksRes.settings?.hooks) {
-    const hooksObj = hooksRes.settings.hooks
-    const hasLoreHook =
-      typeof hooksObj === 'object' &&
-      !Array.isArray(hooksObj) &&
-      Object.values(hooksObj).some(
-        (entries) =>
-          Array.isArray(entries) &&
-          entries.some(
-            (entry: { hooks?: Array<{ command?: unknown }> }) =>
-              Array.isArray(entry?.hooks) &&
-              entry.hooks.some((h) => /[/\\]hooks[/\\]lore[/\\]/.test(String(h?.command ?? ''))),
-          ),
-      )
-    if (hasLoreHook) {
+  // 仅在顶层 mcp_servers.* / [mcp_servers] 段内检测行内表或带点键写法，按行删不安全仅提示
+  const inlineMcpServers = findCodexInlineMcpServers(text)
+  for (const inlineName of inlineMcpServers) {
+    if (mcpGroups.has(inlineName)) continue
+    const matched = matchMcpTool(inlineName, '')
+    if (!matched) continue
+    items.push({
+      id: `codex:${matched.tool}:inline:${cfgPath}#${inlineName}`,
+      platform: 'codex',
+      tool: matched.tool,
+      toolName: matched.toolName,
+      kind: 'warning',
+      summary: `${plain(cfgPath)} 里用行内表或带点键定义了 ${inlineName}（未自动修改，需手动删掉）`,
+      removable: false,
+      ...(isUserConfig && codexBin
+        ? { hint: `可运行 ${displayCodex} mcp remove ${inlineName}，或手动编辑 config.toml` }
+        : {}),
+    })
+  }
+
+  for (const [serverName, group] of mcpGroups) {
+    const matched = matchMcpTool(serverName, group.lines.join('\n'))
+    if (!matched) continue
+    items.push({
+      id: `codex:${matched.tool}:mcp:${cfgPath}#${serverName}`,
+      platform: 'codex',
+      tool: matched.tool,
+      toolName: matched.toolName,
+      kind: matched.removable ? 'mcp' : 'warning',
+      summary: `[${group.root}]（${plain(cfgPath)}）`,
+      removable: matched.removable,
+      ...(matched.hint ? { hint: matched.hint } : {}),
+      ...(matched.removable
+        ? {
+            remove: async (
+              { noBackupFiles } = {
+                env: process.env,
+                cwd: process.cwd(),
+                noBackupFiles: new Set(),
+              },
+            ) => {
+              let removedByCli = false
+              if (isUserConfig && codexBin) {
+                const res = await capture(codexBin, ['mcp', 'remove', serverName], env, {
+                  timeout: 15_000,
+                })
+                if (res.ok) removedByCli = true
+              }
+              const latest = await readText(cfgPath)
+              if (latest === null) {
+                return removedByCli
+                  ? { changed: true, message: `已移除 Codex MCP ${plain(serverName)}` }
+                  : { changed: false, message: `${plain(cfgPath)} 已不在` }
+              }
+              const next = removeTomlSections(latest, [group.root, `mcp_servers.${serverName}`])
+              if (next === latest) {
+                return removedByCli
+                  ? { changed: true, message: `已移除 Codex MCP ${plain(serverName)}` }
+                  : { changed: false, message: `[${group.root}] 已不在` }
+              }
+              await safeWrite(cfgPath, next, latest, {
+                backup: backupAllowed(cfgPath, hasInlineSecret(latest), noBackupFiles),
+              })
+              return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${group.root}]` }
+            },
+          }
+        : {}),
+    })
+  }
+}
+
+function matchCodexMarketplacePlugin(entry: unknown): MatchedConflictTool | null {
+  if (!isPlainObject(entry)) return null
+  const name = typeof entry.name === 'string' ? entry.name : ''
+  if (name.toLowerCase().includes('kioku')) return null
+  const byName = matchConflictName(name)
+  if (byName) return byName
+  const serialized = serializeSpec(entry)
+  if (serialized.includes('kioku-plugins') || serialized.includes('@kioku-memory')) return null
+  return matchConflictSpec(serialized)
+}
+
+async function scanCodexMarketplaceJson(
+  items: ConflictItem[],
+  { file }: { file: string },
+): Promise<void> {
+  const res = await readJsonSafe(file)
+  if (!res.ok || res.text === null) return
+  const plugins = res.settings.plugins
+
+  if (Array.isArray(plugins)) {
+    for (const entry of plugins) {
+      const matched = matchCodexMarketplacePlugin(entry)
+      if (!matched) continue
+      const name = isPlainObject(entry) && typeof entry.name === 'string' ? entry.name : ''
+      const entryKey = name || serializeSpec(entry)
       items.push({
-        id: `codex:lore:hooks:${hooksFile}`,
+        id: `codex:${matched.tool}:marketplace-json:${file}#${entryKey}`,
         platform: 'codex',
-        tool: 'lore',
-        toolName: 'Lore',
-        kind: 'hook',
-        summary: `${plain(hooksFile)} 里的 Lore 钩子`,
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'plugin',
+        summary: `插件市场条目 ${plain(name || matched.toolName)}（${plain(file)}）`,
         removable: true,
-        remove: async () => {
-          const latest = await readSettings(hooksFile)
-          const curHooks = latest.settings?.hooks
-          if (!curHooks || typeof curHooks !== 'object' || Array.isArray(curHooks)) {
-            return { changed: false, message: `${plain(hooksFile)} 已无 hooks` }
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          const latest = await readSettings(file)
+          if (!Array.isArray(latest.settings.plugins)) {
+            return { changed: false, message: `${plain(file)} 已无 plugins` }
           }
-          const nextHooks: Record<string, unknown> = {}
-          let changed = false
-          for (const [ev, entries] of Object.entries(curHooks)) {
-            if (!Array.isArray(entries)) {
-              nextHooks[ev] = entries
-              continue
-            }
-            const filtered = entries.filter(
-              (entry: { hooks?: Array<{ command?: unknown }> }) =>
-                !(
-                  Array.isArray(entry?.hooks) &&
-                  entry.hooks.some((h) => /[/\\]hooks[/\\]lore[/\\]/.test(String(h?.command ?? '')))
-                ),
-            )
-            if (filtered.length < entries.length) changed = true
-            if (filtered.length) nextHooks[ev] = filtered
-          }
-          if (!changed) return { changed: false, message: 'Lore 钩子已不在' }
-          const next = { ...latest.settings }
-          if (Object.keys(nextHooks).length) next.hooks = nextHooks
-          else delete next.hooks
-          await safeWrite(hooksFile, serialize(next, latest.text), latest.text, {
-            backup: !hasInlineSecret(latest.text) && !hasJsonSecret(latest.settings),
+          const filtered = latest.settings.plugins.filter((item) => {
+            const itemName = isPlainObject(item) && typeof item.name === 'string' ? item.name : ''
+            return (itemName || serializeSpec(item)) !== entryKey
           })
-          return { changed: true, message: `已从 ${plain(hooksFile)} 移除 Lore 钩子` }
+          if (filtered.length === latest.settings.plugins.length) {
+            return { changed: false, message: `${plain(name || matched.toolName)} 已不在` }
+          }
+          const next = { ...latest.settings, plugins: filtered }
+          await safeWrite(file, serialize(next, latest.text), latest.text, {
+            backup: backupAllowed(
+              file,
+              hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+              noBackupFiles,
+            ),
+          })
+          return {
+            changed: true,
+            message: `已从 ${plain(file)} 移除插件市场条目 ${plain(name || matched.toolName)}`,
+          }
         },
       })
     }
+    return
+  }
+
+  if (isPlainObject(plugins)) {
+    for (const [name, entry] of Object.entries(plugins)) {
+      if (name.toLowerCase().includes('kioku')) continue
+      const matched = matchConflictName(name) ?? matchConflictSpec(serializeSpec(entry))
+      if (!matched) continue
+      items.push({
+        id: `codex:${matched.tool}:marketplace-json:${file}#${name}`,
+        platform: 'codex',
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'plugin',
+        summary: `插件市场条目 ${plain(name)}（${plain(file)}）`,
+        removable: true,
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          const latest = await readSettings(file)
+          const cur = latest.settings.plugins
+          if (!isPlainObject(cur) || !Object.hasOwn(cur, name)) {
+            return { changed: false, message: `${plain(name)} 已不在` }
+          }
+          const nextPlugins = { ...cur }
+          delete nextPlugins[name]
+          const next = { ...latest.settings, plugins: nextPlugins }
+          await safeWrite(file, serialize(next, latest.text), latest.text, {
+            backup: backupAllowed(
+              file,
+              hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+              noBackupFiles,
+            ),
+          })
+          return { changed: true, message: `已从 ${plain(file)} 移除插件市场条目 ${plain(name)}` }
+        },
+      })
+    }
+  }
+}
+
+async function scanCodexConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+  const home = codexHome(env)
+  const userCfgPath = join(home, 'config.toml')
+  const codexBin = resolvePlatformCommand('codex', env)
+
+  for (const cfgPath of uniquePaths([userCfgPath, join(cwd, '.codex', 'config.toml')])) {
+    await scanCodexTomlFile(items, {
+      cfgPath,
+      env,
+      codexBin,
+      isUserConfig: samePath(cfgPath, userCfgPath),
+    })
+  }
+
+  await scanPathRemoval(items, {
+    platform: 'codex',
+    tool: 'lore',
+    toolName: CONFLICT_TOOLS.lore,
+    kind: 'plugin',
+    target: join(home, 'plugins', 'lore-local-marketplace'),
+    summary: `本地插件市场 ${plain(join(home, 'plugins', 'lore-local-marketplace'))}`,
+  })
+  await scanPluginCacheDir(items, {
+    platform: 'codex',
+    cacheDir: join(home, 'plugins', 'cache'),
+  })
+
+  for (const [tool, dirName] of [
+    ['lore', 'lore'],
+    ['mem0', 'mem0'],
+    ['claude-mem', 'claude-mem'],
+    ['supermemory', 'supermemory'],
+  ]) {
+    await scanPathRemoval(items, {
+      platform: 'codex',
+      tool,
+      toolName: CONFLICT_TOOLS[tool],
+      kind: 'plugin',
+      target: join(home, 'hooks', dirName),
+      summary: `钩子目录 ${plain(join(home, 'hooks', dirName))}`,
+    })
+  }
+
+  for (const hooksFile of uniquePaths([
+    join(home, 'hooks.json'),
+    join(cwd, '.codex', 'hooks.json'),
+  ])) {
+    await scanNestedHooksObject(items, { platform: 'codex', file: hooksFile })
+  }
+
+  const marketplaceFiles = [
+    ...(hasExplicitOrHostHome(env)
+      ? [join(userHomeOf(env), '.agents', 'plugins', 'marketplace.json')]
+      : []),
+    join(cwd, '.agents', 'plugins', 'marketplace.json'),
+  ]
+  for (const mpFile of uniquePaths(marketplaceFiles)) {
+    await scanCodexMarketplaceJson(items, { file: mpFile })
   }
 }
 
@@ -873,63 +2212,118 @@ function findPythonBin(env: Env): string | null {
   return null
 }
 
+async function scanOpenCodePluginDir(
+  items: ConflictItem[],
+  { pluginsDir }: { pluginsDir: string },
+): Promise<void> {
+  const entries = await readdir(pluginsDir).catch(() => [] as string[])
+  for (const name of entries.sort()) {
+    if (name.toLowerCase().includes('kioku')) continue
+    const target = join(pluginsDir, name)
+    const st = await lstat(target).catch(() => null)
+    if (!st) continue
+
+    if (st.isSymbolicLink() || st.isDirectory()) {
+      const matched = matchConflictName(name)
+      if (!matched) continue
+      await scanPathRemoval(items, {
+        platform: 'opencode',
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'plugin',
+        target,
+        summary: `插件目录 ${plain(target)}`,
+        checkDir: (p) =>
+          hasJsonName(join(p, 'package.json'), [...new Set([name.toLowerCase(), matched.tool])]),
+      })
+      continue
+    }
+
+    if (!st.isFile() || !/\.(?:[cm]?js|ts)$/i.test(name)) continue
+    const stem = name.replace(/\.(?:[cm]?js|ts)$/i, '')
+    const matched = matchConflictName(stem) ?? matchConflictSpec(stem)
+    if (!matched) continue
+    const pluginText = await readText(target).catch(() => null)
+    if (pluginText === null) continue
+    if (pluginText.includes(LORE_OPENCODE_MARKER)) {
+      items.push({
+        id: `opencode:${matched.tool}:plugin:${target}`,
+        platform: 'opencode',
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'plugin',
+        summary: `插件文件 ${plain(target)}`,
+        removable: true,
+        remove: async () => {
+          if (!(await lstat(target).catch(() => null))) {
+            return { changed: false, message: `${plain(target)} 已不在` }
+          }
+          await rm(target, { force: true })
+          return { changed: true, message: `已删除 ${plain(target)}` }
+        },
+      })
+    } else {
+      const label = matched.tool === 'lore' ? 'Lore ' : ''
+      items.push({
+        id: `opencode:${matched.tool}:warn:${target}`,
+        platform: 'opencode',
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'warning',
+        summary: `${plain(target)} 没有 ${label}托管标记（未自动删除）`,
+        removable: false,
+      })
+    }
+  }
+}
+
 async function scanOpenCodeConflicts(
   items: ConflictItem[],
   { env, cwd }: { env: Env; cwd: string },
 ) {
   const userDir = opencodeHome(env)
-  const pluginFile = join(userDir, 'plugins', 'lore-memory.js')
-  const pluginText = await readText(pluginFile).catch(() => null)
-  if (pluginText !== null) {
-    if (pluginText.includes(LORE_OPENCODE_MARKER)) {
-      items.push({
-        id: `opencode:lore:plugin:${pluginFile}`,
-        platform: 'opencode',
-        tool: 'lore',
-        toolName: 'Lore',
-        kind: 'plugin',
-        summary: `插件文件 ${plain(pluginFile)}`,
-        removable: true,
-        remove: async () => {
-          await rm(pluginFile, { force: true })
-          return { changed: true, message: `已删除 ${plain(pluginFile)}` }
-        },
-      })
-    } else {
-      items.push({
-        id: `opencode:lore:warn:${pluginFile}`,
-        platform: 'opencode',
-        tool: 'lore',
-        toolName: 'Lore',
-        kind: 'warning',
-        summary: `${plain(pluginFile)} 没有 Lore 托管标记（未自动删除）`,
-        removable: false,
-      })
-    }
+  for (const pluginsDir of uniquePaths([
+    join(userDir, 'plugins'),
+    join(cwd, '.opencode', 'plugins'),
+  ])) {
+    await scanOpenCodePluginDir(items, { pluginsDir })
   }
 
-  for (const cfgFile of [join(userDir, 'opencode.json'), join(cwd, 'opencode.json')]) {
-    await scanJsonMcp(items, { platform: 'opencode', file: cfgFile, containerKey: 'mcp' })
-    const res = await readJsonSafe(cfgFile)
-    if (res.ok && res.text !== null && Array.isArray(res.settings?.plugin)) {
-      const lorePlugins = res.settings.plugin.filter(
-        (entry): entry is string =>
-          typeof entry === 'string' && (/lore-memory|@loremem\//i.test(entry) || entry === 'lore'),
-      )
-      for (const entry of lorePlugins) {
+  const cfgFiles = uniquePaths([
+    join(userDir, 'opencode.json'),
+    join(userDir, 'opencode.jsonc'),
+    join(cwd, 'opencode.json'),
+    join(cwd, 'opencode.jsonc'),
+  ])
+  for (const cfgFile of cfgFiles) {
+    const isJsonc = cfgFile.toLowerCase().endsWith('.jsonc')
+    await scanJsonMcp(items, {
+      platform: 'opencode',
+      file: cfgFile,
+      containerKey: 'mcp',
+      jsonc: isJsonc,
+    })
+    const res = await readJsonSafe(cfgFile, isJsonc)
+    if (res.ok && res.text !== null && Array.isArray(res.settings.plugin)) {
+      for (const entry of res.settings.plugin) {
+        if (typeof entry !== 'string') continue
+        if (entry.toLowerCase().includes('kioku')) continue
+        const matched = matchConflictName(entry) ?? matchConflictSpec(entry)
+        if (!matched) continue
         items.push({
-          id: `opencode:lore:plugin-entry:${cfgFile}:${entry}`,
+          id: `opencode:${matched.tool}:plugin-entry:${cfgFile}:${entry}`,
           platform: 'opencode',
-          tool: 'lore',
-          toolName: 'Lore',
+          tool: matched.tool,
+          toolName: matched.toolName,
           kind: 'plugin',
           summary: `${plain(cfgFile)} 的 plugin 里的 ${plain(entry)}`,
           removable: true,
+          ...(isJsonc ? { hint: '清理 .jsonc 时会按标准 JSON 重排并去除注释' } : {}),
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
-            const latest = await readSettings(cfgFile)
-            const list = latest.settings?.plugin
+            const latest = await readConfigJson(cfgFile, isJsonc)
+            const list = latest.settings.plugin
             if (!Array.isArray(list) || !list.includes(entry)) {
               return { changed: false, message: `${plain(entry)} 已不在` }
             }
@@ -938,9 +2332,17 @@ async function scanOpenCodeConflicts(
             if (nextList.length) next.plugin = nextList
             else delete next.plugin
             await safeWrite(cfgFile, serialize(next, latest.text), latest.text, {
-              backup: backupAllowed(cfgFile, hasJsonSecret(latest.settings), noBackupFiles),
+              backup: backupAllowed(
+                cfgFile,
+                hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+                noBackupFiles,
+              ),
             })
-            return { changed: true, message: `已从 ${plain(cfgFile)} 移除 ${plain(entry)}` }
+            const jsoncNote = isJsonc ? '（已按标准 JSON 重排并去除注释）' : ''
+            return {
+              changed: true,
+              message: `已从 ${plain(cfgFile)} 移除 ${plain(entry)}${jsoncNote}`,
+            }
           },
         })
       }
@@ -948,8 +2350,8 @@ async function scanOpenCodeConflicts(
   }
 
   const loreHome = loreHomeOf(env)
-  const compatState = join(loreHome, 'opencode-compat.json')
-  if ((await lstat(compatState).catch(() => null))?.isFile()) {
+  const compatState = loreHome ? join(loreHome, 'opencode-compat.json') : null
+  if (loreHome && compatState && (await lstat(compatState).catch(() => null))?.isFile()) {
     const compatHelper = join(loreHome, 'opencode-compat.py')
     const hasHelper = (await lstat(compatHelper).catch(() => null))?.isFile()
     const pythonBin = hasHelper ? findPythonBin(env) : null
@@ -965,7 +2367,7 @@ async function scanOpenCodeConflicts(
         remove: async () => {
           const res = await capture(
             pythonBin,
-            [compatHelper, 'uninstall', '--home', homeOf(env), '--lore-home', loreHome],
+            [compatHelper, 'uninstall', '--home', userHomeOf(env), '--lore-home', loreHome],
             env,
             { timeout: 15_000 },
           )
@@ -1003,7 +2405,7 @@ const OPENCLAW_MEMORY_PLUGINS = [
 async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env }) {
   const home = openclawHome(env)
   const cfgPath = join(home, 'openclaw.json')
-  const bin = env.KIOKU_OPENCLAW_BIN || 'openclaw'
+  const openclawBin = resolvePlatformCommand('openclaw', env)
   const res = await readJsonSafe(cfgPath)
 
   if (res.ok && res.text !== null) {
@@ -1012,11 +2414,7 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
     const entries = plugins?.entries
     const slot = plugins?.slots?.memory
     for (const plugin of OPENCLAW_MEMORY_PLUGINS) {
-      const hasEntry =
-        entries &&
-        typeof entries === 'object' &&
-        !Array.isArray(entries) &&
-        Object.hasOwn(entries, plugin.id)
+      const hasEntry = isPlainObject(entries) && Object.hasOwn(entries, plugin.id)
       const hasSlot = slot === plugin.id
       if (!hasEntry && !hasSlot) continue
       items.push({
@@ -1030,9 +2428,15 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          if (hasCommand(bin, env)) {
-            await capture(bin, ['plugins', 'disable', plugin.id], env, { timeout: 30_000 })
-            await capture(bin, ['plugins', 'uninstall', plugin.id], env, { timeout: 30_000 })
+          let removedByCli = false
+          if (openclawBin) {
+            const disRes = await capture(openclawBin, ['plugins', 'disable', plugin.id], env, {
+              timeout: 30_000,
+            })
+            const unRes = await capture(openclawBin, ['plugins', 'uninstall', plugin.id], env, {
+              timeout: 30_000,
+            })
+            removedByCli = disRes.ok || unRes.ok
           }
           const latest = await readSettings(cfgPath)
           let changed = false
@@ -1041,11 +2445,7 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
             entries?: Record<string, unknown>
             slots?: Record<string, unknown>
           }
-          if (
-            curPlugins.entries &&
-            typeof curPlugins.entries === 'object' &&
-            Object.hasOwn(curPlugins.entries, plugin.id)
-          ) {
+          if (isPlainObject(curPlugins.entries) && Object.hasOwn(curPlugins.entries, plugin.id)) {
             const nextEntries = { ...curPlugins.entries }
             delete nextEntries[plugin.id]
             next.plugins = { ...curPlugins, entries: nextEntries }
@@ -1064,78 +2464,131 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
           }
           if (changed) {
             await safeWrite(cfgPath, serialize(next, latest.text), latest.text, {
-              backup: backupAllowed(cfgPath, hasJsonSecret(latest.settings), noBackupFiles),
+              backup: backupAllowed(
+                cfgPath,
+                hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+                noBackupFiles,
+              ),
             })
           }
-          return { changed: true, message: `已清理 OpenClaw 插件 ${plugin.id}` }
+          if (!changed && !removedByCli) {
+            return { changed: false, message: `OpenClaw 插件 ${plugin.id} 已不在` }
+          }
+          let restartNote = ''
+          if (openclawBin) {
+            const restart = await capture(openclawBin, ['gateway', 'restart'], env, {
+              timeout: 15_000,
+            })
+            if (!restart.ok) {
+              restartNote = '（若 OpenClaw 网关或桌面端正在运行，请重启生效）'
+            }
+          } else {
+            restartNote = '（若 OpenClaw 桌面端或网关正在运行，请重启生效）'
+          }
+          return { changed: true, message: `已清理 OpenClaw 插件 ${plugin.id}${restartNote}` }
         },
       })
     }
   }
 
-  await scanPathRemoval(items, {
-    platform: 'openclaw',
-    tool: 'lore',
-    toolName: 'Lore',
-    kind: 'plugin',
-    target: join(home, 'extensions', 'lore'),
-    summary: `扩展目录 ${plain(join(home, 'extensions', 'lore'))}`,
-  })
+  for (const plugin of OPENCLAW_MEMORY_PLUGINS) {
+    const extDir = join(home, 'extensions', plugin.id)
+    await scanPathRemoval(items, {
+      platform: 'openclaw',
+      tool: plugin.tool,
+      toolName: plugin.toolName,
+      kind: 'plugin',
+      target: extDir,
+      summary: `扩展目录 ${plain(extDir)}`,
+    })
+  }
 }
 
 // ── pi (pi) ──────────────────────────────────────────────────────────────────
 
+const PI_CONFLICT_EXTENSIONS: Array<[string, string]> = [
+  ['lore', 'lore'],
+  ['mem0', 'mem0'],
+  ['mem0', 'openmemory'],
+  ['claude-mem', 'claude-mem'],
+  ['supermemory', 'supermemory'],
+]
+
 async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
   const home = piHome(env)
-  await scanPathRemoval(items, {
-    platform: 'pi',
-    tool: 'lore',
-    toolName: 'Lore',
-    kind: 'plugin',
-    target: join(home, 'extensions', 'lore'),
-    summary: `pi 扩展 ${plain(join(home, 'extensions', 'lore'))}`,
-    // pi 扩展可能不是软链而是用户自建目录：只删软链，普通目录保留并警告
-    checkDir: async () => false,
-  })
+  const piBin = resolvePlatformCommand('pi', env)
 
-  for (const mcpFile of [join(home, 'mcp.json'), join(cwd, '.pi', 'mcp.json')]) {
+  for (const [tool, dirName] of PI_CONFLICT_EXTENSIONS) {
+    const target = join(home, 'extensions', dirName)
+    await scanPathRemoval(items, {
+      platform: 'pi',
+      tool,
+      toolName: CONFLICT_TOOLS[tool],
+      kind: 'plugin',
+      target,
+      summary: `pi 扩展 ${plain(target)}`,
+      // pi 扩展可能不是软链而是用户自建目录：只删软链，普通目录保留并警告
+      checkDir: async () => false,
+    })
+  }
+
+  for (const mcpFile of uniquePaths([join(home, 'mcp.json'), join(cwd, '.pi', 'mcp.json')])) {
     await scanJsonMcp(items, { platform: 'pi', file: mcpFile, containerKey: 'mcpServers' })
   }
 
-  for (const settingsFile of [join(home, 'settings.json'), join(cwd, '.pi', 'settings.json')]) {
+  const userSettingsFile = join(home, 'settings.json')
+  for (const settingsFile of uniquePaths([userSettingsFile, join(cwd, '.pi', 'settings.json')])) {
+    const isUserSettings = samePath(settingsFile, userSettingsFile)
     const res = await readJsonSafe(settingsFile)
-    if (!res.ok || res.text === null || !Array.isArray(res.settings?.packages)) continue
-    const lorePkgs = res.settings.packages.filter((entry) => {
+    if (!res.ok || res.text === null || !Array.isArray(res.settings.packages)) continue
+    for (const pkg of res.settings.packages) {
       const source =
-        typeof entry === 'string' ? entry : (entry as { source?: unknown } | null)?.source
-      return typeof source === 'string' && /@loremem\/|\/lore(?:\.git)?(?:$|#)/.test(source)
-    })
-    for (const pkg of lorePkgs) {
-      const source =
-        typeof pkg === 'string' ? pkg : String((pkg as { source?: unknown }).source ?? '')
+        typeof pkg === 'string' ? pkg : String((pkg as { source?: unknown } | null)?.source ?? '')
+      if (!source || source.toLowerCase().includes('kioku')) continue
+      const matched = matchConflictName(source) ?? matchConflictSpec(source)
+      if (!matched) continue
       items.push({
-        id: `pi:lore:package:${settingsFile}:${source}`,
+        id: `pi:${matched.tool}:package:${settingsFile}:${source}`,
         platform: 'pi',
-        tool: 'lore',
-        toolName: 'Lore',
+        tool: matched.tool,
+        toolName: matched.toolName,
         kind: 'plugin',
         summary: `${plain(settingsFile)} 的 packages 里的 ${plain(source)}`,
         removable: true,
-        remove: async () => {
+        remove: async (
+          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+        ) => {
+          let removedByCli = false
+          if (isUserSettings && piBin) {
+            const cliRes = await capture(piBin, ['remove', source], env, { timeout: 20_000 })
+            if (cliRes.ok) removedByCli = true
+          }
           const latest = await readSettings(settingsFile)
-          const packages = latest.settings?.packages
-          if (!Array.isArray(packages)) return { changed: false, message: 'packages 已不在' }
+          const packages = latest.settings.packages
+          if (!Array.isArray(packages)) {
+            return removedByCli
+              ? { changed: true, message: `已移除 pi 扩展 ${plain(source)}` }
+              : { changed: false, message: 'packages 已不在' }
+          }
           const filtered = packages.filter((entry) => {
             const s =
               typeof entry === 'string' ? entry : (entry as { source?: unknown } | null)?.source
             return s !== source
           })
-          if (filtered.length === packages.length) return { changed: false, message: '已不在' }
+          if (filtered.length === packages.length) {
+            return removedByCli
+              ? { changed: true, message: `已移除 pi 扩展 ${plain(source)}` }
+              : { changed: false, message: '已不在' }
+          }
           const next = { ...latest.settings }
           if (filtered.length) next.packages = filtered
           else delete next.packages
           await safeWrite(settingsFile, serialize(next, latest.text), latest.text, {
-            backup: !hasJsonSecret(latest.settings),
+            backup: backupAllowed(
+              settingsFile,
+              hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+              noBackupFiles,
+            ),
           })
           return { changed: true, message: `已从 ${plain(settingsFile)} 移除 ${plain(source)}` }
         },
@@ -1146,10 +2599,18 @@ async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; 
 
 // ── DeepSeek Harness (dsh) ───────────────────────────────────────────────────
 
-function removeDshManagedBlock(content: string): string {
-  if (!(content.includes(DSH_BEGIN_MARKER) && content.includes(DSH_END_MARKER))) return content
+function hasDshManagedBlock(content: string): boolean {
   const start = content.indexOf(DSH_BEGIN_MARKER)
-  const end = content.indexOf(DSH_END_MARKER) + DSH_END_MARKER.length
+  if (start < 0) return false
+  return content.indexOf(DSH_END_MARKER, start + DSH_BEGIN_MARKER.length) >= 0
+}
+
+function removeDshManagedBlock(content: string): string {
+  const start = content.indexOf(DSH_BEGIN_MARKER)
+  if (start < 0) return content
+  const endIdx = content.indexOf(DSH_END_MARKER, start + DSH_BEGIN_MARKER.length)
+  if (endIdx < 0) return content
+  const end = endIdx + DSH_END_MARKER.length
   const remaining = (content.slice(0, start) + content.slice(end))
     .replace(/^\n+/, '')
     .replace(/\n{3,}/g, '\n\n')
@@ -1168,12 +2629,11 @@ function removeDshManagedBlock(content: string): string {
   return `${remaining.replace(/\s+$/, '')}\n`
 }
 
-async function scanDshConflicts(items: ConflictItem[], { env }: { env: Env }) {
-  const file = join(dshHome(env), 'cordis.patch.yml')
+async function scanDshPatchFile(items: ConflictItem[], { file }: { file: string }): Promise<void> {
   const text = await readText(file).catch(() => null)
   if (text === null) return
 
-  if (text.includes(DSH_BEGIN_MARKER) && text.includes(DSH_END_MARKER)) {
+  if (hasDshManagedBlock(text)) {
     items.push({
       id: `dsh:lore:patch:${file}`,
       platform: 'dsh',
@@ -1182,12 +2642,16 @@ async function scanDshConflicts(items: ConflictItem[], { env }: { env: Env }) {
       kind: 'plugin',
       summary: `${plain(file)} 里的 Lore 托管块`,
       removable: true,
-      remove: async () => {
+      remove: async (
+        { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+      ) => {
         const latest = await readText(file)
         if (latest === null) return { changed: false, message: `${plain(file)} 已不在` }
         const next = removeDshManagedBlock(latest)
         if (next === latest) return { changed: false, message: 'Lore 托管块已不在' }
-        await safeWrite(file, next, latest, { backup: !hasTextSecret(latest) })
+        await safeWrite(file, next, latest, {
+          backup: backupAllowed(file, hasInlineSecret(latest), noBackupFiles),
+        })
         return { changed: true, message: `已从 ${plain(file)} 移除 Lore 托管块` }
       },
     })
@@ -1210,27 +2674,243 @@ async function scanDshConflicts(items: ConflictItem[], { env }: { env: Env }) {
   }
 }
 
+async function scanDshProfilePackages(
+  items: ConflictItem[],
+  {
+    profileName,
+    pkgFile,
+    env,
+    dshBin,
+  }: { profileName: string; pkgFile: string; env: Env; dshBin: string | null },
+): Promise<void> {
+  const res = await readJsonSafe(pkgFile)
+  if (!res.ok || res.text === null) return
+
+  const pkgSpecs = new Map<string, string>()
+  const bundles = (res.settings.dsh as { profile?: { bundles?: unknown } } | undefined)?.profile
+    ?.bundles
+  if (Array.isArray(bundles)) {
+    for (const bundle of bundles) {
+      if (typeof bundle === 'string' && bundle.trim()) pkgSpecs.set(bundle.trim(), '')
+    }
+  }
+  if (isPlainObject(res.settings.dependencies)) {
+    for (const [depName, depSpec] of Object.entries(res.settings.dependencies)) {
+      if (!depName.trim()) continue
+      pkgSpecs.set(depName.trim(), typeof depSpec === 'string' ? depSpec : '')
+    }
+  }
+
+  const displayDsh = formatCmd(dshBin, 'dsh')
+  for (const [pkgName, depSpec] of pkgSpecs) {
+    if (
+      pkgName.toLowerCase().includes('kioku') ||
+      depSpec.toLowerCase().includes('kioku-plugins')
+    ) {
+      continue
+    }
+    const matched =
+      matchConflictName(pkgName) ?? matchConflictSpec(pkgName) ?? matchConflictSpec(depSpec)
+    if (!matched) continue
+    const removeCmd = `${displayDsh} plugin --profile ${plain(profileName)} remove ${plain(pkgName)}`
+    items.push({
+      id: `dsh:${matched.tool}:profile-pkg:${profileName}:${pkgName}`,
+      platform: 'dsh',
+      tool: matched.tool,
+      toolName: matched.toolName,
+      kind: dshBin ? 'plugin' : 'warning',
+      summary: `profile ${plain(profileName)} 插件 ${plain(pkgName)}（${plain(pkgFile)}）`,
+      removable: Boolean(dshBin),
+      ...(dshBin
+        ? {
+            remove: async () => {
+              const cliRes = await capture(
+                dshBin,
+                ['plugin', '--profile', profileName, 'remove', pkgName],
+                env,
+                { timeout: 60_000 },
+              )
+              if (!cliRes.ok) {
+                const lockHint =
+                  profileName === 'desktop'
+                    ? '：若 DeepSeek Harness 桌面端正在运行，请先完全退出后再重试，或手动运行 '
+                    : '，可手动运行 '
+                throw new KiokuFailure(
+                  `卸载 DeepSeek Harness 插件 ${plain(pkgName)}（${plain(profileName)} profile）没有成功${lockHint}${removeCmd}`,
+                )
+              }
+              return {
+                changed: true,
+                message: `已从 DeepSeek Harness（${plain(profileName)} profile）卸载 ${plain(pkgName)}`,
+              }
+            },
+          }
+        : {
+            hint:
+              profileName === 'desktop'
+                ? `未找到 dsh 命令：在 DeepSeek Harness 桌面端菜单启用 Manage dsh Command，或退出桌面端后运行 ${removeCmd}`
+                : `未找到 dsh 命令，手动运行 ${removeCmd}`,
+          }),
+    })
+  }
+}
+
+async function scanDshConflicts(items: ConflictItem[], { env }: { env: Env }) {
+  const home = dshHome(env)
+  const dshBin = resolvePlatformCommand('dsh', env)
+
+  await scanDshPatchFile(items, { file: join(home, 'cordis.patch.yml') })
+
+  const profilesRoot = join(home, 'profiles')
+  const profileNames = await readdir(profilesRoot).catch(() => [] as string[])
+  for (const name of profileNames.sort()) {
+    const profileDir = join(profilesRoot, name)
+    const st = await lstat(profileDir).catch(() => null)
+    if (!st?.isDirectory()) continue
+    await scanDshPatchFile(items, { file: join(profileDir, 'cordis.patch.yml') })
+    await scanDshProfilePackages(items, {
+      profileName: name,
+      pkgFile: join(profileDir, 'package.json'),
+      env,
+      dshBin,
+    })
+  }
+}
+
 // ── Hermes (hermes) ──────────────────────────────────────────────────────────
 
-async function hasHermesLoreFiles(dir: string): Promise<boolean> {
+const HERMES_CONFLICT_DIRS: Array<[string, string]> = [
+  ['lore', 'lore_memory'],
+  ['lore', 'lore'],
+  ['mem0', 'mem0'],
+  ['mem0', 'mem0_memory'],
+  ['mem0', 'openmemory'],
+  ['supermemory', 'supermemory'],
+  ['supermemory', 'supermemory_memory'],
+  ['hindsight', 'hindsight'],
+  ['hindsight', 'hindsight_memory'],
+]
+
+function matchHermesProvider(raw: string): MatchedConflictTool | null {
+  const lower = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+  if (!lower || lower.includes('kioku')) return null
+  if (/^(?:lore|lore_memory|lore-memory)$/.test(lower)) return conflictOf('lore')
+  if (/^(?:mem0|mem0_memory|mem0-memory|openmemory)$/.test(lower)) return conflictOf('mem0')
+  if (/^(?:supermemory|supermemory_memory|supermemory-memory)$/.test(lower)) {
+    return conflictOf('supermemory')
+  }
+  if (/^(?:hindsight|hindsight_memory|hindsight-memory)$/.test(lower)) {
+    return conflictOf('hindsight')
+  }
+  return null
+}
+
+async function hasHermesConflictFiles(dir: string, tool: string): Promise<boolean> {
   const yaml = await readText(join(dir, 'plugin.yaml')).catch(() => null)
-  if (yaml && /\bname:\s*["']?lore/i.test(yaml)) return true
+  if (yaml) {
+    const nameMatch = /\bname:\s*["']?([A-Za-z0-9_@/-]+)["']?/i.exec(yaml)
+    if (nameMatch && matchConflictName(nameMatch[1])?.tool === tool) return true
+  }
   const initPy = await readText(join(dir, '__init__.py')).catch(() => null)
-  return Boolean(initPy && /\bLORE_(?:BASE_URL|API_TOKEN)\b/.test(initPy))
+  if (initPy) {
+    if (tool === 'lore' && /\bLORE_(?:BASE_URL|API_TOKEN)\b/.test(initPy)) return true
+    if (matchConflictSpec(initPy)?.tool === tool) return true
+  }
+  const skillMd = await readText(join(dir, 'SKILL.md')).catch(() => null)
+  if (skillMd && matchConflictSpec(skillMd)?.tool === tool) return true
+  return false
+}
+
+// 从 Hermes config.yaml 的 memory 段提取 provider 值（若无显式 memory 段，则仅匹配已知冲突记忆提供方名）
+function readHermesYamlProvider(yamlText: string): string | null {
+  const lines = yamlText.split(/\r?\n/)
+  let inMemory = false
+  let memoryIndent = 0
+  for (const line of lines) {
+    if (/^\s*(?:#.*)?$/.test(line)) continue
+    const indent = line.length - line.trimStart().length
+    if (inMemory && indent <= memoryIndent) inMemory = false
+    if (!inMemory && /^\s*memory\s*:\s*(?:#.*)?$/.test(line)) {
+      inMemory = true
+      memoryIndent = indent
+      continue
+    }
+    if (inMemory) {
+      const m = /^\s*provider\s*:\s*["']?([A-Za-z0-9_-]+)["']?\s*(?:#.*)?$/.exec(line)
+      if (m) return m[1]
+    }
+  }
+  const fallback = /^\s*provider\s*:\s*["']?([A-Za-z0-9_-]+)["']?\s*(?:#.*)?$/m.exec(yamlText)
+  if (fallback && matchHermesProvider(fallback[1])) return fallback[1]
+  return null
+}
+
+// 只读解析 Hermes config.yaml 里的 mcp_servers 映射（仅用于只读告警，不修改 YAML）
+function parseYamlMcpServers(yamlText: string): Array<{ name: string; block: string }> {
+  const lines = yamlText.split(/\r?\n/)
+  const servers: Array<{ name: string; block: string }> = []
+  let inMcp = false
+  let mcpIndent = 0
+  let entryIndent: number | null = null
+  let current: { name: string; lines: string[] } | null = null
+
+  const flush = () => {
+    if (current) {
+      servers.push({ name: current.name, block: current.lines.join('\n') })
+      current = null
+    }
+  }
+
+  for (const line of lines) {
+    if (/^\s*(?:#.*)?$/.test(line)) continue
+    const indent = line.length - line.trimStart().length
+    if (inMcp && indent <= mcpIndent) {
+      flush()
+      inMcp = false
+      entryIndent = null
+    }
+    if (!inMcp) {
+      if (/^\s*mcp_servers\s*:\s*(?:#.*)?$/.test(line)) {
+        inMcp = true
+        mcpIndent = indent
+        entryIndent = null
+      }
+      continue
+    }
+    if (entryIndent === null || indent === entryIndent) {
+      const m = /^\s*["']?([A-Za-z0-9_.-]+)["']?\s*:(.*)$/.exec(line)
+      if (m) {
+        flush()
+        entryIndent = indent
+        current = { name: m[1], lines: [line] }
+        continue
+      }
+    }
+    if (current && entryIndent !== null && indent > entryIndent) {
+      current.lines.push(line)
+    }
+  }
+  flush()
+  return servers
 }
 
 async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env }) {
   const home = hermesHome(env)
   for (const sub of ['skills', 'plugins']) {
-    await scanPathRemoval(items, {
-      platform: 'hermes',
-      tool: 'lore',
-      toolName: 'Lore',
-      kind: 'plugin',
-      target: join(home, sub, 'lore_memory'),
-      summary: `Hermes ${sub === 'skills' ? '技能' : '插件'} ${plain(join(home, sub, 'lore_memory'))}`,
-      checkDir: hasHermesLoreFiles,
-    })
+    for (const [tool, dirName] of HERMES_CONFLICT_DIRS) {
+      const target = join(home, sub, dirName)
+      await scanPathRemoval(items, {
+        platform: 'hermes',
+        tool,
+        toolName: CONFLICT_TOOLS[tool],
+        kind: 'plugin',
+        target,
+        summary: `Hermes ${sub === 'skills' ? '技能' : '插件'} ${plain(target)}`,
+        checkDir: (dir) => hasHermesConflictFiles(dir, tool),
+      })
+    }
   }
 
   const envFile = join(home, '.env')
@@ -1261,22 +2941,28 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
     }
   }
 
-  const bin = env.KIOKU_HERMES_BIN || 'hermes'
+  const hermesBin = resolvePlatformCommand('hermes', env)
   const hasHome = Boolean((await lstat(home).catch(() => null))?.isDirectory())
-  if (hasHome && hasCommand(bin, env)) {
-    const res = await capture(bin, ['config', 'get', 'memory.provider'], env, { timeout: 15_000 })
-    const provider = res.ok ? res.stdout.trim().split(/\r?\n/).at(-1)?.trim() : ''
-    if (provider && /^(?:lore|lore_memory)$/i.test(provider)) {
+  const cfgYamlPath = join(home, 'config.yaml')
+  const cfgYaml = hasHome ? await readText(cfgYamlPath).catch(() => null) : null
+
+  if (hasHome && hermesBin) {
+    const res = await capture(hermesBin, ['config', 'get', 'memory.provider'], env, {
+      timeout: 15_000,
+    })
+    const provider = res.ok ? (res.stdout.trim().split(/\r?\n/).at(-1)?.trim() ?? '') : ''
+    const matched = matchHermesProvider(provider)
+    if (matched) {
       items.push({
-        id: `hermes:lore:provider:${provider}`,
+        id: `hermes:${matched.tool}:provider:${provider}`,
         platform: 'hermes',
-        tool: 'lore',
-        toolName: 'Lore',
+        tool: matched.tool,
+        toolName: matched.toolName,
         kind: 'provider',
         summary: `Hermes 当前记忆提供方为 ${plain(provider)}`,
         removable: true,
         remove: async () => {
-          const setRes = await capture(bin, ['config', 'set', 'memory.provider', ''], env, {
+          const setRes = await capture(hermesBin, ['config', 'set', 'memory.provider', ''], env, {
             timeout: 15_000,
           })
           if (!setRes.ok) throw new KiokuFailure('清除 Hermes 的 memory.provider 没有成功')
@@ -1287,17 +2973,37 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
         },
       })
     }
-  } else if (hasHome) {
-    const cfgYaml = await readText(join(home, 'config.yaml')).catch(() => null)
-    if (cfgYaml && /^\s*provider:\s*["']?lore(?:_memory)?["']?\s*(?:#.*)?$/m.test(cfgYaml)) {
+  } else if (cfgYaml) {
+    const provider = readHermesYamlProvider(cfgYaml)
+    const matched = provider ? matchHermesProvider(provider) : null
+    if (provider && matched) {
       items.push({
-        id: `hermes:lore:provider-warn:${home}`,
+        id: `hermes:${matched.tool}:provider-warn:${home}:${provider}`,
         platform: 'hermes',
-        tool: 'lore',
-        toolName: 'Lore',
+        tool: matched.tool,
+        toolName: matched.toolName,
         kind: 'warning',
-        summary: `${plain(join(home, 'config.yaml'))} 里的记忆提供方为 lore（缺少 hermes 命令，需手动清除或重新接入）`,
+        summary: `${plain(cfgYamlPath)} 里的记忆提供方为 ${plain(provider)}`,
         removable: false,
+        hint: `未找到 hermes 命令：请在 Hermes 桌面端设置或 ${plain(cfgYamlPath)} 中修改记忆提供方，或重新接入`,
+      })
+    }
+  }
+
+  if (cfgYaml) {
+    for (const server of parseYamlMcpServers(cfgYaml)) {
+      if (server.name.toLowerCase() === 'kioku') continue
+      const matched = matchMcpTool(server.name, server.block)
+      if (!matched) continue
+      items.push({
+        id: `hermes:${matched.tool}:yaml-mcp:${cfgYamlPath}#${server.name}`,
+        platform: 'hermes',
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'warning',
+        summary: `${plain(cfgYamlPath)} 的 mcp_servers.${plain(server.name)}（未自动修改 YAML）`,
+        removable: false,
+        hint: `手动从 ${plain(cfgYamlPath)} 的 mcp_servers 中移除 ${plain(server.name)}`,
       })
     }
   }
@@ -1306,15 +3012,29 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
 // ── ZCode (zcode) ────────────────────────────────────────────────────────────
 
 const ZCODE_CONFLICT_PLUGINS = [
-  { prefix: 'lore@', tool: 'lore', toolName: 'Lore', marketplace: 'lore' },
-  { prefix: 'claude-mem@', tool: 'claude-mem', toolName: 'Claude-Mem', marketplace: null },
+  { prefix: 'lore@', tool: 'lore', toolName: CONFLICT_TOOLS.lore, marketplace: 'lore' },
+  { prefix: 'lore-memory@', tool: 'lore', toolName: CONFLICT_TOOLS.lore, marketplace: 'lore' },
+  {
+    prefix: 'claude-mem@',
+    tool: 'claude-mem',
+    toolName: CONFLICT_TOOLS['claude-mem'],
+    marketplace: 'claude-mem',
+  },
+  { prefix: 'mem0@', tool: 'mem0', toolName: CONFLICT_TOOLS.mem0, marketplace: 'mem0' },
+  {
+    prefix: 'openmemory@',
+    tool: 'mem0',
+    toolName: CONFLICT_TOOLS.mem0,
+    marketplace: 'openmemory',
+  },
+  {
+    prefix: 'supermemory@',
+    tool: 'supermemory',
+    toolName: CONFLICT_TOOLS.supermemory,
+    marketplace: 'supermemory',
+  },
+  { prefix: 'cipher@', tool: 'cipher', toolName: CONFLICT_TOOLS.cipher, marketplace: 'cipher' },
 ]
-
-function resolveZcodeBin(env: Env): string | null {
-  if (hasCommand('zcode', env)) return 'zcode'
-  const localBin = join(env.HOME || env.USERPROFILE || homedir(), '.local', 'bin', 'zcode')
-  return hasCommand(localBin, env) ? localBin : null
-}
 
 function shouldRemoveZcodeMarketplace(pluginId: string, marketplace: string | null): boolean {
   if (!marketplace) return false
@@ -1323,120 +3043,153 @@ function shouldRemoveZcodeMarketplace(pluginId: string, marketplace: string | nu
   return pluginId.slice(at + 1).toLowerCase() === marketplace.toLowerCase()
 }
 
-async function scanZcodeConflicts(items: ConflictItem[], { env }: { env: Env; cwd: string }) {
-  const cfgFile = zcodeConfigFile(env)
-  await scanJsonMcp(items, { platform: 'zcode', file: cfgFile, containerKey: 'mcpServers' })
+async function hasZcodeInstalledPlugin(
+  installedFile: string,
+  normalizedId: string,
+): Promise<boolean> {
+  const res = await readJsonSafe(installedFile)
+  if (!res.ok || res.text === null) return false
+  const rawPlugins = isPlainObject(res.settings.plugins) ? res.settings.plugins : res.settings
+  return Object.keys(rawPlugins).some((id) => id.toLowerCase() === normalizedId)
+}
+
+async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+  const home = zcodeHome(env)
+  const cliCfgFile = zcodeConfigFile(env)
+  const desktopCfgFile = join(home, 'v2', 'config.json') // lint-comments: allow
+  const installedFile = join(home, 'cli', 'plugins', 'installed_plugins.json')
+
+  // 覆盖 CLI 与桌面端（~/.zcode/v2/）及项目级配置，同时识别 mcpServers 与 mcp.servers
+  const mcpConfigFiles = uniquePaths([
+    cliCfgFile,
+    desktopCfgFile,
+    join(home, 'config.json'),
+    join(cwd, '.zcode', 'config.json'),
+    join(cwd, '.agents', 'mcp.json'),
+  ])
+  for (const file of mcpConfigFiles) {
+    await scanJsonMcp(items, { platform: 'zcode', file, containerPath: ['mcpServers'] })
+    await scanJsonMcp(items, { platform: 'zcode', file, containerPath: ['mcp', 'servers'] })
+  }
 
   const seenPluginIds = new Set<string>()
-  const res = await readJsonSafe(cfgFile)
-  const nestedEnabled =
-    res.ok && res.text !== null
-      ? (res.settings?.plugins as { enabledPlugins?: unknown } | undefined)?.enabledPlugins
+  for (const cfgFile of uniquePaths([cliCfgFile, desktopCfgFile])) {
+    const res = await readJsonSafe(cfgFile)
+    if (!res.ok || res.text === null) continue
+    const nestedEnabled = isPlainObject(res.settings.plugins)
+      ? res.settings.plugins.enabledPlugins
       : undefined
-  const topEnabled = res.ok && res.text !== null ? res.settings?.enabledPlugins : undefined
-  const enabledMaps: Record<string, unknown>[] = []
-  if (nestedEnabled && typeof nestedEnabled === 'object' && !Array.isArray(nestedEnabled)) {
-    enabledMaps.push(nestedEnabled as Record<string, unknown>)
-  }
-  if (topEnabled && typeof topEnabled === 'object' && !Array.isArray(topEnabled)) {
-    enabledMaps.push(topEnabled as Record<string, unknown>)
-  }
+    const topEnabled = res.settings.enabledPlugins
+    const enabledMaps: Record<string, unknown>[] = []
+    if (isPlainObject(nestedEnabled)) enabledMaps.push(nestedEnabled)
+    if (isPlainObject(topEnabled)) enabledMaps.push(topEnabled)
 
-  for (const map of enabledMaps) {
-    for (const [pluginId, on] of Object.entries(map)) {
-      const normalizedId = pluginId.toLowerCase()
-      if (on !== true || seenPluginIds.has(normalizedId)) continue
-      const match = ZCODE_CONFLICT_PLUGINS.find((p) => normalizedId.startsWith(p.prefix))
-      if (!match) continue
-      seenPluginIds.add(normalizedId)
-      items.push({
-        id: `zcode:${match.tool}:plugin:${pluginId}`,
-        platform: 'zcode',
-        tool: match.tool,
-        toolName: match.toolName,
-        kind: 'plugin',
-        summary: `插件 ${plain(pluginId)}（${plain(cfgFile)}）`,
-        removable: true,
-        remove: async (
-          { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
-        ) => {
-          const zcodeBin = resolveZcodeBin(env)
-          if (zcodeBin) {
-            await capture(zcodeBin, ['plugins', 'uninstall', pluginId], env, { timeout: 20_000 })
-            if (shouldRemoveZcodeMarketplace(pluginId, match.marketplace)) {
-              await capture(
-                zcodeBin,
-                ['plugins', 'marketplace', 'remove', match.marketplace!],
-                env,
-                { timeout: 20_000 },
-              )
-            }
-          }
-          const latest = await readSettings(cfgFile)
-          const next = { ...latest.settings }
-          let changed = false
-          const stripMatching = (obj: Record<string, unknown>): Record<string, unknown> => {
-            const copy = { ...obj }
-            for (const key of Object.keys(copy)) {
-              if (key.toLowerCase() === normalizedId) {
-                delete copy[key]
-                changed = true
+    const seenInFile = new Set<string>()
+    for (const map of enabledMaps) {
+      for (const [pluginId, on] of Object.entries(map)) {
+        const normalizedId = pluginId.toLowerCase()
+        if (on !== true || seenInFile.has(normalizedId)) continue
+        const match = ZCODE_CONFLICT_PLUGINS.find((p) => normalizedId.startsWith(p.prefix))
+        if (!match) continue
+        seenInFile.add(normalizedId)
+        seenPluginIds.add(normalizedId)
+        items.push({
+          id: `zcode:${match.tool}:plugin:${cfgFile}#${pluginId}`,
+          platform: 'zcode',
+          tool: match.tool,
+          toolName: match.toolName,
+          kind: 'plugin',
+          summary: `插件 ${plain(pluginId)}（${plain(cfgFile)}）`,
+          removable: true,
+          remove: async (
+            { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
+          ) => {
+            const zcodeBin = resolvePlatformCommand('zcode', env)
+            let removedByCli = false
+            if (zcodeBin) {
+              const unRes = await capture(zcodeBin, ['plugins', 'uninstall', pluginId], env, {
+                timeout: 20_000,
+              })
+              if (unRes.ok) removedByCli = true
+              if (shouldRemoveZcodeMarketplace(pluginId, match.marketplace)) {
+                const mpRes = await capture(
+                  zcodeBin,
+                  ['plugins', 'marketplace', 'remove', match.marketplace!],
+                  env,
+                  { timeout: 20_000 },
+                )
+                if (mpRes.ok) removedByCli = true
               }
             }
-            return copy
-          }
-          if (next.plugins && typeof next.plugins === 'object' && !Array.isArray(next.plugins)) {
-            const pluginsObj = { ...(next.plugins as Record<string, unknown>) }
-            const cur = pluginsObj.enabledPlugins
-            if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
-              const nextEnabled = stripMatching(cur as Record<string, unknown>)
-              if (Object.keys(nextEnabled).length) pluginsObj.enabledPlugins = nextEnabled
-              else delete pluginsObj.enabledPlugins
-              if (Object.keys(pluginsObj).length) next.plugins = pluginsObj
-              else delete next.plugins
+            const latest = await readSettings(cfgFile)
+            const next = { ...latest.settings }
+            let changed = false
+            const stripMatching = (obj: Record<string, unknown>): Record<string, unknown> => {
+              const copy = { ...obj }
+              for (const key of Object.keys(copy)) {
+                if (key.toLowerCase() === normalizedId) {
+                  delete copy[key]
+                  changed = true
+                }
+              }
+              return copy
             }
-          }
-          if (
-            next.enabledPlugins &&
-            typeof next.enabledPlugins === 'object' &&
-            !Array.isArray(next.enabledPlugins)
-          ) {
-            const nextEnabled = stripMatching(next.enabledPlugins as Record<string, unknown>)
-            if (Object.keys(nextEnabled).length) next.enabledPlugins = nextEnabled
-            else delete next.enabledPlugins
-          }
-          if (changed) {
-            await safeWrite(cfgFile, serialize(next, latest.text), latest.text, {
-              backup: backupAllowed(
-                cfgFile,
-                hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
-                noBackupFiles,
-              ),
-            })
-          }
-          return { changed: true, message: `已卸载 ZCode 插件 ${plain(pluginId)}` }
-        },
-      })
+            if (isPlainObject(next.plugins)) {
+              const pluginsObj = { ...next.plugins }
+              if (isPlainObject(pluginsObj.enabledPlugins)) {
+                const nextEnabled = stripMatching(pluginsObj.enabledPlugins)
+                if (Object.keys(nextEnabled).length) pluginsObj.enabledPlugins = nextEnabled
+                else delete pluginsObj.enabledPlugins
+                if (Object.keys(pluginsObj).length) next.plugins = pluginsObj
+                else delete next.plugins
+              }
+            }
+            if (isPlainObject(next.enabledPlugins)) {
+              const nextEnabled = stripMatching(next.enabledPlugins)
+              if (Object.keys(nextEnabled).length) next.enabledPlugins = nextEnabled
+              else delete next.enabledPlugins
+            }
+            if (changed) {
+              await safeWrite(cfgFile, serialize(next, latest.text), latest.text, {
+                backup: backupAllowed(
+                  cfgFile,
+                  hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+                  noBackupFiles,
+                ),
+              })
+            }
+            if (!changed && !removedByCli) {
+              return { changed: false, message: `${plain(cfgFile)} 里的 ${plain(pluginId)} 已不在` }
+            }
+            if (!zcodeBin && (await hasZcodeInstalledPlugin(installedFile, normalizedId))) {
+              return {
+                changed: true,
+                message: `已从配置禁用 ZCode 插件 ${plain(pluginId)}（未找到 zcode 命令，请在 ZCode 桌面端插件管理界面彻底卸载）`,
+              }
+            }
+            return { changed: true, message: `已卸载 ZCode 插件 ${plain(pluginId)}` }
+          },
+        })
+      }
     }
   }
 
-  const installedFile = join(zcodeHome(env), 'cli', 'plugins', 'installed_plugins.json')
   const installedRes = await readJsonSafe(installedFile)
   if (installedRes.ok && installedRes.text !== null) {
-    const rawPlugins =
-      installedRes.settings?.plugins &&
-      typeof installedRes.settings.plugins === 'object' &&
-      !Array.isArray(installedRes.settings.plugins)
-        ? (installedRes.settings.plugins as Record<string, unknown>)
-        : installedRes.settings
-    for (const pluginId of Object.keys(rawPlugins ?? {})) {
+    const rawPlugins = isPlainObject(installedRes.settings.plugins)
+      ? installedRes.settings.plugins
+      : installedRes.settings
+    const zcodeBin = resolvePlatformCommand('zcode', env)
+    const hasZcode = zcodeBin !== null
+    const seenInstalledIds = new Set<string>()
+    for (const pluginId of Object.keys(rawPlugins)) {
       const normalizedId = pluginId.toLowerCase()
-      if (seenPluginIds.has(normalizedId)) continue
+      if (seenInstalledIds.has(normalizedId)) continue
+      if (hasZcode && seenPluginIds.has(normalizedId)) continue
       const match = ZCODE_CONFLICT_PLUGINS.find((p) => normalizedId.startsWith(p.prefix))
       if (!match) continue
+      seenInstalledIds.add(normalizedId)
       seenPluginIds.add(normalizedId)
-      const zcodeBin = resolveZcodeBin(env)
-      const hasZcode = zcodeBin !== null
       items.push({
         id: `zcode:${match.tool}:installed:${pluginId}`,
         platform: 'zcode',
@@ -1469,7 +3222,7 @@ async function scanZcodeConflicts(items: ConflictItem[], { env }: { env: Env; cw
               },
             }
           : {
-              hint: `缺少 zcode 命令，手动运行 zcode plugins uninstall ${plain(pluginId)}`,
+              hint: `未找到 zcode 命令：可在 ZCode 桌面端插件管理界面卸载 ${plain(pluginId)}，或安装 CLI 后运行 zcode plugins uninstall ${plain(pluginId)}`,
             }),
       })
     }

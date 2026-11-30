@@ -203,7 +203,13 @@ beforeEach(() => {
   canWrite = true
   seq = 0
   dir = mkdtempSync(join(tmpdir(), 'kioku-import-'))
-  env = { KIOKU_SERVER_URL: base, KIOKU_API_KEY: KEY, CLAUDE_CONFIG_DIR: join(dir, 'claude') }
+  env = {
+    HOME: dir,
+    KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+    KIOKU_SERVER_URL: base,
+    KIOKU_API_KEY: KEY,
+    CLAUDE_CONFIG_DIR: join(dir, 'claude'),
+  }
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -454,7 +460,11 @@ describe('kioku import --from claude-code', () => {
 
   it('没有配置、访问密钥无效时不读文件、不写', async () => {
     memory('-x-code-kioku', 'a', 'user')
-    env = { CLAUDE_CONFIG_DIR: join(dir, 'claude') }
+    env = {
+      HOME: dir,
+      KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+      CLAUDE_CONFIG_DIR: join(dir, 'claude'),
+    }
     await expect(run(['--from', 'claude-code', '--yes'])).rejects.toThrow(KiokuFailure)
     expect(requests).toHaveLength(0)
   })
@@ -634,7 +644,11 @@ describe('kioku import：读文件与写入的边界', () => {
 
   it('--platform 用已配置客户端的身份；没配过、不认得的分别说明', async () => {
     memory('-x-code-kioku', 'a', 'user')
-    env = { CLAUDE_CONFIG_DIR: join(dir, 'claude'), KIOKU_CONFIG_DIR: join(dir, 'kioku') }
+    env = {
+      HOME: dir,
+      CLAUDE_CONFIG_DIR: join(dir, 'claude'),
+      KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+    }
     await expect(run(['--from', 'claude-code', '--platform', 'pi', '--yes'])).rejects.toThrow(
       '尚未配置 pi',
     )

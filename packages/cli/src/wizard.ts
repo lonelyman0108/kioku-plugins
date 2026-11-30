@@ -48,6 +48,7 @@ import {
   migrationCandidates,
   renderPanel,
   scan,
+  serverEnvHint,
   serverHealth,
   type PanelState,
   type PlatformRow,
@@ -151,6 +152,15 @@ async function chooseServer(ctx: WizardContext): Promise<void> {
   }
   ctx.url = url
   await rememberServerUrl(url, ctx.env).catch(() => {})
+  if (health.needsSetup) {
+    ui.log.success(
+      `已保存服务地址：${shownUrl(url)}（服务端尚未初始化，请选择「打开管理界面初始化」）`,
+    )
+  } else if (health.reachable && !health.problem) {
+    ui.log.success(`已保存服务地址：${shownUrl(url)}，可在下方继续接入客户端`)
+  } else {
+    ui.log.success(`已保存服务地址：${shownUrl(url)}`)
+  }
 }
 
 // 接入（或重新授权）几个平台：浏览器确认一次，签发的访问密钥照 kioku setup 写下；默认尝试自动安装插件并握手测试
@@ -163,11 +173,18 @@ async function connect(
   if (!rows.length || !ctx.url) return
   const picked = await ui.multiselect({
     message: reauth ? '重新授权哪些客户端' : '接入哪些客户端',
-    options: rows.map((row) => ({
-      value: row.id,
-      label: row.name,
-      ...(effectivePresence(row) === 'installed' ? {} : { hint: '本机未检测到' }),
-    })),
+    options: rows.map((row) => {
+      const presence = effectivePresence(row)
+      return {
+        value: row.id,
+        label: row.name,
+        ...(presence === 'installed'
+          ? {}
+          : {
+              hint: presence === 'config-only' ? '仅发现配置，未找到程序' : '本机未检测到',
+            }),
+      }
+    }),
     initialValues: rows
       .filter((row) => reauth || effectivePresence(row) === 'installed')
       .map((row) => row.id),
@@ -247,20 +264,22 @@ async function previewThenRun(
   ctx: WizardContext,
   args: string[],
   question: string,
+  { hints }: { hints?: boolean } = {},
 ): Promise<boolean> {
   const { ui, deps, env, cwd } = ctx
   const preview = bufferOut()
-  await deps.setup([...args, '--dry-run'], {
+  const setupOpts = {
     env,
-    out: preview,
     cwd,
     login: null,
     skipConflicts: true,
-  })
+    ...(hints !== undefined ? { hints } : {}),
+  }
+  await deps.setup([...args, '--dry-run'], { ...setupOpts, out: preview })
   ui.note(preview.text().replace(/\n?没有写入（--dry-run）$/, ''), '计划')
   const ok = await ui.confirm({ message: question })
   if (cancelled(ui, ok) || !ok) return false
-  await deps.setup(args, { env, out: ctx.out, cwd, login: null, skipConflicts: true })
+  await deps.setup(args, { ...setupOpts, out: ctx.out })
   return true
 }
 
@@ -338,7 +357,9 @@ async function disable(ctx: WizardContext, state: PanelState): Promise<void> {
     options: rows.map((row) => ({ value: row.id, label: row.name })),
   })
   if (cancelled(ui, id)) return
-  const ran = await previewThenRun(ctx, [id, '--undo'], `停用 ${PLATFORMS[id].name}？`)
+  const ran = await previewThenRun(ctx, [id, '--undo'], `停用 ${PLATFORMS[id].name}？`, {
+    hints: false,
+  })
   if (ran && id === 'agy' && (await ctx.deps.removeManagedAgyPlugin({ env: ctx.env }))) {
     ui.log.info('已清理 Antigravity 托管插件目录')
   }
@@ -592,6 +613,7 @@ export async function wizard({
   }
   ctx.url = await ctx.deps.defaultServerUrl(env)
   ui.intro('Kioku')
+  let firstRunWarned = false
   for (;;) {
     const spin = ui.spinner()
     spin.start('读取现状')
@@ -600,6 +622,12 @@ export async function wizard({
       if (ctx.pending.has(row.id)) row.pending = ctx.pending.get(row.id)
     }
     spin.stop('现状')
+    if (!ctx.url && !firstRunWarned) {
+      firstRunWarned = true
+      ui.log.warn('尚未设置 Kioku 服务地址：请先填写已有地址，或在本机通过 Docker 启动。')
+      const envHint = serverEnvHint(env)
+      if (envHint) ui.log.warn(envHint)
+    }
     ui.note(renderPanel(state, { collapseUninstalled: true }), '面板')
     const choice = await ui.select({ message: '要做什么', options: actionsFor(state) })
     if (cancelled(ui, choice) || choice === 'exit') {
