@@ -20,6 +20,7 @@ import {
   redirectError,
   rejectionOf,
 } from './http.mjs'
+import { acceptLanguageHeader, getLocale, resolveLocale, tCore } from './i18n.mjs'
 import { createRedactor, MIN_REDACT_CHARS, redactable } from './redact.mjs'
 import { plain } from './text.mjs'
 import { UsageError } from './usage.mjs'
@@ -61,32 +62,17 @@ const NOT_RERAISED = new Set([
   'SIGXFSZ',
 ])
 
-export const USAGE = `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] [--purpose <用途>] -- <命令> [参数…]
+export function runUsage(locale = getLocale()) {
+  return tCore('core.run.usage', { minRedact: MIN_REDACT_CHARS, maxPurpose: MAX_PURPOSE }, locale)
+}
 
-向 Kioku 取凭据的值，放进环境变量交给命令；命令行和对话记录里只有变量名。
-命令输出里原样出现的值换成 ***（少于 ${MIN_REDACT_CHARS} 个字符的值除外）。
-打码只防值顺手出现在输出里，不是安全边界。
-
-  -e 变量=<标识>[#<字段>]  凭据 <标识>（或指定 <字段>）放进这个环境变量，可以写多个
-  --purpose <用途>         这次取用的用途，记进访问记录，最多 ${MAX_PURPOSE} 个字；用途里有空格时要加引号
-  -h, --help               显示本说明
-
-命令不经过 shell 直接执行。参数里写的 $变量 会被外层的 shell 提前展开成空值；
-要在参数里用变量，或者要用管道、重定向时，写成 sh -c '…'，整段用单引号，变量放在双引号里：
-
-  kioku run -e PGPASSWORD=pg-main#password -- psql -h db.example.com -U app
-  kioku run -e DB_HOST=pg-main#host -e PGPASSWORD=pg-main#password -- sh -c 'psql -h "$DB_HOST" -U app'
-  kioku run -e TOKEN=github-token --purpose '查看 issue' -- sh -c 'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/issues'
-
-退出码与命令相同，命令被信号结束时 kioku 也以同一个信号结束；参数不对、取值失败时为 2。
-地址与访问密钥：Claude Code 插件在会话开始时配好；在别处用时设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY。
-`
+export const USAGE = runUsage('zh-CN')
 
 export { UsageError }
 
 // 解析 kioku run 的参数。要看说明时返回 { help: true }；否则返回 refs（要取的标识与可选字段，同一项只取一次）、
 // variables（[变量名, 值在 refs 里的下标]）、purpose、command 与 args
-export function parseRunArgs(argv) {
+export function parseRunArgs(argv, locale = getLocale()) {
   const refs = []
   const refIndex = new Map()
   const variables = new Map()
@@ -97,9 +83,13 @@ export function parseRunArgs(argv) {
     const arg = argv[i]
     if (arg === '-h' || arg === '--help') return { help: true }
     if (arg === '-e') {
-      if (++i >= argv.length) throw new UsageError('-e 后面要写 变量=<标识>[#<字段>]')
-      const { name, identifier, field } = parseVariable(argv[i])
-      if (variables.has(name)) throw new UsageError(`变量 ${name} 写了两次`)
+      if (++i >= argv.length) {
+        throw new UsageError(tCore('core.run.missingEnvValue', undefined, locale))
+      }
+      const { name, identifier, field } = parseVariable(argv[i], locale)
+      if (variables.has(name)) {
+        throw new UsageError(tCore('core.run.duplicateVar', { name }, locale))
+      }
       const ref = `${identifier}#${field ?? ''}`
       if (!refIndex.has(ref)) {
         refIndex.set(ref, refs.length)
@@ -107,62 +97,70 @@ export function parseRunArgs(argv) {
       }
       variables.set(name, refIndex.get(ref))
     } else if (arg === '--purpose' || arg.startsWith('--purpose=')) {
-      if (purposeGiven) throw new UsageError('--purpose 只能写一次')
+      if (purposeGiven) throw new UsageError(tCore('core.run.duplicatePurpose', undefined, locale))
       purposeGiven = true
-      if (arg === '--purpose' && ++i >= argv.length) throw new UsageError('--purpose 后面要写用途')
-      purpose = parsePurpose(arg === '--purpose' ? argv[i] : arg.slice('--purpose='.length))
+      if (arg === '--purpose' && ++i >= argv.length) {
+        throw new UsageError(tCore('core.run.missingPurpose', undefined, locale))
+      }
+      purpose = parsePurpose(arg === '--purpose' ? argv[i] : arg.slice('--purpose='.length), locale)
     } else {
-      throw new UsageError(arg.startsWith('-') ? `不认识的参数 ${arg}` : '命令前面要写 --')
+      throw new UsageError(
+        arg.startsWith('-')
+          ? tCore('core.run.unknownArg', { arg }, locale)
+          : tCore('core.run.missingSeparator', undefined, locale),
+      )
     }
   }
-  if (i >= argv.length) throw new UsageError('命令前面要写 --')
+  if (i >= argv.length) throw new UsageError(tCore('core.run.missingSeparator', undefined, locale))
   const command = argv[i + 1]
-  if (!command) throw new UsageError('-- 后面要写命令')
-  if (variables.size === 0) throw new UsageError('至少要写一个 -e')
-  if (refs.length > MAX_REFS) throw new UsageError(`一次最多取 ${MAX_REFS} 项`)
+  if (!command) throw new UsageError(tCore('core.run.missingCommand', undefined, locale))
+  if (variables.size === 0) throw new UsageError(tCore('core.run.missingEnv', undefined, locale))
+  if (refs.length > MAX_REFS) {
+    throw new UsageError(tCore('core.run.tooManyRefs', { max: MAX_REFS }, locale))
+  }
   return { refs, variables: [...variables], purpose, command, args: argv.slice(i + 2) }
 }
 
 // 等号后面写错时只说格式，不复述写的内容：那里可能误填了值本身
-function parseVariable(spec) {
+function parseVariable(spec, locale) {
   const eq = spec.indexOf('=')
-  if (eq <= 0) throw new UsageError('-e 要写成 变量=<标识>[#<字段>]')
+  if (eq <= 0) throw new UsageError(tCore('core.run.invalidEnvSpec', undefined, locale))
   const name = spec.slice(0, eq)
   if (!VARIABLE.test(name)) {
-    throw new UsageError(`变量名 ${name} 只能用字母、数字和下划线，不能以数字开头`)
+    throw new UsageError(tCore('core.run.invalidVarName', { name }, locale))
   }
   const raw = spec.slice(eq + 1)
   const hash = raw.indexOf('#')
   if (hash === -1) {
     if (!SLUG.test(raw)) {
-      throw new UsageError(
-        `${name} 要写成 ${name}=<标识> 或 ${name}=<标识>#<字段>；标识只用小写字母、数字、.、_ 和 -，以字母或数字开头，最长 64 个字符`,
-      )
+      throw new UsageError(tCore('core.run.invalidSlug', { name }, locale))
     }
     return { name, identifier: raw, field: undefined }
   }
   const [identifier, field, ...rest] = raw.split('#')
   if (rest.length > 0 || !SLUG.test(identifier) || !FIELD.test(field ?? '')) {
-    throw new UsageError(
-      `${name} 要写成 ${name}=<标识> 或 ${name}=<标识>#<字段>；标识只用小写字母、数字、.、_ 和 -，字段名只用小写字母、数字、_ 和 -，以字母或数字开头，最长 64 个字符`,
-    )
+    throw new UsageError(tCore('core.run.invalidSlugField', { name }, locale))
   }
   return { name, identifier, field }
 }
 
 // 与服务端的规则一致：去掉首尾空白后不超过上限，不含控制字符，只有空白的当作没写
-function parsePurpose(value) {
+function parsePurpose(value, locale) {
   const text = value.trim()
-  if (text.length > MAX_PURPOSE) throw new UsageError(`--purpose 最多 ${MAX_PURPOSE} 个字`)
-  if (CONTROL.test(text)) throw new UsageError('--purpose 不能有换行等控制字符')
+  if (text.length > MAX_PURPOSE) {
+    throw new UsageError(tCore('core.run.purposeTooLong', { max: MAX_PURPOSE }, locale))
+  }
+  if (CONTROL.test(text)) {
+    throw new UsageError(tCore('core.run.purposeControlChars', undefined, locale))
+  }
   return text || undefined
 }
 
 // 服务端的错误文字原样给出，去掉控制与格式字符；万一带着访问密钥也盖掉
-function serverError(data, status, key) {
+function serverError(data, status, key, locale) {
   const text = typeof data?.error === 'string' ? data.error : ''
   const clean = plain(key ? text.split(key).join('***') : text)
-  return clean || `Kioku 返回 HTTP ${status}`
+  return clean || tCore('core.http.httpStatus', { status }, locale)
 }
 
 // 已到期的凭据：服务端照常给值，在 expired 里列出标识与到期时间。旧的服务端没有这一项，按没有处理；
@@ -199,13 +197,17 @@ function valuesOf(data, refs) {
 }
 
 // 一次请求取全部值：任何一项取不到时整次失败，响应里不带值。连同已到期的凭据一起返回
-async function resolveValues({ url, key }, refs, purpose) {
+async function resolveValues({ url, key }, refs, purpose, locale) {
   let res
   let text
   try {
     res = await fetch(`${url}/v1/credentials/resolve`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${key}`,
+        ...acceptLanguageHeader(locale),
+      },
       body: JSON.stringify(purpose === undefined ? { refs } : { refs, purpose }),
       // 不跟着跳转走：访问密钥只发给配置的地址
       redirect: 'manual',
@@ -213,10 +215,10 @@ async function resolveValues({ url, key }, refs, purpose) {
     })
     text = await res.text()
   } catch (err) {
-    throw new KiokuFailure(fetchFailure(err, TIMEOUT))
+    throw new KiokuFailure(fetchFailure(err, TIMEOUT, locale))
   }
   if (isRedirect(res.status)) {
-    throw new KiokuFailure(redirectError(res.status, res.headers.get('location'), url))
+    throw new KiokuFailure(redirectError(res.status, res.headers.get('location'), url, locale))
   }
   let data
   try {
@@ -225,15 +227,15 @@ async function resolveValues({ url, key }, refs, purpose) {
     // 不是 JSON 时按没有错误文字处理
   }
   // 401 与 503 database_unavailable 优先用这边的清晰提示（服务端原文若误带出当前密钥则留待打码）
-  const rejected = res.ok ? null : rejectionOf(res.status, data)
+  const rejected = res.ok ? null : rejectionOf(res.status, data, locale)
   if (rejected instanceof DatabaseUnavailable) throw rejected
   if (rejected instanceof KeyRejected) {
     const echoed = typeof data?.error === 'string' && data.error.includes(key)
     if (!echoed) throw rejected
   }
-  if (!res.ok) throw new KiokuFailure(serverError(data, res.status, key))
+  if (!res.ok) throw new KiokuFailure(serverError(data, res.status, key, locale))
   const values = valuesOf(data, refs)
-  if (!values) throw new KiokuFailure('Kioku 的响应格式不对')
+  if (!values) throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, locale))
   return { values, expired: expiredOf(data) }
 }
 
@@ -281,15 +283,15 @@ function exitBySignal(signal) {
 }
 
 // 启动命令，等它结束、输出写完，返回退出码；命令被信号结束时本进程以同一个信号结束
-function runCommand(command, args, env, values) {
+function runCommand(command, args, env, values, locale) {
   return new Promise((resolve) => {
     let child
     let run
     try {
       // Windows 上 npm、pnpm 这类命令是 .cmd，要经 cmd.exe 起（launch 算好怎么起）
-      run = launch(command, args, env)
+      run = launch(command, args, env, { locale })
       if (!run) {
-        process.stderr.write(`kioku：找不到命令 ${command}\n`)
+        process.stderr.write(`${tCore('core.run.commandNotFound', { command }, locale)}\n`)
         resolve(127)
         return
       }
@@ -300,7 +302,9 @@ function runCommand(command, args, env, values) {
         ...run.options,
       })
     } catch (err) {
-      process.stderr.write(`kioku：无法启动 ${command}（${failureText(err)}）\n`)
+      process.stderr.write(
+        `${tCore('core.run.spawnFailed', { command, reason: failureText(err, locale) }, locale)}\n`,
+      )
       resolve(126)
       return
     }
@@ -341,8 +345,8 @@ function runCommand(command, args, env, values) {
         const notFound = failure?.code === 'ENOENT'
         process.stderr.write(
           notFound
-            ? `kioku：找不到命令 ${command}\n`
-            : `kioku：无法启动 ${command}（${errorKind(failure)}）\n`,
+            ? `${tCore('core.run.commandNotFound', { command }, locale)}\n`
+            : `${tCore('core.run.spawnFailed', { command, reason: errorKind(failure, locale) }, locale)}\n`,
         )
         resolve(notFound ? 127 : 126)
         return
@@ -357,26 +361,30 @@ function runCommand(command, args, env, values) {
   })
 }
 
-export async function run(argv) {
+export async function run(argv, { locale } = {}) {
+  const loc = resolveLocale(process.env, locale)
+  const usage = runUsage(loc)
   let options
   try {
-    options = parseRunArgs(argv)
+    options = parseRunArgs(argv, loc)
   } catch (err) {
     if (!(err instanceof UsageError)) throw err
-    process.stderr.write(`kioku：${err.message}\n\n${USAGE}`)
+    process.stderr.write(
+      `${tCore('core.cli.errorPrefix', { message: err.message }, loc)}\n\n${usage}`,
+    )
     return 2
   }
   if (options.help) {
-    process.stdout.write(USAGE)
+    process.stdout.write(usage)
     return 0
   }
   const { refs, variables, purpose, command, args } = options
   let resolved
   try {
-    resolved = await resolveValues(await loadConfig(process.env), refs, purpose)
+    resolved = await resolveValues(await loadConfig(process.env, loc), refs, purpose, loc)
   } catch (err) {
     if (!(err instanceof KiokuFailure)) throw err
-    process.stderr.write(`kioku：${err.message}\n`)
+    process.stderr.write(`${tCore('core.cli.errorPrefix', { message: err.message }, loc)}\n`)
     return 2
   }
   const { values, expired } = resolved
@@ -384,7 +392,7 @@ export async function run(argv) {
   if (withNul !== -1) {
     const { identifier, field } = refs[withNul]
     const label = field === undefined ? identifier : `${identifier}#${field}`
-    process.stderr.write(`kioku：${label} 的值含有空字符，放不进环境变量\n`)
+    process.stderr.write(`${tCore('core.run.valueContainsNul', { label }, loc)}\n`)
     return 2
   }
   const env = { ...process.env }
@@ -398,10 +406,13 @@ export async function run(argv) {
   }
   for (const [name, index] of variables) env[name] = values[index]
   const short = variables.filter(([, index]) => !redactable(values[index])).map(([name]) => name)
-  if (short.length > 0) process.stderr.write(`kioku：${short.join('、')} 的值太短，输出里不打码\n`)
+  if (short.length > 0) {
+    const vars = short.join(tCore('core.listSeparator', undefined, loc))
+    process.stderr.write(`${tCore('core.run.shortValueWarning', { vars }, loc)}\n`)
+  }
   // 已到期的照常交给命令，提示一句：值可能已失效，命令失败时先想到它
   for (const { identifier, expiresAt } of expired) {
-    process.stderr.write(`kioku：凭据 ${identifier} 已于 ${expiresAt} 到期，值可能已失效\n`)
+    process.stderr.write(`${tCore('core.run.expiredWarning', { identifier, expiresAt }, loc)}\n`)
   }
-  return runCommand(command, args, env, values)
+  return runCommand(command, args, env, values, loc)
 }

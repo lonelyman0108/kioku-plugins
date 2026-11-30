@@ -3,18 +3,44 @@
 
 export {
   DATABASE_UNAVAILABLE_CODE,
+  DATABASE_UNAVAILABLE_TEXT,
   DatabaseUnavailable,
   INVALID_KEY_TEXT,
   KeyRejected,
   KiokuFailure,
+  databaseUnavailableText,
   errorCodeOf,
   errorKind,
   failureText,
   fetchFailure,
+  invalidKeyText,
   isRedirect,
+  jsonOrNull,
   keyFormatError,
   redirectError,
+  rejectionOf,
 } from '../../core/lib/http.mjs'
+
+export {
+  CORE_MESSAGES,
+  DEFAULT_LOCALE,
+  LOCALE_NATIVE_NAMES,
+  LOCALE_PREFERENCES,
+  SUPPORTED_LOCALES,
+  acceptLanguageHeader,
+  createTranslator,
+  detectLocale,
+  getLocale,
+  initLocale,
+  interpolate,
+  localeConfigFile,
+  normalizeLocale,
+  readLocalePreferenceSync,
+  resolveLocale,
+  setLocale,
+  tCore,
+  writeLocalePreference,
+} from '../../core/lib/i18n.mjs'
 
 export {
   profileDir,
@@ -71,4 +97,4 @@ export {
   writeToolCache,
 } from '../../core/lib/mcp.mjs'
 
-export { USAGE as RUN_USAGE, parseRunArgs, run } from '../../core/lib/run.mjs'
+export { USAGE as RUN_USAGE, parseRunArgs, run, runUsage } from '../../core/lib/run.mjs'

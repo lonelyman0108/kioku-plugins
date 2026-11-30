@@ -15,6 +15,7 @@ import {
   redirectError,
   rejectionOf,
 } from './http.mjs'
+import { acceptLanguageHeader, getLocale, normalizeLocale, tCore } from './i18n.mjs'
 
 // 各事件等待服务端的上限（毫秒），要比平台给钩子的时限短
 export const TIMEOUTS = { 'session.start': 8000, 'prompt.submit': 5000, 'turn.end': 5000 }
@@ -62,8 +63,8 @@ export function normalizeBase(url) {
 }
 
 // 访问密钥的格式不对时抛 Misconfigured
-export function assertKeyFormat(key) {
-  const problem = keyFormatError(key)
+export function assertKeyFormat(key, locale = getLocale()) {
+  const problem = keyFormatError(key, locale)
   if (problem) throw new Misconfigured(problem, 'key')
 }
 
@@ -134,12 +135,24 @@ export function contextOf(hostOutput) {
 }
 
 // 把一个生命周期事件交给服务端；连不上、超时、取消、跳转与非 2xx 都以 KiokuFailure 抛出
-export async function postEvent(base, key, body, timeout, signal) {
+export async function postEvent(
+  base,
+  key,
+  body,
+  timeout,
+  signal = undefined,
+  locale = getLocale(),
+) {
+  const loc = normalizeLocale(locale) ?? getLocale()
   let res
   try {
     res = await fetch(`${base}/v1/lifecycle/event`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${key}`,
+        ...acceptLanguageHeader(loc),
+      },
       body: JSON.stringify(body),
       redirect: 'manual',
       // 宿主给了中止信号时（用户取消了这次输入）一起听
@@ -148,14 +161,17 @@ export async function postEvent(base, key, body, timeout, signal) {
         : AbortSignal.timeout(timeout),
     })
   } catch (err) {
-    if (signal?.aborted) throw new KiokuFailure('已取消')
-    throw new KiokuFailure(fetchFailure(err, timeout))
+    if (signal?.aborted) throw new KiokuFailure(tCore('core.http.cancelled', undefined, loc))
+    throw new KiokuFailure(fetchFailure(err, timeout, loc))
   }
   if (isRedirect(res.status)) {
-    throw new Misconfigured(redirectError(res.status, res.headers.get('location'), base), 'url')
+    throw new Misconfigured(
+      redirectError(res.status, res.headers.get('location'), base, loc),
+      'url',
+    )
   }
   if (res.status === 401 || res.status === 503) {
-    const rejected = rejectionOf(res.status, await res.json().catch(() => null))
+    const rejected = rejectionOf(res.status, await res.json().catch(() => null), loc)
     if (rejected) throw rejected
   }
   if (!res.ok) throw new KiokuFailure(`HTTP ${res.status}`)

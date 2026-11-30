@@ -29,8 +29,20 @@ load('kioku.mjs')
   .catch((err) => {
     process.exitCode = 2
     // 只给错误类别：错误文字里可能带着环境变量的值。取不到共用的函数时只说一句固定的
-    return load('http.mjs').then(
-      ({ errorKind }) => process.stderr.write(`kioku：内部错误（${errorKind(err)}）\n`),
-      () => process.stderr.write('kioku：内部错误\n'),
+    return Promise.all([load('http.mjs'), load('i18n.mjs')]).then(
+      ([{ errorKind }, { detectLocale, tCore }]) => {
+        const locale = detectLocale(process.env)
+        process.stderr.write(
+          `${tCore('core.cli.internalErrorWithKind', { kind: errorKind(err, locale) }, locale)}\n`,
+        )
+      },
+      () =>
+        load('i18n.mjs').then(
+          ({ detectLocale, tCore }) => {
+            const locale = detectLocale(process.env)
+            process.stderr.write(`${tCore('core.cli.internalError', undefined, locale)}\n`)
+          },
+          () => process.stderr.write('kioku：内部错误\n'),
+        ),
     )
   })

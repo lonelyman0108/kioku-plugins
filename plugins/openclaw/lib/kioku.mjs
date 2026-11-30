@@ -1,20 +1,14 @@
 // 插件目录里放着的精简 kioku 入口：只实现 kioku run（插件启用期间放在 PATH 里给 Bash 工具用）。
 // 向导、接入、检查、日常记忆读写等完整命令行在 npm 包 @kioku-memory/cli
 
-import { parseRunArgs, run, USAGE, UsageError } from './run.mjs'
+import { getLocale, resolveLocale, tCore } from './i18n.mjs'
+import { parseRunArgs, run, runUsage, USAGE, UsageError } from './run.mjs'
 
-export { parseRunArgs, run, USAGE, UsageError }
+export { parseRunArgs, run, runUsage, USAGE, UsageError }
 
-const OVERVIEW = `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] [--purpose <用途>] -- <命令> [参数…]
-
-插件目录内置的命令行入口仅包含 kioku run（向 Kioku 取凭据，放进环境变量并打码输出）。
-向导、接入管理与记忆读写等完整功能见 @kioku-memory/cli：
-
-  npx @kioku-memory/cli
-  npm install -g @kioku-memory/cli
-
-运行子命令用法：kioku run --help
-`
+export function overviewText(locale = getLocale()) {
+  return tCore('core.kioku.overview', undefined, locale)
+}
 
 const FULL_CLI_COMMANDS = new Set([
   'connect',
@@ -39,21 +33,26 @@ const FULL_CLI_COMMANDS = new Set([
   'rm',
   'boot',
   'cred',
+  'lang',
 ])
 
-export async function main(argv) {
+export async function main(argv, { locale } = {}) {
+  const loc = resolveLocale(process.env, locale)
+  const overview = overviewText(loc)
   const [sub, ...rest] = argv
   if (sub === '-h' || sub === '--help') {
-    process.stdout.write(OVERVIEW)
+    process.stdout.write(overview)
     return 0
   }
-  if (sub === 'run') return run(rest)
+  if (sub === 'run') return run(rest, { locale: loc })
   if (sub && FULL_CLI_COMMANDS.has(sub)) {
-    process.stderr.write(
-      `kioku：插件内置入口仅含 run 子命令；运行 npx @kioku-memory/cli ${sub}（或全局安装 @kioku-memory/cli）\n`,
-    )
+    process.stderr.write(`${tCore('core.kioku.fullCliOnly', { sub }, loc)}\n`)
     return 2
   }
-  process.stderr.write(sub === undefined ? OVERVIEW : `kioku：不认识的子命令 ${sub}\n\n${OVERVIEW}`)
+  process.stderr.write(
+    sub === undefined
+      ? overview
+      : `${tCore('core.kioku.unknownSubcommand', { sub }, loc)}\n\n${overview}`,
+  )
   return 2
 }
