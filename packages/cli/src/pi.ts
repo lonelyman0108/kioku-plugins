@@ -2,10 +2,10 @@
 // pi 没有自带的长期记忆要停用，扩展自己注册 MCP 服务，所以 setup 只做一件事：把服务地址与访问密钥写进本机的文件，
 // 扩展读它
 
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
+import { userHomeOf } from './detection.ts'
 import { type JsonSettings, readSettings, readText } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
@@ -13,7 +13,7 @@ import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } fro
 const SOURCE = 'git:github.com/lonelyman0108/kioku-plugins'
 
 export function piHome(env: Env): string {
-  return env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent')
+  return env.PI_CODING_AGENT_DIR || join(userHomeOf(env), '.pi', 'agent')
 }
 
 // 包的来源写法有几种（git:、https://、本地路径），都带着仓库名

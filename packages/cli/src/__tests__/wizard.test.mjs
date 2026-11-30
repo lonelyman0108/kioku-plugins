@@ -14,6 +14,7 @@ import { delimiter, join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { connectPlatforms, pluginSteps, resultsText } from '../connect.ts'
+import { readCliPreferences } from '../identity.ts'
 import { install, installPlan, keyVariable, parseInstallArgs } from '../install.ts'
 import { main } from '../index.ts'
 import { deviceLoginMany, machineName } from '../login.ts'
@@ -242,6 +243,20 @@ describe('kioku install', () => {
     expect(code).toBe(1)
     expect(text).toContain('没有要接入的平台')
   })
+
+  it('接入成功后写入 cli.json，后续省略 --server-url 自动复用', async () => {
+    const first = await run(['--platforms', 'pi', '--server-url', base], {
+      KIOKU_API_KEY_PI: 'key-pi',
+    })
+    expect(first.code).toBe(0)
+    expect(await readCliPreferences(env)).toEqual({ serverUrl: base })
+
+    const second = await run(['--platforms', 'dsh'], {
+      KIOKU_API_KEY_DSH: 'key-dsh',
+    })
+    expect(second.code).toBe(0)
+    expect(await readProfile('dsh', env)).toMatchObject({ url: base, key: 'key-dsh' })
+  })
 })
 
 describe('几个平台一起的浏览器授权', () => {
@@ -438,7 +453,7 @@ describe('几个平台一起的浏览器授权', () => {
     const steps = await pluginSteps(['pi', 'codex'], { env, cwd: dir })
     expect(steps).not.toContain('pi install')
     expect(steps).toContain('Codex（在终端里运行）\n  codex plugin marketplace add')
-    expect(steps).toContain('然后：打开 codex，在 /hooks 里信任')
+    expect(steps).toContain('然后：打开 Codex，在 /hooks（桌面端在 Settings > Hooks）里信任')
   })
 })
 
@@ -615,12 +630,14 @@ describe('面板', () => {
     expect(canDisable({ connection: 'manual', memory: 'on' })).toBe(false)
   })
 
-  it('没有服务器地址时先给本机起一个与填地址', async () => {
+  it('没有服务器地址时先给本机起一个与填地址，并附引导文案', async () => {
     const state = await scan({ env, cwd: dir, url: null })
     expect(state.server).toBeNull()
-    expect(renderPanel(state)).toMatch(/^服务器：未设置/)
-    const values = actionsFor(state).map((item) => item.value)
+    expect(renderPanel(state)).toMatch(/^服务器：未设置（请先填写地址或在本机启动）/)
+    const actions = actionsFor(state)
+    const values = actions.map((item) => item.value)
     expect(values.slice(0, 2)).toEqual(['local', 'server'])
+    expect(actions[1].hint).toBe('已有远端或本机服务')
     expect(values).not.toContain('connect')
   })
 
@@ -1248,6 +1265,43 @@ describe('向导', () => {
     const migNote = ui2.shown.find((item) => item.title === '旧版迁移计划')
     expect(migNote.text).toContain('pi：重构前的 pi 插件')
     expect(migNote.text).not.toContain('┌')
+  })
+
+  it('未配置服务地址时首轮输出提醒（含 KIOKU_URL 误配提示）且刷新不重复，保存后提示下一步', async () => {
+    const scans = [
+      { ...state('none'), server: null },
+      { ...state('none'), server: null },
+      state('none'),
+    ]
+    const ui = fakeUi(['refresh', 'server', `${base}/`, 'exit'])
+    const code = await wizard({
+      ui,
+      env: { ...env, KIOKU_URL: base },
+      cwd: dir,
+      out: bufferOut(),
+      deps: {
+        defaultServerUrl: async () => null,
+        scan: async () => scans.shift(),
+        serverHealth: async () => ({
+          reachable: true,
+          version: '0.8.0',
+          problem: null,
+          needsSetup: false,
+        }),
+      },
+    })
+    expect(code).toBe(0)
+    const warns = ui.shown.filter((item) => item.kind === 'warn').map((item) => item.text)
+    expect(warns).toEqual([
+      '尚未设置 Kioku 服务地址：请先填写已有地址，或在本机通过 Docker 启动。',
+      '检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL',
+    ])
+    const infos = ui.shown.filter((item) => item.kind === 'info').map((item) => item.text)
+    expect(
+      infos.some(
+        (text) => text.includes(`已保存服务地址：${base}`) && text.includes('继续接入客户端'),
+      ),
+    ).toBe(true)
   })
 
   it('输出接在竖线下面', () => {

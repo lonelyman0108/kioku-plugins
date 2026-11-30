@@ -5,11 +5,14 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { KiokuFailure, UsageError, loadConfig, profileDir, serverUrlProblem } from './core.ts'
+import { KiokuFailure, UsageError, loadConfig, serverUrlProblem, shownUrl } from './core.ts'
 import { readText, safeWrite } from './files.ts'
-import { platformNames, PLATFORMS } from './platforms.ts'
+import { detectPlatform, platformNames, PLATFORMS } from './platforms.ts'
 import { isCancel, loadPrompts } from './prompts.ts'
+import { cliConfigDir } from './target.ts'
 import type { Env, Reader, SavedProfile, TargetConfig, Writer } from './types.ts'
+
+export { cliConfigDir }
 
 export interface CliPreferences {
   defaultPlatform?: string
@@ -26,12 +29,14 @@ export function isInteractiveTty(stdin?: Reader, out?: Writer & { isTTY?: boolea
   return Boolean(stdin?.isTTY && out?.isTTY && typeof stdin?.setRawMode === 'function')
 }
 
-export function cliPreferencesFile(env: Env = process.env): string {
-  return join(profileDir(env), 'cli.json')
+export function cliPreferencesFile(env: Env = process.env): string | null {
+  const dir = cliConfigDir(env)
+  return dir ? join(dir, 'cli.json') : null
 }
 
 export async function readCliPreferences(env: Env = process.env): Promise<CliPreferences> {
   const file = cliPreferencesFile(env)
+  if (!file) return {}
   const raw = await readText(file).catch(() => null)
   if (!raw || !raw.trim()) return {}
   try {
@@ -56,14 +61,17 @@ export async function writeCliPreferences(
   prefs: CliPreferences,
   env: Env = process.env,
 ): Promise<void> {
-  const file = cliPreferencesFile(env)
+  const dir = cliConfigDir(env)
+  if (!dir) return
+  const file = join(dir, 'cli.json')
   const existing = await readText(file).catch(() => null)
   const body = `${JSON.stringify(prefs, null, 2)}\n`
-  await mkdir(profileDir(env), { recursive: true, mode: 0o700 })
+  await mkdir(dir, { recursive: true, mode: 0o700 })
   await safeWrite(file, body, existing, { backup: false })
 }
 
 export async function rememberServerUrl(url: string, env: Env = process.env): Promise<void> {
+  if (!cliConfigDir(env)) return
   const clean = url.trim().replace(/\/+$/, '')
   if (!clean || serverUrlProblem(clean)) return
   const current = await readCliPreferences(env)
@@ -126,6 +134,18 @@ export async function resolveIdentity({
     }
   }
 
+  const detected = detectPlatform(env)
+  if (detected && PLATFORMS[detected]?.readConfig) {
+    const cfg = await PLATFORMS[detected].readConfig!(env).catch(() => null)
+    if (cfg) {
+      return {
+        config: { url: cfg.url, key: cfg.key },
+        source: `detected:${detected}`,
+        platform: detected,
+      }
+    }
+  }
+
   const configured: Array<{ id: string; name: string; config: SavedProfile }> = []
   for (const [id, desc] of Object.entries(PLATFORMS)) {
     if (!desc.readConfig) continue
@@ -134,8 +154,16 @@ export async function resolveIdentity({
   }
 
   if (!configured.length) {
+    const rawEnvUrl = (env.KIOKU_SERVER_URL ?? '').trim().replace(/\/+$/, '')
+    const validEnvUrl = rawEnvUrl && !serverUrlProblem(rawEnvUrl) ? rawEnvUrl : undefined
+    const knownUrl = prefs.serverUrl ?? validEnvUrl
+    if (knownUrl) {
+      throw new KiokuFailure(
+        `已设置服务地址（${shownUrl(knownUrl)}），但尚未接入客户端：运行 kioku 或 kioku connect 完成授权，或设置 KIOKU_API_KEY`,
+      )
+    }
     throw new KiokuFailure(
-      '尚未配置客户端或环境变量：先运行 kioku connect，或设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
+      '尚未配置 Kioku 服务与客户端：运行 kioku 完成配置，或运行 kioku connect / 设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
     )
   }
 

@@ -61,6 +61,12 @@ beforeEach(() => {
   env = {
     ...process.env,
     HOME: join(dir, 'home'),
+    USERPROFILE: join(dir, 'home'),
+    XDG_CONFIG_HOME: join(dir, 'home', '.config'),
+    XDG_CACHE_HOME: join(dir, 'home', '.cache'),
+    LOCALAPPDATA: join(dir, 'local-app-data'),
+    APPDATA: join(dir, 'roaming-app-data'),
+    KIOKU_APP_DIRS: '',
     KIOKU_CONFIG_DIR: join(dir, 'kioku'),
     ZCODE_HOME: join(dir, 'zcode'),
     [pathKey]: pathParts.join(delimiter),

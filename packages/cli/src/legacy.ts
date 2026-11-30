@@ -3,18 +3,23 @@
 
 import { readFileSync } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { agyHome } from './agy.ts'
 import { claudeHome } from './claudeCode.ts'
-import { codexHome } from './codex.ts'
+import { bracketDelta, codexHome, headerOf } from './codex.ts'
 import { capture, hasCommand, plain, profileDir, removeToolCache, toolCacheFile } from './core.ts'
+import {
+  formatPlatformCmd,
+  hasExplicitOrHostHome,
+  resolvePlatformCommand,
+  userHomeOf,
+} from './detection.ts'
 import { dshHome } from './dsh.ts'
-import { readSettings, writeSettings } from './files.ts'
+import { hasInlineSecret, readSettings, safeWrite, serialize } from './files.ts'
 import { geminiHome } from './gemini.ts'
 import { hermesHome } from './hermes.ts'
-import { resolvePlatformCommand } from './panel.ts'
+import { openclawHome } from './openclaw.ts'
 import { OPENCODE_PLUGIN, opencodeHome } from './opencode.ts'
 import { piHome } from './pi.ts'
 import type { Env } from './types.ts'
@@ -158,8 +163,11 @@ async function detectOpencodeLegacy(
   }
   let outdatedPlugin: string | null = null
   if (hasUnpinned) {
-    const cacheRoot = join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'opencode')
-    for (const root of [opencodeHome(env), cwd, cacheRoot]) {
+    const roots = [opencodeHome(env), cwd]
+    const cacheBase =
+      env.XDG_CACHE_HOME || (hasExplicitOrHostHome(env) ? join(userHomeOf(env), '.cache') : null)
+    if (cacheBase) roots.push(join(cacheBase, 'opencode'))
+    for (const root of roots) {
       const pkgDir = join(root, 'node_modules', '@kioku-memory', 'plugin-opencode')
       if (await isLegacyNpmPluginDir(pkgDir)) {
         outdatedPlugin = '旧版本 OpenCode 插件'
@@ -233,6 +241,61 @@ async function hasLegacyToolsInCache(
   return { exists: true, legacy }
 }
 
+async function collectLegacyCodexTomlMarketplaces(cfgPath: string): Promise<string[]> {
+  const text = await readTextOrNull(cfgPath)
+  if (!text) return []
+  const lines = text.split(/\r?\n/)
+  const out: string[] = []
+  let currentName: string | null = null
+  let currentLines: string[] = []
+  let depth = 0
+
+  const flush = () => {
+    if (currentName && pointsToOldKiokuRepo(currentLines.join('\n'))) {
+      out.push(currentName)
+    }
+    currentName = null
+    currentLines = []
+  }
+
+  for (const line of lines) {
+    const header = depth === 0 ? headerOf(line) : null
+    if (header !== null) {
+      flush()
+      const match = /^marketplaces\.(.+)$/.exec(header)
+      if (match) {
+        currentName = match[1].replace(/^["']|["']$/g, '')
+        currentLines = [line]
+      }
+      continue
+    }
+    depth = Math.max(0, depth + bracketDelta(line))
+    if (currentName) currentLines.push(line)
+  }
+  flush()
+  return out
+}
+
+async function hasLegacyCodexCachedKioku(
+  cacheRoot: string,
+  depth = 0,
+  inKioku = false,
+): Promise<boolean> {
+  if (depth > 4) return false
+  const entries = await readdir(cacheRoot).catch(() => [] as string[])
+  for (const name of entries) {
+    const full = join(cacheRoot, name)
+    const st = await lstat(full).catch(() => null)
+    if (!st?.isDirectory()) continue
+    const underKioku = inKioku || name.toLowerCase().includes('kioku')
+    if (underKioku && (await hasLegacyLifecycle(full))) {
+      return true
+    }
+    if (await hasLegacyCodexCachedKioku(full, depth + 1, underKioku)) return true
+  }
+  return false
+}
+
 // 扫描单个平台上是否存在重构之前的插件、旧市场来源或旧工具清单缓存
 export async function detectLegacyPlugin(
   id: string,
@@ -264,20 +327,36 @@ export async function detectLegacyPlugin(
       }
     }
   } else if (id === 'codex') {
-    const markets = await readJsonOrNull(join(codexHome(env), 'plugins', 'known_marketplaces.json'))
-    const found = collectLegacyMarketplaces(markets)
+    const home = codexHome(env)
+    const markets = await readJsonOrNull(join(home, 'plugins', 'known_marketplaces.json'))
+    const foundSet = new Set<string>(collectLegacyMarketplaces(markets))
+    for (const name of await collectLegacyCodexTomlMarketplaces(join(home, 'config.toml'))) {
+      foundSet.add(name)
+    }
+    if (hasExplicitOrHostHome(env)) {
+      const agentMarket = (await readJsonOrNull(
+        join(userHomeOf(env), '.agents', 'plugins', 'marketplace.json'),
+      )) as { name?: unknown } | null
+      if (agentMarket && pointsToOldKiokuRepo(agentMarket)) {
+        foundSet.add(
+          typeof agentMarket.name === 'string' && agentMarket.name ? agentMarket.name : 'kioku',
+        )
+      }
+    }
+    const found = [...foundSet]
     if (found.length) {
       legacyMarketplaces = found
       legacySource = '旧插件市场来源 lonelyman0108/kioku'
     }
-    const installed = await readJsonOrNull(
-      join(codexHome(env), 'plugins', 'installed_plugins.json'),
-    )
+    const installed = await readJsonOrNull(join(home, 'plugins', 'installed_plugins.json'))
     for (const installPath of collectInstallPaths(installed)) {
       if (await hasLegacyLifecycle(installPath)) {
         outdatedPlugin = '重构前的 Codex 插件'
         break
       }
+    }
+    if (!outdatedPlugin && (await hasLegacyCodexCachedKioku(join(home, 'plugins', 'cache')))) {
+      outdatedPlugin = '重构前的 Codex 插件'
     }
   } else if (id === 'opencode') {
     const opencodeFound = await detectOpencodeLegacy(env, cwd)
@@ -330,7 +409,7 @@ export async function detectLegacyPlugin(
       outdatedPlugin = '重构前的 Hermes 记忆插件'
     }
   } else if (id === 'openclaw') {
-    const clawExt = join(env.OPENCLAW_HOME || homedir(), '.openclaw', 'extensions', 'kioku')
+    const clawExt = join(openclawHome(env), 'extensions', 'kioku')
     if (await isLegacyNpmPluginDir(clawExt)) {
       outdatedPlugin = '旧版本 OpenClaw 插件'
     }
@@ -415,6 +494,7 @@ export async function removeLegacySource(
     }
   } else if (id === 'codex' && findings.legacySource) {
     const bin = resolvePlatformCommand('codex', env) ?? 'codex'
+    const displayCmd = formatPlatformCmd('codex', env)
     const marketplaces = findings.legacyMarketplaces?.length
       ? findings.legacyMarketplaces
       : ['kioku']
@@ -431,12 +511,14 @@ export async function removeLegacySource(
         notes.push(`已移除 Codex 旧插件市场来源（${marketplaces.map((m) => plain(m)).join('、')}）`)
       } else {
         manualCommands.push(
-          ...marketplaces.map((m) => `codex plugin marketplace remove ${plain(m)}`),
+          ...marketplaces.map((m) => `${displayCmd} plugin marketplace remove ${plain(m)}`),
         )
         notes.push('未能自动移除 Codex 旧插件市场来源，请手动执行移除命令')
       }
     } else {
-      manualCommands.push('codex plugin marketplace remove kioku')
+      manualCommands.push(
+        ...marketplaces.map((m) => `${displayCmd} plugin marketplace remove ${plain(m)}`),
+      )
       notes.push('未找到 codex 命令，请手动移除旧插件市场来源')
     }
   } else if (id === 'opencode' && findings.legacySource) {
@@ -448,7 +530,12 @@ export async function removeLegacySource(
         isLegacyOpencodeEntry(entry) ? OPENCODE_PLUGIN : entry,
       )
       const deduped = [...new Set(replaced)]
-      await writeSettings(file, { ...loaded.settings, plugin: deduped }, loaded.text)
+      await safeWrite(
+        file,
+        serialize({ ...loaded.settings, plugin: deduped }, loaded.text),
+        loaded.text,
+        { backup: !hasInlineSecret(loaded.text) },
+      )
       removed = true
       notes.push(`已将 ${plain(file)} 中的旧插件来源替换为 ${OPENCODE_PLUGIN}`)
     }

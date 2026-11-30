@@ -48,8 +48,10 @@ import {
   connectionText,
   defaultServerUrl,
   effectivePresence,
+  formatPlatformSurfaces,
   migrationCandidates,
   scanLocalPlatform,
+  serverEnvHint,
   serverHealth,
   verifyPlatformRemote,
   type PanelServer,
@@ -149,6 +151,14 @@ export type TuiModal =
       scroll?: number
     }
   | {
+      kind: 'onboarding'
+      title: string
+      prompt: string
+      hint?: string | null
+      options: Array<{ value: 'server' | 'local' | 'skip'; label: string; hint?: string }>
+      cursor: number
+    }
+  | {
       kind: 'report'
       title: string
       lines: string[]
@@ -159,6 +169,7 @@ export interface TuiState {
   version: string
   url: string | null
   server: PanelServer | null
+  serverEnvHint?: string | null
   platforms: PlatformRow[]
   selectedId: string
   showUninstalled: boolean
@@ -288,7 +299,9 @@ function renderTopBar(
   if (!server) {
     right = state.url
       ? `${theme.accent(spinner)} ${shownUrl(state.url)}`
-      : `${theme.warn('○ 尚未设置服务地址')}${cols >= 68 ? theme.muted(' · 按 s 配置') : ''}`
+      : cols >= 68
+        ? `${theme.warn('○ 尚未设置服务地址')}${theme.muted(' · 按 s 配置')}`
+        : `${theme.warn('○ 未设服务地址')}${theme.muted(' · s')}`
   } else if (server.checking) {
     right = `${theme.accent(spinner)} ${shownUrl(server.url)}${theme.muted(' · 连接中')}`
   } else if (!server.reachable) {
@@ -509,7 +522,15 @@ function buildDetailBody(
     }
   }
 
-  if (state.server?.mismatch === 'older' || state.server?.mismatch === 'newer') {
+  if (!state.url && !state.server) {
+    out.push(sectionHeader('尚未配置服务地址', width, theme))
+    pushWrapped(theme.warn('! 接入客户端前须先指定 Kioku 服务地址'))
+    pushWrapped('按 s 填写已有地址，或按 l 在本机通过 Docker 启动')
+    if (state.serverEnvHint) {
+      pushWrapped(theme.warn(`! ${state.serverEnvHint}`))
+    }
+    out.push('')
+  } else if (state.server?.mismatch === 'older' || state.server?.mismatch === 'newer') {
     out.push(sectionHeader('服务端代际不匹配', width, theme))
     pushWrapped(theme.error(`! ${state.server.problem ?? '服务端与命令行代际不兼容'}`))
     out.push('')
@@ -602,13 +623,12 @@ function buildDetailBody(
   const presence = effectivePresence(row)
   out.push('')
   out.push(sectionHeader('本机环境', width, theme))
+  const surfaceText = presence === 'installed' ? formatPlatformSurfaces(row) : null
   const clientDesc =
     presence === 'installed'
-      ? row.installKind === 'desktop'
-        ? theme.ok('✓ 本机已检出（桌面端）')
-        : row.installKind === 'ide'
-          ? theme.ok('✓ 本机已检出（编辑器扩展，无全局命令）')
-          : theme.ok('✓ 本机已检出')
+      ? surfaceText
+        ? theme.ok(`✓ 本机已检出 · ${surfaceText}`)
+        : theme.ok('✓ 本机已检出')
       : presence === 'config-only'
         ? theme.warn('! 仅发现配置目录（未找到可执行程序）')
         : row.connection !== 'none'
@@ -847,7 +867,12 @@ function renderBottomBar(
     Boolean(row?.conflicts?.some((c) => c.removable)) ||
     state.platforms.some((p) => p.conflicts?.some((c) => c.removable))
 
+  const unconfigured = !state.url && !state.server
   const items: string[] = [theme.keycap('↑↓', '选择')]
+  if (unconfigured) {
+    items.push(theme.keycap('s', '配置服务'))
+    items.push(theme.keycap('l', '本机启动'))
+  }
   let hasPluginKey = false
   if (
     ready &&
@@ -874,9 +899,11 @@ function renderBottomBar(
   if (anyRemovableConflict) items.push(theme.keycap('x', '消冲突'))
   if (canDisableClaudeMemory(row)) items.push(theme.keycap('m', '停记忆'))
   if (row && canDisable(row)) items.push(theme.keycap('u', '断开'))
-  items.push(theme.keycap('s', '服务'))
-  if (!state.server || !state.server.reachable || isLocalUrl(state.url)) {
-    items.push(theme.keycap('l', '容器'))
+  if (!unconfigured) {
+    items.push(theme.keycap('s', '服务'))
+    if (!state.server || !state.server.reachable || isLocalUrl(state.url)) {
+      items.push(theme.keycap('l', '容器'))
+    }
   }
   if (state.url) items.push(theme.keycap('o', '网页'))
   if (manualInstallCommands(row).length || state.url) {
@@ -1044,6 +1071,75 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
     return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
   }
 
+  if (modal.kind === 'onboarding') {
+    const width = Math.min(maxBoxWidth, 68)
+    const innerTextWidth = Math.max(16, width - 6)
+    const maxInner = Math.max(4, rows - 2)
+    const promptLines = wrapWidth(modal.prompt, innerTextWidth)
+    const rawEnvHintLines = modal.hint ? wrapWidth(`! ${modal.hint}`, innerTextWidth) : []
+    const envHintLines = rawEnvHintLines.map((line) => theme.warn(line))
+    const optLines = modal.options.map((opt, idx) => {
+      const active = idx === modal.cursor
+      const ptr = active ? theme.bold('›') : ' '
+      const mark = active ? theme.ok('●') : theme.muted('○')
+      const label = active ? theme.bold(opt.label) : opt.label
+      const hint = opt.hint ? theme.muted(` (${opt.hint})`) : ''
+      return `${ptr} ${mark} ${label}${hint}`
+    })
+    const footerLines = wrapWidth(
+      '↑/↓ 选择 · Enter 确认 · [s] 填地址 · [l] 本机启动 · Esc 跳过',
+      innerTextWidth,
+    ).map((line) => theme.muted(line))
+    const normalLines = [...promptLines, ...envHintLines, '', ...optLines, '', ...footerLines]
+    if (rows > 14 && normalLines.length <= maxInner) {
+      return renderBox({ title: modal.title, width, theme, sections: [{ lines: normalLines }] })
+    }
+
+    // 矮屏紧凑布局：省略空行并改用单行操作条，避免底部 Esc 跳过被裁掉
+    const shortFooter = '↑↓/Enter · [s]地址 [l]本机 · Esc 跳过'
+    const compactFooterText =
+      displayWidth(shortFooter) <= innerTextWidth
+        ? shortFooter
+        : truncateWidth('Enter · [s]地址 · Esc 跳过', innerTextWidth)
+    const compactFooter = theme.muted(compactFooterText)
+    const headerCap = Math.max(1, maxInner - optLines.length - 1)
+    let keptPrompt = promptLines
+    let keptHint = rawEnvHintLines
+    if (keptPrompt.length + keptHint.length > headerCap) {
+      if (keptHint.length > 0 && headerCap >= 2) {
+        const promptLimit = Math.max(1, headerCap - Math.min(keptHint.length, headerCap - 1))
+        if (keptPrompt.length > promptLimit) {
+          keptPrompt = [
+            ...keptPrompt.slice(0, promptLimit - 1),
+            truncateWidth(`${keptPrompt[promptLimit - 1]}…`, innerTextWidth),
+          ]
+        }
+        const hintLimit = Math.max(1, headerCap - keptPrompt.length)
+        if (keptHint.length > hintLimit) {
+          keptHint = [
+            ...keptHint.slice(0, hintLimit - 1),
+            truncateWidth(`${keptHint[hintLimit - 1]}…`, innerTextWidth),
+          ]
+        }
+      } else {
+        keptHint = []
+        if (keptPrompt.length > headerCap) {
+          keptPrompt = [
+            ...keptPrompt.slice(0, headerCap - 1),
+            truncateWidth(`${keptPrompt[headerCap - 1]}…`, innerTextWidth),
+          ]
+        }
+      }
+    }
+    const compactLines = [
+      ...keptPrompt,
+      ...keptHint.map((line) => theme.warn(line)),
+      ...optLines,
+      compactFooter,
+    ]
+    return renderBox({ title: modal.title, width, theme, sections: [{ lines: compactLines }] })
+  }
+
   // help / report
   const maxWidth = modal.kind === 'report' ? Math.min(maxBoxWidth, 92) : Math.min(maxBoxWidth, 76)
   const maxLines = Math.max(5, rows - 6)
@@ -1180,6 +1276,7 @@ export async function runTui({
     version: CLI_VERSION,
     url: null,
     server: null,
+    serverEnvHint: serverEnvHint(env),
     platforms: [],
     selectedId: '',
     showUninstalled: false,
@@ -1196,6 +1293,8 @@ export async function runTui({
   let settled = false
   let scanGen = 0
   let busy = false
+  let initialScanDone = false
+  let onboardingPrompted = false
   let modalHandler: ((str: string, key: LineInputKey) => void) | null = null
   let spinTimer: ReturnType<typeof setInterval> | null = null
 
@@ -1250,6 +1349,7 @@ export async function runTui({
     if (gen !== scanGen) return
 
     const url = state.url
+    state.serverEnvHint = url ? null : serverEnvHint(env)
     state.server = url ? { url, reachable: false, problem: null, checking: true } : null
 
     const ids = Object.keys(PLATFORMS)
@@ -1259,8 +1359,21 @@ export async function runTui({
     state.platforms = locals.map(({ row }) =>
       state.pendingById[row.id] ? { ...row, pending: state.pendingById[row.id] } : row,
     )
+    initialScanDone = true
     syncSelected()
     paint()
+
+    if (
+      !onboardingPrompted &&
+      state.url === null &&
+      !state.platforms.some((row) => row.connection === 'broken') &&
+      !state.modal &&
+      !busy &&
+      !settled
+    ) {
+      onboardingPrompted = true
+      void actionOnboarding()
+    }
 
     const tasks: Promise<void>[] = []
     if (url) {
@@ -1823,6 +1936,61 @@ export async function runTui({
   }
 
   let onUnexpectedError: ((err: unknown) => void) | null = null
+  let onRequestExit: ((code: number) => void) | null = null
+
+  const openOnboardingModal = (
+    promptOverride?: string,
+  ): Promise<'server' | 'local' | 'skip' | 'quit'> =>
+    new Promise((resolve) => {
+      const options: Array<{ value: 'server' | 'local' | 'skip'; label: string; hint?: string }> = [
+        { value: 'server', label: '填写已有服务地址', hint: '已有远端或本机服务' },
+        { value: 'local', label: '在本机启动 Kioku', hint: '用 Docker Compose 部署' },
+        { value: 'skip', label: '暂不配置，先查看面板' },
+      ]
+      const modal: Extract<TuiModal, { kind: 'onboarding' }> = {
+        kind: 'onboarding',
+        title: '首次使用 Kioku',
+        prompt: promptOverride ?? '尚未设置服务地址，请先指定服务端后再接入本机客户端：',
+        hint: state.serverEnvHint ?? null,
+        options,
+        cursor: 0,
+      }
+      state.modal = modal
+      paint()
+      const finish = (choice: 'server' | 'local' | 'skip' | 'quit') => {
+        modalHandler = null
+        state.modal = null
+        if (choice !== 'quit') paint()
+        resolve(choice)
+      }
+      modalHandler = (str, key) => {
+        if ((key.ctrl && (key.name === 'c' || key.name === 'd')) || str === 'q' || str === 'Q') {
+          finish('quit')
+          return
+        }
+        if (key.name === 'escape') {
+          finish('skip')
+          return
+        }
+        if (str === 's' || str === 'S') {
+          finish('server')
+          return
+        }
+        if (str === 'l' || str === 'L') {
+          finish('local')
+          return
+        }
+        if (key.name === 'up' || str === 'k') {
+          modal.cursor = (modal.cursor - 1 + options.length) % options.length
+          paint()
+        } else if (key.name === 'down' || str === 'j') {
+          modal.cursor = (modal.cursor + 1) % options.length
+          paint()
+        } else if (key.name === 'return' || key.name === 'enter') {
+          finish(options[modal.cursor].value)
+        }
+      }
+    })
 
   const doAction = async (fn: () => Promise<void>) => {
     if (busy) return
@@ -1842,39 +2010,71 @@ export async function runTui({
     }
   }
 
-  const actionServer = () =>
-    doAction(async () => {
-      const entered = await openTextModal({
-        title: '设置服务地址',
-        prompt: 'Kioku 的服务地址',
-        placeholder: 'https://kioku.example.com',
-        initialValue: state.url ?? '',
-        validate: (text) => serverUrlProblem((text ?? '').trim().replace(/\/+$/, '')) ?? undefined,
-      })
-      if (entered === null) return
-      const url = entered.trim().replace(/\/+$/, '')
-      state.busyLabel = `正在检查 ${shownUrl(url)}…`
-      paint()
-      const health = await deps.serverHealth(url)
-      state.busyLabel = null
-      if (!health.reachable) {
-        const keep = await openConfirmModal({
-          title: '服务器暂时无法连接',
-          lines: [`地址：${shownUrl(url)}`, `原因：${health.problem ?? '未知错误'}`],
-          question: '仍然保留这个服务地址？',
-          initialValue: false,
-          danger: true,
-        })
-        if (!keep) return
-      }
-      state.url = url
-      state.resultsById = {}
-      state.pendingById = {}
-      state.globalLog = null
-      await deps.rememberServerUrl(url, env).catch(() => {})
-      await refreshAll()
-      setToast('ok', `已切换到 ${shownUrl(url)}`)
+  const runServerSetup = async () => {
+    onboardingPrompted = true
+    const entered = await openTextModal({
+      title: '设置服务地址',
+      prompt: 'Kioku 的服务地址',
+      placeholder: 'https://kioku.example.com',
+      initialValue: state.url ?? '',
+      validate: (text) => serverUrlProblem((text ?? '').trim().replace(/\/+$/, '')) ?? undefined,
     })
+    if (entered === null) return
+    const url = entered.trim().replace(/\/+$/, '')
+    state.busyLabel = `正在检查 ${shownUrl(url)}…`
+    paint()
+    const health = await deps.serverHealth(url)
+    state.busyLabel = null
+    if (!health.reachable) {
+      const keep = await openConfirmModal({
+        title: '服务器暂时无法连接',
+        lines: [`地址：${shownUrl(url)}`, `原因：${health.problem ?? '未知错误'}`],
+        question: '仍然保留这个服务地址？',
+        initialValue: false,
+        danger: true,
+      })
+      if (!keep) return
+    }
+    state.url = url
+    state.serverEnvHint = null
+    state.resultsById = {}
+    state.pendingById = {}
+    state.globalLog = null
+    await deps.rememberServerUrl(url, env).catch(() => {})
+    await refreshAll()
+    const hasInstalledCandidate = connectCandidates({
+      server: state.server,
+      platforms: state.platforms,
+    }).some((row) => effectivePresence(row) === 'installed')
+    if (state.server?.needsSetup) {
+      setToast('ok', `已切换到 ${shownUrl(url)}，请按 [o] 打开网页初始化管理员`)
+    } else if (isServerReady(state.server) && hasInstalledCandidate) {
+      setToast('ok', `已切换到 ${shownUrl(url)}，按 [Enter] 接入当前客户端或按 [a] 批量接入`)
+    } else {
+      setToast('ok', `已切换到 ${shownUrl(url)}`)
+    }
+  }
+
+  const actionServer = () => doAction(runServerSetup)
+
+  const runOnboardingInternal = async (promptOverride?: string) => {
+    onboardingPrompted = true
+    const choice = await openOnboardingModal(promptOverride)
+    if (choice === 'quit') {
+      onRequestExit?.(0)
+      return
+    }
+    if (choice === 'server') {
+      await runServerSetup()
+      return
+    }
+    if (choice === 'local') {
+      await runLocalSetup()
+    }
+  }
+
+  const actionOnboarding = (promptOverride?: string) =>
+    doAction(() => runOnboardingInternal(promptOverride))
 
   const formatPlanLines = (plan: MigrationPlan): string[] => {
     const outLines = [
@@ -1972,12 +2172,22 @@ export async function runTui({
 
   const actionEnter = () =>
     doAction(async () => {
+      if (!initialScanDone) {
+        setToast('info', '正在读取配置，请稍候')
+        return
+      }
       const row = selectedRowOf(state)
-      if (!row) return
       if (!state.url || !state.server) {
+        if (!row || row.connection === 'none' || row.connection === 'manual') {
+          await runOnboardingInternal(
+            row ? `尚未设置服务地址，配置服务端后即可接入 ${row.name}：` : undefined,
+          )
+          return
+        }
         setToast('warn', '请先按 [s] 设置服务地址，或按 [l] 在本机启动 Kioku')
         return
       }
+      if (!row) return
       if (state.server.checking) {
         setToast('info', '正在连接服务器，请稍候')
         return
@@ -2030,14 +2240,21 @@ export async function runTui({
         prompt: '选择要接入的客户端（浏览器内一次确认）：',
         options: candidates.map((row) => {
           const presence = effectivePresence(row)
-          const hint =
-            presence === 'installed'
-              ? row.installKind === 'ide'
-                ? '编辑器扩展'
-                : undefined
-              : presence === 'config-only'
-                ? '仅发现配置，未找到程序'
-                : '本机未检出'
+          const surfaces = row.surfaces ?? []
+          let hint: string | undefined
+          if (presence === 'installed') {
+            if (surfaces.length > 1) {
+              hint = formatPlatformSurfaces(row) ?? undefined
+            } else if (row.installKind === 'ide' || surfaces[0] === 'ide') {
+              hint = row.cmdSource === 'embedded' ? '编辑器扩展（内置 CLI）' : '编辑器扩展'
+            } else if (row.installKind === 'desktop' || surfaces[0] === 'desktop') {
+              hint = row.cmdSource === 'embedded' ? '桌面端（内置 CLI）' : '桌面端'
+            } else if (row.detectedByEnv && !surfaces.length) {
+              hint = '当前会话'
+            }
+          } else {
+            hint = presence === 'config-only' ? '仅发现配置，未找到程序' : '本机未检出'
+          }
           return {
             value: row.id,
             label: row.name,
@@ -2305,6 +2522,7 @@ export async function runTui({
         cwd,
         login: null,
         skipConflicts: true,
+        hints: false,
       })
       const lines = preview
         .text()
@@ -2334,6 +2552,7 @@ export async function runTui({
         cwd,
         login: null,
         skipConflicts: true,
+        hints: false,
       })
       if (row.id === 'agy' && (await deps.removeManagedAgyPlugin({ env }))) {
         runBuf.write('✓ 已移除托管安装的 Antigravity 插件目录\n')
@@ -2373,210 +2592,214 @@ export async function runTui({
     )
   }
 
-  const actionLocal = () =>
-    doAction(async () => {
-      class LocalWaitCancelled extends Error {}
-      const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
-        if (signal.aborted) return Promise.reject(new LocalWaitCancelled())
-        return new Promise<T>((resolve, reject) => {
-          const onAbort = () => reject(new LocalWaitCancelled())
-          signal.addEventListener('abort', onAbort, { once: true })
-          promise.then(
-            (val) => {
-              signal.removeEventListener('abort', onAbort)
-              resolve(val)
-            },
-            (err) => {
-              signal.removeEventListener('abort', onAbort)
-              reject(err)
-            },
-          )
-        })
-      }
-
-      const local = deps.local
-      if (await local.healthy(LOCAL_URL)) {
-        state.url = LOCAL_URL
-        state.resultsById = {}
-        state.pendingById = {}
-        state.globalLog = null
-        await deps.rememberServerUrl(LOCAL_URL, env).catch(() => {})
-        setToast('ok', `本机 ${LOCAL_PORT} 端口已有 Kioku 运行，已切换地址`)
-        await refreshAll()
-        return
-      }
-      if (!(await local.hasCompose(env))) {
-        throw new KiokuFailure('未找到 docker compose：请安装 Docker（含 compose 插件）后重试')
-      }
-      const rawDir = await openTextModal({
-        title: '本机启动 Kioku（Docker）',
-        prompt: '部署目录',
-        initialValue: defaultLocalDir(env),
-        validate: (text) => ((text ?? '').trim() ? undefined : '目录不能为空'),
+  const runLocalSetup = async () => {
+    onboardingPrompted = true
+    class LocalWaitCancelled extends Error {}
+    const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
+      if (signal.aborted) return Promise.reject(new LocalWaitCancelled())
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(new LocalWaitCancelled())
+        signal.addEventListener('abort', onAbort, { once: true })
+        promise.then(
+          (val) => {
+            signal.removeEventListener('abort', onAbort)
+            resolve(val)
+          },
+          (err) => {
+            signal.removeEventListener('abort', onAbort)
+            reject(err)
+          },
+        )
       })
-      if (rawDir === null) return
-      const dir = expandDir(rawDir.trim(), env)
-      const existing = await local.composeState(dir, env)
-      let code: string | null
+    }
 
-      try {
-        if (existing === 'running') {
-          const up = await runProgress(
-            { title: '本机 Kioku 容器', message: '等待容器健康检查通过…' },
-            async ({ signal }) => {
-              const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
-                timeoutMs: 180_000,
-                signal,
-              })
-              if (signal.aborted) throw new LocalWaitCancelled()
-              return ready
-            },
-          )
-          if (!up) {
-            throw new KiokuFailure(
-              `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
-            )
-          }
-          code = await local.setupCodeIn(dir)
-        } else if (existing === 'stopped') {
-          const ok = await openConfirmModal({
-            title: '启动本机 Kioku',
-            lines: [`目录：${dir}`, '该目录已有配置，将执行 docker compose up -d。'],
-            question: '立即启动？',
-          })
-          if (!ok) return
-          const up = await runProgress(
-            { title: '启动本机 Kioku', message: '正在运行 docker compose up -d…' },
-            async ({ signal, update }) => {
-              await raceAbort(local.composeUp(dir, env), signal)
-              update('等待 Kioku 就绪…')
-              const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
-                timeoutMs: 180_000,
-                signal,
-              })
-              if (signal.aborted) throw new LocalWaitCancelled()
-              return ready
-            },
-          )
-          if (!up) {
-            throw new KiokuFailure(
-              `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
-            )
-          }
-          code = await local.setupCodeIn(dir)
-        } else {
-          if (await local.portBusy(LOCAL_PORT)) {
-            throw new KiokuFailure(
-              `端口 ${LOCAL_PORT} 已被其他进程占用：请先停止对应进程，或修改 compose.yaml 端口后手动启动`,
-            )
-          }
-          state.busyLabel = '正在获取最新版本信息…'
-          paint()
-          const release = await local.latestRelease()
-          state.busyLabel = null
-          const ok = await openConfirmModal({
-            title: '准备本机 Kioku 部署',
-            lines: [
-              `目录：${dir}`,
-              `版本：${release.imageTag}${release.release ? '（最新正式版）' : `（未取到正式版：${release.problem}，退回 edge）`}`,
-              `下载 ${release.ref} 的 compose.yaml 与 .env.example（已有文件不覆盖）`,
-              `生成随机密钥写入 .env，端口仅绑定 127.0.0.1:${LOCAL_PORT}`,
-            ],
-            question: '开始准备并启动？',
-          })
-          if (!ok) return
-
-          let prepared
-          try {
-            prepared = await local.prepareDir(dir, release)
-          } catch (err) {
-            if (err instanceof KiokuFailure) {
-              const downloadLines = manualDownload(dir, release.ref).split('\n')
-              const selected = selectedRowOf(state)
-              if (selected) {
-                state.resultsById[selected.id] = { title: '手动下载部署文件', lines: downloadLines }
-              } else {
-                state.globalLog = { title: '手动下载部署文件', lines: downloadLines }
-              }
-              await openReportModal('手动下载部署文件', downloadLines)
-            }
-            throw err
-          }
-          code = prepared.env.setupCode
-          if (prepared.env.written) {
-            const masterKeyLines = [
-              `! 主密钥保存在 ${prepared.env.file} 的 KIOKU_MASTER_KEY`,
-              '  请另外备份该密钥，并与数据库备份分开放；丢失将无法解开托管凭据与模型接口密钥。',
-            ]
-            const selected = selectedRowOf(state)
-            if (selected) {
-              state.resultsById[selected.id] = {
-                title: '本机 Kioku 部署提示',
-                lines: masterKeyLines,
-              }
-            } else {
-              state.globalLog = { title: '本机 Kioku 部署提示', lines: masterKeyLines }
-            }
-          }
-          const up = await runProgress(
-            {
-              title: '启动本机 Kioku',
-              message: '正在执行 docker compose up -d（首次拉取镜像可能需要几分钟）…',
-              lines: prepared.env.written
-                ? [`主密钥保存在 ${prepared.env.file}（KIOKU_MASTER_KEY），请另外备份。`]
-                : [`已沿用现有的 ${prepared.env.file}`],
-            },
-            async ({ signal, update }) => {
-              await raceAbort(local.composeUp(dir, env), signal)
-              update('等待 Kioku 健康检查通过…')
-              const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
-                timeoutMs: 180_000,
-                signal,
-              })
-              if (signal.aborted) throw new LocalWaitCancelled()
-              return ready
-            },
-          )
-          if (!up) {
-            throw new KiokuFailure(
-              `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
-            )
-          }
-        }
-      } catch (err) {
-        if (err instanceof LocalWaitCancelled) {
-          setToast('info', '已中止等待本机 Kioku 就绪')
-          return
-        }
-        throw err
-      }
-
+    const local = deps.local
+    if (await local.healthy(LOCAL_URL)) {
       state.url = LOCAL_URL
+      state.serverEnvHint = null
       state.resultsById = {}
       state.pendingById = {}
+      state.globalLog = null
       await deps.rememberServerUrl(LOCAL_URL, env).catch(() => {})
-      let readyToConnect = await local.setupDone(LOCAL_URL)
-      if (!readyToConnect) {
-        readyToConnect = await awaitLocalSetup(dir, code)
-      }
+      setToast('ok', `本机 ${LOCAL_PORT} 端口已有 Kioku 运行，已切换地址`)
       await refreshAll()
-      const masterNotice =
-        state.globalLog?.title === '本机 Kioku 部署提示'
-          ? state.globalLog
-          : (() => {
-              const selected = selectedRowOf(state)
-              const rec = selected ? state.resultsById[selected.id] : undefined
-              return rec?.title === '本机 Kioku 部署提示' ? rec : undefined
-            })()
-      if (masterNotice) {
-        await openReportModal(masterNotice.title, masterNotice.lines)
-      }
-      if (readyToConnect) {
-        setToast('ok', '本机 Kioku 已就绪，可按 [a] 批量接入客户端')
-      } else {
-        setToast('warn', '已退出等待初始化；完成管理员创建后按 [r] 刷新')
-      }
+      return
+    }
+    if (!(await local.hasCompose(env))) {
+      throw new KiokuFailure('未找到 docker compose：请安装 Docker（含 compose 插件）后重试')
+    }
+    const rawDir = await openTextModal({
+      title: '本机启动 Kioku（Docker）',
+      prompt: '部署目录',
+      initialValue: defaultLocalDir(env),
+      validate: (text) => ((text ?? '').trim() ? undefined : '目录不能为空'),
     })
+    if (rawDir === null) return
+    const dir = expandDir(rawDir.trim(), env)
+    const existing = await local.composeState(dir, env)
+    let code: string | null
+
+    try {
+      if (existing === 'running') {
+        const up = await runProgress(
+          { title: '本机 Kioku 容器', message: '等待容器健康检查通过…' },
+          async ({ signal }) => {
+            const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
+              timeoutMs: 180_000,
+              signal,
+            })
+            if (signal.aborted) throw new LocalWaitCancelled()
+            return ready
+          },
+        )
+        if (!up) {
+          throw new KiokuFailure(
+            `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
+          )
+        }
+        code = await local.setupCodeIn(dir)
+      } else if (existing === 'stopped') {
+        const ok = await openConfirmModal({
+          title: '启动本机 Kioku',
+          lines: [`目录：${dir}`, '该目录已有配置，将执行 docker compose up -d。'],
+          question: '立即启动？',
+        })
+        if (!ok) return
+        const up = await runProgress(
+          { title: '启动本机 Kioku', message: '正在运行 docker compose up -d…' },
+          async ({ signal, update }) => {
+            await raceAbort(local.composeUp(dir, env), signal)
+            update('等待 Kioku 就绪…')
+            const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
+              timeoutMs: 180_000,
+              signal,
+            })
+            if (signal.aborted) throw new LocalWaitCancelled()
+            return ready
+          },
+        )
+        if (!up) {
+          throw new KiokuFailure(
+            `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
+          )
+        }
+        code = await local.setupCodeIn(dir)
+      } else {
+        if (await local.portBusy(LOCAL_PORT)) {
+          throw new KiokuFailure(
+            `端口 ${LOCAL_PORT} 已被其他进程占用：请先停止对应进程，或修改 compose.yaml 端口后手动启动`,
+          )
+        }
+        state.busyLabel = '正在获取最新版本信息…'
+        paint()
+        const release = await local.latestRelease()
+        state.busyLabel = null
+        const ok = await openConfirmModal({
+          title: '准备本机 Kioku 部署',
+          lines: [
+            `目录：${dir}`,
+            `版本：${release.imageTag}${release.release ? '（最新正式版）' : `（未取到正式版：${release.problem}，退回 edge）`}`,
+            `下载 ${release.ref} 的 compose.yaml 与 .env.example（已有文件不覆盖）`,
+            `生成随机密钥写入 .env，端口仅绑定 127.0.0.1:${LOCAL_PORT}`,
+          ],
+          question: '开始准备并启动？',
+        })
+        if (!ok) return
+
+        let prepared
+        try {
+          prepared = await local.prepareDir(dir, release)
+        } catch (err) {
+          if (err instanceof KiokuFailure) {
+            const downloadLines = manualDownload(dir, release.ref).split('\n')
+            const selected = selectedRowOf(state)
+            if (selected) {
+              state.resultsById[selected.id] = { title: '手动下载部署文件', lines: downloadLines }
+            } else {
+              state.globalLog = { title: '手动下载部署文件', lines: downloadLines }
+            }
+            await openReportModal('手动下载部署文件', downloadLines)
+          }
+          throw err
+        }
+        code = prepared.env.setupCode
+        if (prepared.env.written) {
+          const masterKeyLines = [
+            `! 主密钥保存在 ${prepared.env.file} 的 KIOKU_MASTER_KEY`,
+            '  请另外备份该密钥，并与数据库备份分开放；丢失将无法解开托管凭据与模型接口密钥。',
+          ]
+          const selected = selectedRowOf(state)
+          if (selected) {
+            state.resultsById[selected.id] = {
+              title: '本机 Kioku 部署提示',
+              lines: masterKeyLines,
+            }
+          } else {
+            state.globalLog = { title: '本机 Kioku 部署提示', lines: masterKeyLines }
+          }
+        }
+        const up = await runProgress(
+          {
+            title: '启动本机 Kioku',
+            message: '正在执行 docker compose up -d（首次拉取镜像可能需要几分钟）…',
+            lines: prepared.env.written
+              ? [`主密钥保存在 ${prepared.env.file}（KIOKU_MASTER_KEY），请另外备份。`]
+              : [`已沿用现有的 ${prepared.env.file}`],
+          },
+          async ({ signal, update }) => {
+            await raceAbort(local.composeUp(dir, env), signal)
+            update('等待 Kioku 健康检查通过…')
+            const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
+              timeoutMs: 180_000,
+              signal,
+            })
+            if (signal.aborted) throw new LocalWaitCancelled()
+            return ready
+          },
+        )
+        if (!up) {
+          throw new KiokuFailure(
+            `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
+          )
+        }
+      }
+    } catch (err) {
+      if (err instanceof LocalWaitCancelled) {
+        setToast('info', '已中止等待本机 Kioku 就绪')
+        return
+      }
+      throw err
+    }
+
+    state.url = LOCAL_URL
+    state.serverEnvHint = null
+    state.resultsById = {}
+    state.pendingById = {}
+    await deps.rememberServerUrl(LOCAL_URL, env).catch(() => {})
+    let readyToConnect = await local.setupDone(LOCAL_URL)
+    if (!readyToConnect) {
+      readyToConnect = await awaitLocalSetup(dir, code)
+    }
+    await refreshAll()
+    const masterNotice =
+      state.globalLog?.title === '本机 Kioku 部署提示'
+        ? state.globalLog
+        : (() => {
+            const selected = selectedRowOf(state)
+            const rec = selected ? state.resultsById[selected.id] : undefined
+            return rec?.title === '本机 Kioku 部署提示' ? rec : undefined
+          })()
+    if (masterNotice) {
+      await openReportModal(masterNotice.title, masterNotice.lines)
+    }
+    if (readyToConnect) {
+      setToast('ok', '本机 Kioku 已就绪，可按 [a] 批量接入客户端')
+    } else {
+      setToast('warn', '已退出等待初始化；完成管理员创建后按 [r] 刷新')
+    }
+  }
+
+  const actionLocal = () => doAction(runLocalSetup)
 
   const clampListScroll = () => {
     const { visible, uninstalledCount } = visiblePlatformRows(state)
@@ -2796,6 +3019,8 @@ export async function runTui({
     const finish = (code: number) => {
       if (cleanup()) resolve(code)
     }
+
+    onRequestExit = finish
 
     onUnexpectedError = (err: unknown) => {
       if (cleanup()) reject(err)

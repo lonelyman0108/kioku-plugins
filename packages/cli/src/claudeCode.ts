@@ -3,10 +3,10 @@
 // 也兼容只在 Claude Code /plugin 配置里填 CLAUDE_PLUGIN_OPTION_* 的写法；不带地址运行 kioku setup claude-code 时仍只停用自动记忆。
 
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
+import { userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
@@ -16,7 +16,7 @@ const PROJECT_SETTINGS = ['.claude/settings.local.json', '.claude/settings.json'
 const MARKETPLACE = 'lonelyman0108/kioku-plugins'
 
 export function claudeHome(env: Env): string {
-  return env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+  return env.CLAUDE_CONFIG_DIR || join(userHomeOf(env), '.claude')
 }
 
 export function claudeSettingsFile(env: Env): string {

@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -6,6 +15,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { fakeCommand } from '../../../core/lib/__tests__/fakeCommand.mjs'
+import { pluginSteps } from '../connect.ts'
 import { readToolCacheSync } from '../core.ts'
 import { manualDownload } from '../local.ts'
 import {
@@ -107,6 +117,12 @@ beforeEach(() => {
   env = {
     ...process.env,
     HOME: join(dir, 'home'),
+    USERPROFILE: join(dir, 'home'),
+    XDG_CONFIG_HOME: join(dir, 'home', '.config'),
+    XDG_CACHE_HOME: join(dir, 'home', '.cache'),
+    LOCALAPPDATA: join(dir, 'local-app-data'),
+    APPDATA: join(dir, 'roaming-app-data'),
+    KIOKU_APP_DIRS: '',
     KIOKU_CONFIG_DIR: join(dir, 'kioku'),
     CLAUDE_CONFIG_DIR: join(dir, 'claude'),
     AGY_HOME: join(dir, 'agy'),
@@ -274,7 +290,7 @@ describe('installer', () => {
     )
     const codexRes = await installPlugin('codex', { env, cwd: dir, upgrade: true })
     expect(codexRes.status).toBe('upgraded')
-    expect(readFileSync(codexLog, 'utf8')).toContain('plugin marketplace update')
+    expect(readFileSync(codexLog, 'utf8')).toContain('plugin marketplace upgrade kioku')
     expect(readFileSync(codexLog, 'utf8')).toContain('plugin add kioku@kioku')
 
     mkdirSync(join(dir, 'opencode'), { recursive: true })
@@ -288,5 +304,271 @@ describe('installer', () => {
     expect(JSON.parse(readFileSync(opencodeCfg, 'utf8'))).toEqual({
       plugin: ['@kioku-memory/plugin-opencode', 'other-plugin'],
     })
+  })
+
+  it('Codex：marketplace upgrade 指定名失败回退全量升级；已加市场仍完成 plugin add；纯桌面端失败降级用内嵌路径', async () => {
+    const codexLog = join(dir, 'codex-edge.log')
+    fakeCommand(
+      bin,
+      'codex',
+      [
+        "const fs = require('node:fs');",
+        'const args = process.argv.slice(2);',
+        `fs.appendFileSync(${JSON.stringify(codexLog)}, args.join(' ') + '\\n');`,
+        "if (args[1] === 'marketplace' && args[2] === 'upgrade' && args[3] === 'kioku') process.exit(1);",
+        "if (args[1] === 'marketplace' && args[2] === 'add') process.exit(1);",
+      ].join('\n'),
+    )
+
+    // 市场已存在时 marketplace add 非 0，仍继续执行 plugin add 成功
+    const fresh = await installPlugin('codex', { env, cwd: dir })
+    expect(fresh.status).toBe('installed')
+    expect(readFileSync(codexLog, 'utf8')).toContain('plugin add kioku@kioku')
+
+    // 指定名 upgrade 失败后自动回退无参 marketplace upgrade
+    writeFileSync(codexLog, '')
+    const upgraded = await installPlugin('codex', { env, cwd: dir, upgrade: true })
+    expect(upgraded.status).toBe('upgraded')
+    const log = readFileSync(codexLog, 'utf8')
+    expect(log).toContain('plugin marketplace upgrade kioku')
+    expect(log).toContain('plugin marketplace upgrade\n')
+    expect(log).toContain('plugin add kioku@kioku')
+
+    // macOS 纯桌面端内置 CLI 失败降级时，manual 命令带引号完整路径
+    if (process.platform === 'darwin') {
+      const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+      const embedded = join(
+        dir,
+        'home',
+        'Applications',
+        'ChatGPT.app',
+        'Contents',
+        'Resources',
+        'codex-cli',
+        'bin',
+        'codex',
+      )
+      mkdirSync(dirname(embedded), { recursive: true })
+      writeFileSync(embedded, '#!/bin/sh\nexit 1\n', 'utf8')
+      chmodSync(embedded, 0o755)
+      const desktopEnv = {
+        ...env,
+        KIOKU_APP_DIRS: join(dir, 'home', 'Applications'),
+        [pathKey]: '',
+      }
+      const manual = await installPlugin('codex', { env: desktopEnv, cwd: dir })
+      expect(manual.status).toBe('manual')
+      expect(manual.message).toContain('桌面端内置 Codex CLI')
+      expect(manual.commands?.[0]).toBe(
+        `"${embedded}" plugin marketplace add lonelyman0108/kioku-plugins`,
+      )
+
+      const steps = await pluginSteps(['codex'], { env: desktopEnv, cwd: dir })
+      expect(steps).toContain('使用桌面端内置 CLI')
+      expect(steps).toContain(`"${embedded}" plugin add kioku@kioku`)
+    }
+
+    // Codex IDE 扩展内嵌 CLI 失败降级与 pluginSteps 文案区分「IDE 扩展内置 CLI」
+    if (process.platform !== 'win32') {
+      const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+      const ideBin = join(
+        dir,
+        'home',
+        '.vscode',
+        'extensions',
+        'openai.codex-1.0.0',
+        'bin',
+        'codex',
+      )
+      mkdirSync(dirname(ideBin), { recursive: true })
+      writeFileSync(ideBin, '#!/bin/sh\nexit 1\n', 'utf8')
+      chmodSync(ideBin, 0o755)
+      const ideEnv = { ...env, KIOKU_APP_DIRS: '', [pathKey]: '' }
+      const ideManual = await installPlugin('codex', { env: ideEnv, cwd: dir })
+      expect(ideManual.status).toBe('manual')
+      expect(ideManual.message).toContain('IDE 扩展内置 Codex CLI')
+      expect(ideManual.message).not.toContain('桌面端内置')
+      expect(ideManual.commands?.[0]).toBe(
+        `"${ideBin}" plugin marketplace add lonelyman0108/kioku-plugins`,
+      )
+
+      const ideSteps = await pluginSteps(['codex'], { env: ideEnv, cwd: dir })
+      expect(ideSteps).toContain('使用 IDE 扩展内置 CLI')
+      expect(ideSteps).not.toContain('使用桌面端内置 CLI')
+    }
+  })
+
+  it('Antigravity：config.json 禁用状态下安装/升级自动恢复启用，卸载清理对应键', async () => {
+    await installPlugin('agy', { env, cwd: dir })
+    const cfgFile = join(dir, 'agy', 'config.json')
+    writeFileSync(
+      cfgFile,
+      JSON.stringify({ plugins: { kioku: { enabled: false }, other: { enabled: true } } }, null, 2),
+    )
+
+    // 目录已是最新但 config.json 禁用：再次安装应解除禁用
+    const reenabled = await installPlugin('agy', { env, cwd: dir })
+    expect(reenabled.status).toBe('installed')
+    expect(reenabled.message).toContain('重新启用')
+    const afterEnable = JSON.parse(readFileSync(cfgFile, 'utf8')) as {
+      plugins: Record<string, { enabled: boolean }>
+    }
+    expect(afterEnable.plugins.kioku.enabled).toBe(true)
+    expect(afterEnable.plugins.other.enabled).toBe(true)
+
+    // 卸载托管插件时同步清理 config.json 中 plugins.kioku，不动其他插件
+    expect(await removeManagedAgyPlugin({ env })).toBe(true)
+    const afterRemove = JSON.parse(readFileSync(cfgFile, 'utf8')) as {
+      plugins: Record<string, { enabled: boolean }>
+    }
+    expect(afterRemove.plugins.kioku).toBeUndefined()
+    expect(afterRemove.plugins.other.enabled).toBe(true)
+  })
+
+  it('DeepSeek Harness：自动适配已有 profile 与桌面端 desktop profile，失败给锁冲突/安装命令指引', async () => {
+    const dshProfiles = join(dir, 'dsh', 'profiles')
+    mkdirSync(join(dshProfiles, 'web'), { recursive: true })
+    mkdirSync(join(dshProfiles, 'desktop'), { recursive: true })
+    writeFileSync(
+      join(dshProfiles, 'web', 'package.json'),
+      JSON.stringify({ dsh: { profile: { bundles: ['kioku-plugins'] } } }),
+    )
+    writeFileSync(
+      join(dshProfiles, 'desktop', 'package.json'),
+      JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } } }),
+    )
+
+    // 无 dsh 命令且有 desktop profile：提示桌面端 Manage dsh Command 与具体 desktop 命令
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+    const noCli = await installPlugin('dsh', { env: { ...env, [pathKey]: '' }, cwd: dir })
+    expect(noCli.status).toBe('manual')
+    expect(noCli.message).toContain('Manage dsh Command')
+    expect(noCli.commands).toEqual([
+      'dsh plugin --profile desktop add github:lonelyman0108/kioku-plugins',
+    ])
+
+    // 有 dsh 命令时仅补装缺失的 desktop profile（即使 web 已装也不提前跳过）
+    const dshLog = join(dir, 'dsh-calls.log')
+    const failDesktop = join(dir, 'dsh-fail-desktop')
+    fakeCommand(
+      bin,
+      'dsh',
+      [
+        "const fs = require('node:fs');",
+        'const args = process.argv.slice(2);',
+        `fs.appendFileSync(${JSON.stringify(dshLog)}, args.join(' ') + '\\n');`,
+        `if (args.includes('desktop') && fs.existsSync(${JSON.stringify(failDesktop)})) process.exit(1);`,
+      ].join('\n'),
+    )
+
+    writeFileSync(failDesktop, '1')
+    const locked = await installPlugin('dsh', { env, cwd: dir })
+    expect(locked.status).toBe('manual')
+    expect(locked.message).toContain('先退出 DeepSeek Harness 桌面端')
+
+    rmSync(failDesktop)
+    writeFileSync(dshLog, '')
+    const ok = await installPlugin('dsh', { env, cwd: dir })
+    expect(ok.status).toBe('installed')
+    expect(ok.message).toContain('desktop')
+    expect(readFileSync(dshLog, 'utf8').trim()).toBe(
+      'plugin --profile desktop add github:lonelyman0108/kioku-plugins',
+    )
+
+    // upgrade 更新所有已安装 profile
+    writeFileSync(
+      join(dshProfiles, 'desktop', 'package.json'),
+      JSON.stringify({ dsh: { profile: { bundles: ['kioku-plugins'] } } }),
+    )
+    writeFileSync(dshLog, '')
+    const up = await installPlugin('dsh', { env, cwd: dir, upgrade: true })
+    expect(up.status).toBe('upgraded')
+    expect(readFileSync(dshLog, 'utf8')).toContain('--profile desktop add')
+    expect(readFileSync(dshLog, 'utf8')).toContain('--profile web add')
+  })
+
+  it('Claude Code 升级降级给 /plugin update；OpenCode 清理旧缓存；ZCode 桌面端指引；Gemini 幂等升级；pluginSteps 过滤占位命令', async () => {
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+    const bareEnv = { ...env, [pathKey]: '' }
+
+    const ccUp = await installPlugin('claude-code', { env: bareEnv, cwd: dir, upgrade: true })
+    expect(ccUp.status).toBe('manual')
+    expect(ccUp.commands).toEqual(['/plugin marketplace update', '/plugin update kioku@kioku'])
+
+    // Claude Code IDE 扩展内嵌原生二进制在无全局 PATH CLI 时也可直接自动安装
+    const ccExtLog = join(dir, 'claude-ide-calls.log')
+    const ccExtBinDir = join(
+      dir,
+      'home',
+      '.vscode',
+      'extensions',
+      'anthropic.claude-code-2.1.0',
+      'resources',
+      'native-binary',
+    )
+    mkdirSync(ccExtBinDir, { recursive: true })
+    if (process.platform !== 'win32') {
+      const ccExtBin = join(ccExtBinDir, 'claude')
+      writeFileSync(
+        ccExtBin,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(ccExtLog)}\n`,
+        'utf8',
+      )
+      chmodSync(ccExtBin, 0o755)
+      const ccIdeInstall = await installPlugin('claude-code', { env: bareEnv, cwd: dir })
+      expect(ccIdeInstall.status).toBe('installed')
+      expect(readFileSync(ccExtLog, 'utf8')).toContain('plugin install kioku@kioku')
+    }
+
+    // OpenCode 清理过旧插件缓存
+    mkdirSync(join(dir, 'opencode'), { recursive: true })
+    writeFileSync(
+      join(dir, 'opencode', 'opencode.json'),
+      JSON.stringify({ plugin: ['@kioku-memory/plugin-opencode'] }),
+    )
+    const ocCache = join(
+      dir,
+      'home',
+      '.cache',
+      'opencode',
+      'node_modules',
+      '@kioku-memory',
+      'plugin-opencode',
+    )
+    mkdirSync(ocCache, { recursive: true })
+    writeFileSync(join(ocCache, 'package.json'), JSON.stringify({ version: '0.1.0' }))
+    const ocUp = await installPlugin('opencode', { env: bareEnv, cwd: dir, upgrade: true })
+    expect(ocUp.status).toBe('upgraded')
+    expect(existsSync(ocCache)).toBe(false)
+
+    // OpenCode pluginSteps 过滤占位命令 opencode
+    writeFileSync(join(dir, 'opencode', 'opencode.json'), JSON.stringify({}))
+    const ocSteps = await pluginSteps(['opencode'], { env: bareEnv, cwd: dir })
+    expect(ocSteps).not.toMatch(/^\s+opencode$/m)
+    expect(ocSteps).toContain('opencode.json')
+
+    // ZCode 纯桌面端缺少 CLI 时在文案中指出已准备的本地路径与桌面端插件市场
+    if (process.platform === 'darwin') {
+      mkdirSync(join(dir, 'home', 'Applications', 'ZCode.app'), { recursive: true })
+      const zcManual = await installPlugin('zcode', {
+        env: { ...bareEnv, KIOKU_APP_DIRS: join(dir, 'home', 'Applications') },
+        cwd: dir,
+      })
+      expect(zcManual.status).toBe('manual')
+      expect(zcManual.message).toContain('ZCode 桌面端插件市场')
+      expect(zcManual.message).toContain(join(dir, 'kioku', 'plugins', 'zcode'))
+    }
+
+    // Gemini 已指向托管目录时，升级即便 link 不可用也幂等成功
+    if (process.platform !== 'win32') {
+      const targetDir = join(dir, 'kioku', 'plugins', 'gemini')
+      mkdirSync(targetDir, { recursive: true })
+      const extParent = join(dir, 'gemini-home', '.gemini', 'extensions')
+      mkdirSync(extParent, { recursive: true })
+      symlinkSync(targetDir, join(extParent, 'kioku'))
+      const gemUp = await installPlugin('gemini', { env: bareEnv, cwd: dir, upgrade: true })
+      expect(gemUp.status).toBe('upgraded')
+      expect(gemUp.message).toContain('原地更新')
+    }
   })
 })

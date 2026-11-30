@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -9,7 +10,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
@@ -65,6 +66,9 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'kioku-codex-setup-'))
   mkdirSync(join(dir, 'codex'))
   env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    KIOKU_APP_DIRS: '',
     CODEX_HOME: join(dir, 'codex'),
     CLAUDE_CONFIG_DIR: join(dir, 'claude'),
     KIOKU_CONFIG_DIR: join(dir, 'kioku'),
@@ -341,7 +345,7 @@ describe('kioku setup codex', () => {
       writeFileSync(join(turns, 'turn.s.t.json'), '{}')
     }
     await run(setup, ['codex', '--undo'])
-    expect(readdirSync(join(dir, 'kioku'))).toEqual([])
+    expect(readdirSync(join(dir, 'kioku'))).toEqual(['cli.json'])
     expect(readdirSync(join(dir, 'codex', 'plugins', 'data', 'kioku-kioku'))).toEqual([])
     expect(readdirSync(other)).toEqual(['turn.s.t.json'])
   })
@@ -413,7 +417,7 @@ describe('kioku setup codex', () => {
     await run(setup, ['codex', '--server-url', base])
     const result = await run(setup, ['codex', '--undo'])
     expect(readFileSync(toml, 'utf8')).toBe('a = 1\n\n[features]\nmemories = false\n')
-    expect(readdirSync(join(dir, 'kioku'))).toEqual([])
+    expect(readdirSync(join(dir, 'kioku'))).toEqual(['cli.json'])
     expect(result.text).toContain('codex plugin remove kioku@kioku')
     // 再来一次也不报错
     expect((await run(setup, ['codex', '--undo'])).code).toBe(0)
@@ -477,5 +481,39 @@ describe('kioku doctor codex', () => {
     const result = await run(doctor, ['codex'])
     expect(result.code).toBe(1)
     expect(result.text).toMatch(/^✗ .*对不上：重新运行 kioku setup codex/m)
+  })
+
+  it('仅装 Codex 桌面端（内置 CLI）时，setup / undo / doctor 均打印带引号的内嵌路径', async () => {
+    if (process.platform !== 'darwin') return
+    const embedded = join(
+      dir,
+      'home',
+      'Applications',
+      'ChatGPT.app',
+      'Contents',
+      'Resources',
+      'codex-cli',
+      'bin',
+      'codex',
+    )
+    mkdirSync(dirname(embedded), { recursive: true })
+    writeFileSync(embedded, '#!/bin/sh\nexit 0\n', 'utf8')
+    chmodSync(embedded, 0o755)
+    env = {
+      ...env,
+      HOME: join(dir, 'home'),
+      USERPROFILE: join(dir, 'home'),
+      KIOKU_APP_DIRS: join(dir, 'home', 'Applications'),
+      PATH: '',
+    }
+
+    const setupRes = await run(setup, ['codex', '--server-url', base])
+    expect(setupRes.text).toContain(`"${embedded}" plugin add kioku@kioku`)
+
+    const docRes = await run(doctor, ['codex'])
+    expect(docRes.text).toContain(`"${embedded}" plugin marketplace add`)
+
+    const undoRes = await run(setup, ['codex', '--undo'])
+    expect(undoRes.text).toContain(`"${embedded}" plugin remove kioku@kioku`)
   })
 })

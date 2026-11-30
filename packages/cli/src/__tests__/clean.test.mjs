@@ -107,6 +107,7 @@ beforeEach(() => {
     HOME: home,
     PATH: '',
     KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+    KIOKU_APP_DIRS: '',
     AGY_HOME: join(home, '.gemini', 'config'),
     GEMINI_CLI_HOME: home,
     CLAUDE_CONFIG_DIR: join(home, '.claude'),
@@ -161,6 +162,12 @@ describe('kioku clean', () => {
       tool: 'lore',
       dryRun: true,
       yes: true,
+    })
+    expect(parseCleanArgs(['hermes', '--tool', 'hindsight'])).toEqual({
+      platform: 'hermes',
+      tool: 'hindsight',
+      dryRun: false,
+      yes: false,
     })
     expect(() => parseCleanArgs(['unknown'])).toThrow(UsageError)
     expect(() => parseCleanArgs(['agy', 'pi'])).toThrow(UsageError)
@@ -228,6 +235,31 @@ describe('kioku clean', () => {
     expect(code).toBe(0)
     expect(text).toContain('没有可自动卸载的项')
     expect(JSON.parse(readFileSync(file, 'utf8')).mcpServers.memory).toBeDefined()
+  })
+
+  it('同时存在可清理项与纯桌面端手工提示项时，清理后提醒剩余手工项', async () => {
+    const zcodeHomeDir = join(env.HOME, '.zcode')
+    const zcodeEnv = { ...env, ZCODE_HOME: zcodeHomeDir }
+    mkdirSync(join(zcodeHomeDir, 'cli', 'plugins'), { recursive: true })
+    writeFileSync(
+      join(zcodeHomeDir, 'cli', 'config.json'),
+      JSON.stringify({ plugins: { enabledPlugins: { 'lore@lore': true } } }),
+    )
+    writeFileSync(
+      join(zcodeHomeDir, 'cli', 'plugins', 'installed_plugins.json'),
+      JSON.stringify({ plugins: { 'lore@lore': [{ installPath: '/tmp/lore' }] } }),
+    )
+    let text = ''
+    const code = await clean(['zcode', '--yes'], {
+      env: zcodeEnv,
+      cwd: dir,
+      out: { write: (c) => (text += c) },
+      stdin: nonTtyStdin(),
+    })
+    expect(code).toBe(0)
+    expect(text).toContain('ZCode 桌面端插件管理界面')
+    expect(text).toContain('清理完成，重启对应平台后生效。')
+    expect(text).toContain('另有 1 项需按上方提示手动处理。')
   })
 })
 

@@ -2,10 +2,14 @@
 // 插件读本机文件里的服务地址与访问密钥（不放进 OpenClaw 的配置：那份配置会被 openclaw config get 打印出来）；
 // OpenClaw 自己的两项（记忆槽位、允许插件读对话）交给它的 openclaw config set 去改，不自己动它的配置文件
 
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import {
   KiokuFailure,
   capture,
   listTools,
+  plain,
   profileFile,
   readProfile,
   removeProfile,
@@ -13,6 +17,8 @@ import {
   writeProfile,
   writeToolCache,
 } from './core.ts'
+import { resolvePlatformCommand, userHomeOf } from './detection.ts'
+import { readSettings } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type {
   Env,
@@ -40,9 +46,14 @@ class CommandFailed extends KiokuFailure {
   }
 }
 
+export function openclawHome(env: Env): string {
+  return join(env.OPENCLAW_HOME || userHomeOf(env), '.openclaw')
+}
+
 // 调 openclaw 命令。找不到这个命令时返回 null；失败（含超时）时抛 CommandFailed
 async function openclaw(env: Env, args: string[]): Promise<string | null> {
-  const result = await capture(env.KIOKU_OPENCLAW_BIN || 'openclaw', args, env, {
+  const bin = resolvePlatformCommand('openclaw', env) ?? (env.KIOKU_OPENCLAW_BIN || 'openclaw')
+  const result = await capture(bin, args, env, {
     timeout: 60_000,
   })
   if (!result.found) return null
@@ -133,6 +144,72 @@ async function applySetting(
   }
 }
 
+interface OpenclawDiskState {
+  installed: boolean
+  enabled: boolean
+  slot: boolean
+  allowAccess: boolean
+  cfgFile: string
+}
+
+// 没有 openclaw 命令时只读回退检查 ~/.openclaw/openclaw.json 与扩展目录，避免纯桌面端全部无法判断
+async function readOpenclawDiskState(env: Env): Promise<OpenclawDiskState | null> {
+  const home = openclawHome(env)
+  const cfgFile = join(home, 'openclaw.json')
+  const extDir = join(home, 'extensions', PLUGIN)
+  const [loaded, extStat] = await Promise.all([
+    readSettings(cfgFile).catch(() => null),
+    stat(extDir).catch(() => null),
+  ])
+  const hasCfg = Boolean(loaded && loaded.text !== null)
+  const hasExt = Boolean(extStat?.isDirectory())
+  if (!hasCfg && !hasExt) return null
+
+  const plugins = loaded?.settings?.plugins as
+    | {
+        entries?: Record<string, unknown>
+        installs?: Record<string, unknown>
+        slots?: { memory?: unknown }
+      }
+    | undefined
+  const entries =
+    plugins?.entries && typeof plugins.entries === 'object' && !Array.isArray(plugins.entries)
+      ? plugins.entries
+      : undefined
+  const rawEntry = entries?.[PLUGIN]
+  const entry =
+    rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry)
+      ? (rawEntry as {
+          enabled?: unknown
+          installPath?: unknown
+          hooks?: { allowConversationAccess?: unknown }
+        })
+      : undefined
+  const installs =
+    plugins?.installs && typeof plugins.installs === 'object' && !Array.isArray(plugins.installs)
+      ? plugins.installs
+      : undefined
+  const rawInstall = installs?.[PLUGIN]
+  const installRecord =
+    rawInstall && typeof rawInstall === 'object' && !Array.isArray(rawInstall)
+      ? (rawInstall as { installPath?: unknown })
+      : undefined
+  const rawInstallPath =
+    typeof installRecord?.installPath === 'string' && installRecord.installPath.trim()
+      ? installRecord.installPath.trim()
+      : typeof entry?.installPath === 'string' && entry.installPath.trim()
+        ? entry.installPath.trim()
+        : null
+  const hasInstallPath = rawInstallPath
+    ? Boolean((await stat(rawInstallPath).catch(() => null))?.isDirectory())
+    : false
+  const installed = hasExt || hasInstallPath
+  const enabled = installed && entry?.enabled !== false
+  const slot = plugins?.slots?.memory === PLUGIN
+  const allowAccess = entry?.hooks?.allowConversationAccess === true
+  return { installed, enabled, slot, allowAccess, cfgFile }
+}
+
 function manual(out: Writer, settings: [string, string][], state: 'no-openclaw' | 'failed'): void {
   out.write(
     state === 'no-openclaw'
@@ -140,6 +217,11 @@ function manual(out: Writer, settings: [string, string][], state: 'no-openclaw' 
       : 'OpenClaw 的配置没有改成，这几项要自己运行：\n',
   )
   for (const [key, value] of settings) out.write(`  openclaw config set ${key} ${value}\n`)
+  if (state === 'no-openclaw') {
+    out.write(
+      '（如仅安装 OpenClaw 桌面端，请安装 openclaw 命令行或在桌面端设置中完成配置并重启网关）\n',
+    )
+  }
 }
 
 async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<number> {
@@ -250,7 +332,29 @@ export async function inspectOpenclaw(
   }
   const state = await pluginState(env)
   if (state === null) {
-    note('没有找到 openclaw 命令，无法查看它的配置：用 openclaw plugins inspect kioku 看')
+    const disk = await readOpenclawDiskState(env)
+    if (!disk) {
+      note('没有找到 openclaw 命令，无法查看它的配置：用 openclaw plugins inspect kioku 看')
+      return
+    }
+    note(
+      `没有找到 openclaw 命令，以下状态从 ${plain(disk.cfgFile)} 与扩展目录只读推断（OpenClaw 桌面端需配合 openclaw 命令行或设置界面完成安装与修改）`,
+    )
+    if (!disk.installed) {
+      warn(`OpenClaw 里没有装 kioku 的插件：openclaw plugins install ${SOURCE}`)
+      return
+    }
+    if (disk.enabled) ok('OpenClaw 里装了 kioku 的插件')
+    else
+      warn('OpenClaw 里的 kioku 插件处于禁用状态：在桌面端或用 openclaw plugins enable kioku 启用')
+    if (disk.slot) ok('OpenClaw 的记忆槽位选的是 kioku，自带的记忆工具已停用')
+    else warn('OpenClaw 的记忆槽位选的不是 kioku：运行 kioku setup openclaw')
+    if (disk.allowAccess) ok('OpenClaw 允许 kioku 读对话（召回与会话摘要要用）')
+    else warn('OpenClaw 没有允许 kioku 读对话，召回与会话摘要不会生效：运行 kioku setup openclaw')
+    note('只在本机入口的对话里生效；外部渠道来的消息里不注入、不上报、不给工具')
+    note(
+      '工作区里的 MEMORY.md 有内容时 OpenClaw 仍会放进提示：用 kioku import --from openclaw 迁走后清空它',
+    )
     return
   }
   if (state === undefined) {
@@ -279,10 +383,16 @@ export async function inspectOpenclaw(
   )
 }
 
-// 给向导的面板：插件装没装、记忆槽位选的是不是 kioku。没有 openclaw 命令、没查出来时为 null
+// 给向导的面板：插件装没装、记忆槽位选的是不是 kioku。没有 openclaw 命令时回退只读检查本地文件，均无时为 null
 export async function statusOpenclaw({ env }: { env: Env }): Promise<PlatformStatus> {
   const state = await pluginState(env)
-  if (state === null || state === undefined) return { plugin: null, memory: null }
+  if (state === undefined) return { plugin: null, memory: null }
+  if (state === null) {
+    const disk = await readOpenclawDiskState(env)
+    if (!disk) return { plugin: null, memory: null }
+    if (!disk.installed) return { plugin: false, memory: 'on' }
+    return { plugin: disk.enabled, memory: disk.slot ? 'off' : 'on' }
+  }
   if (!state) return { plugin: false, memory: 'on' }
   return { plugin: state.enabled && state.loaded, memory: state.slot ? 'off' : 'on' }
 }

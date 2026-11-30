@@ -1,36 +1,55 @@
 // 向导的面板：扫描服务器与本机各平台的现状，排成几行文字，再按缺什么列出可做的动作。
 // 只读：不写文件、不签发访问密钥。无法判断的项写「无法判断」，不猜
 
-import { readdir, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-
 import { generationProblem, KeyRejected, probeServer, SUPPORTED_API, whoami } from './api.ts'
 import { conflictToolsText, scanConflicts, type ConflictItem } from './conflicts.ts'
 import {
   KiokuFailure,
-  envValue,
   failureText,
   fetchFailure,
-  findCommand,
-  hasCommand,
   isRedirect,
   plain,
   serverUrlProblem,
   shownUrl,
 } from './core.ts'
-import { geminiHome } from './gemini.ts'
+import {
+  detectPlatformPresence,
+  formatPlatformSurfaces,
+  localAppDataOf,
+  resolvePlatformCommand,
+  resolvePlatformCommandDetailed,
+  roamingAppDataOf,
+  userHomeOf,
+  type PlatformPresenceResult,
+  type PlatformSurfaceInfo,
+  type ResolvedPlatformCommand,
+} from './detection.ts'
 import { readCliPreferences } from './identity.ts'
 import { countLocal } from './import.ts'
 import { detectLegacyPlugin, type LegacyPluginFindings } from './legacy.ts'
 import { PLATFORMS } from './platforms.ts'
 import type {
   Env,
+  PlatformCommandSource,
   PlatformInstallKind,
   PlatformPresence,
+  PlatformSurface,
   TargetConfig,
   WhoamiResponse,
 } from './types.ts'
+
+export {
+  detectPlatformPresence,
+  formatPlatformSurfaces,
+  localAppDataOf,
+  resolvePlatformCommand,
+  resolvePlatformCommandDetailed,
+  roamingAppDataOf,
+  userHomeOf,
+  type PlatformPresenceResult,
+  type PlatformSurfaceInfo,
+  type ResolvedPlatformCommand,
+}
 
 const TIMEOUT = 5000
 
@@ -72,7 +91,10 @@ export interface PlatformRow {
   present: boolean
   presence?: PlatformPresence
   installKind?: PlatformInstallKind
+  surfaces?: PlatformSurface[]
   hasCli?: boolean
+  cmdSource?: PlatformCommandSource | null
+  detectedByEnv?: boolean
   connection: 'ok' | 'none' | 'invalid' | 'unknown' | 'broken' | 'manual'
   legacyPlugin?: LegacyPluginFindings
   url?: string
@@ -125,120 +147,6 @@ export async function serverHealth(url: string): Promise<ServerHealthState> {
   return { reachable: true, version, generation, problem: null, needsSetup }
 }
 
-async function isDir(path: string): Promise<boolean> {
-  return Boolean((await stat(path).catch(() => null))?.isDirectory())
-}
-
-function userHomeOf(env: Env): string {
-  return env.HOME || env.USERPROFILE || homedir()
-}
-
-function localAppDataOf(env: Env): string {
-  const home = userHomeOf(env)
-  if (env.LOCALAPPDATA && (!env.USERPROFILE || !env.HOME || env.HOME === env.USERPROFILE)) {
-    return env.LOCALAPPDATA
-  }
-  return join(home, 'AppData', 'Local')
-}
-
-// Antigravity 会把数据写进 ~/.gemini/antigravity 与 ~/.gemini/config；裸目录不能算 Gemini CLI
-const GEMINI_AGY_ONLY_ENTRIES = new Set([
-  'antigravity',
-  'antigravity-ide',
-  'antigravity-cli',
-  'config',
-])
-
-const IDE_EXTENSION_RE: Record<string, RegExp> = {
-  'claude-code': /^anthropic\.claude-code-/i,
-  codex: /^openai\.(?:chatgpt|codex)-/i,
-}
-
-export function resolvePlatformCommand(
-  id: string,
-  env: Env,
-  { platform = process.platform }: { platform?: NodeJS.Platform } = {},
-): string | null {
-  const desc = PLATFORMS[id]
-  if (!desc) return null
-  const cmd = desc.command(env)
-  if (!cmd) return null
-  if (hasCommand(cmd, env, { platform })) return cmd
-  if (/[\\/]/.test(cmd) || !(envValue(env, 'PATH') ?? '').trim()) return null
-
-  const home = userHomeOf(env)
-  const candidates = [join(home, '.local', 'bin', cmd)]
-  if (platform === 'win32' && id === 'claude-code') {
-    candidates.push(join(localAppDataOf(env), 'Programs', 'claude', 'claude.exe'))
-  }
-  for (const candidate of candidates) {
-    if (platform === 'win32') {
-      const resolved = findCommand(candidate, env)
-      if (resolved) return resolved
-    } else if (hasCommand(candidate, env, { platform })) {
-      return candidate
-    }
-  }
-  return null
-}
-
-async function detectAppOrIde(id: string, env: Env): Promise<PlatformInstallKind | null> {
-  if (id === 'agy') {
-    const home = userHomeOf(env)
-    for (const sub of ['antigravity', 'antigravity-ide', 'antigravity-cli']) {
-      if (await isDir(join(home, '.gemini', sub))) return 'desktop'
-    }
-    return null
-  }
-  const pattern = IDE_EXTENSION_RE[id]
-  if (!pattern) return null
-  const home = userHomeOf(env)
-  for (const editorDir of ['.vscode', '.cursor', '.windsurf']) {
-    const entries = await readdir(join(home, editorDir, 'extensions')).catch(() => [] as string[])
-    if (entries.some((name) => pattern.test(name))) return 'ide'
-  }
-  return null
-}
-
-async function hasPlatformConfigDir(id: string, env: Env): Promise<boolean> {
-  if (id === 'gemini') {
-    const entries = await readdir(geminiHome(env)).catch(() => null)
-    if (!entries || entries.length === 0) return false
-    return entries.some((name) => !GEMINI_AGY_ONLY_ENTRIES.has(name.toLowerCase()))
-  }
-  return isDir(PLATFORMS[id].home(env))
-}
-
-export async function detectPlatformPresence(
-  id: string,
-  env: Env,
-  { platform = process.platform }: { platform?: NodeJS.Platform } = {},
-): Promise<{
-  presence: PlatformPresence
-  installKind?: PlatformInstallKind
-  hasCli: boolean
-  resolvedCmd: string | null
-}> {
-  const desc = PLATFORMS[id]
-  if (!desc) return { presence: 'absent', hasCli: false, resolvedCmd: null }
-
-  const resolvedCmd = resolvePlatformCommand(id, env, { platform })
-  const hasCli = resolvedCmd !== null
-  if (hasCli || desc.detect(env)) {
-    return { presence: 'installed', installKind: 'cli', hasCli, resolvedCmd }
-  }
-
-  const appKind = await detectAppOrIde(id, env)
-  if (appKind) {
-    return { presence: 'installed', installKind: appKind, hasCli: false, resolvedCmd: null }
-  }
-
-  if (await hasPlatformConfigDir(id, env)) {
-    return { presence: 'config-only', hasCli: false, resolvedCmd: null }
-  }
-  return { presence: 'absent', hasCli: false, resolvedCmd: null }
-}
-
 // 各平台写下的服务地址（按平台的顺序，同一个只留一次）
 export async function knownServers(env: Env): Promise<string[]> {
   const urls: string[] = []
@@ -258,6 +166,21 @@ export async function defaultServerUrl(env: Env): Promise<string | null> {
   return (await knownServers(env))[0] ?? null
 }
 
+// 未解析出有效服务地址时，检查环境变量是否格式有误或误用了 KIOKU_URL
+export function serverEnvHint(env: Env): string | null {
+  const rawServerUrl = (env.KIOKU_SERVER_URL ?? '').trim()
+  if (rawServerUrl) {
+    const clean = rawServerUrl.replace(/\/+$/, '')
+    const problem = serverUrlProblem(clean)
+    if (problem) return `环境变量 KIOKU_SERVER_URL 格式有误：${problem}`
+    return null
+  }
+  if ((env.KIOKU_URL ?? '').trim()) {
+    return '检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL'
+  }
+  return null
+}
+
 // 只扫描本机现状，不发 whoami 网络请求；配好访问密钥时标记 checking: true
 export async function scanLocalPlatform(
   id: string,
@@ -272,7 +195,10 @@ export async function scanLocalPlatform(
     present,
     presence: detected.presence,
     ...(detected.installKind ? { installKind: detected.installKind } : {}),
+    surfaces: detected.surfaces,
     hasCli: detected.hasCli,
+    cmdSource: detected.cmdSource,
+    detectedByEnv: detected.detectedByEnv,
     connection: 'none',
     plugin: null,
     memory: null,
@@ -388,14 +314,15 @@ export function canDisable(row: Pick<PlatformRow, 'connection' | 'memory'>): boo
 
 // 平台接到哪一步，一个短词
 export function connectionText(
-  row: Pick<PlatformRow, 'connection' | 'plugin' | 'otherServer' | 'present'>,
+  row: Pick<PlatformRow, 'connection' | 'plugin' | 'otherServer' | 'present' | 'presence'>,
 ): string {
   if (row.connection === 'manual') return row.plugin ? '插件已启用' : '未接入'
   if (row.connection === 'ok' && row.otherServer) return '接到另一台服务器'
+  const presence = effectivePresence(row)
   return (
     {
       ok: '已接入',
-      none: row.present ? '未接入' : '未安装',
+      none: presence === 'installed' ? '未接入' : presence === 'config-only' ? '仅配置' : '未安装',
       invalid: '已失效',
       unknown: '无法判断',
       broken: '配置有误',
@@ -465,7 +392,7 @@ export function renderPanel(
 ): string {
   const lines: string[] = []
   const { server } = state
-  if (!server) lines.push('服务器：未设置')
+  if (!server) lines.push('服务器：未设置（请先填写地址或在本机启动）')
   else {
     const facts: string[] = []
     if (!server.reachable) facts.push(`无法连接（${server.problem}）`)
@@ -537,7 +464,8 @@ export function actionsFor(state: PanelState): PanelAction[] {
   if (!server || !server.reachable) {
     actions.push({ value: 'local', label: '在本机启动 Kioku', hint: '用 Docker' })
   }
-  if (!server) actions.push({ value: 'server', label: '填写服务器地址' })
+  if (!server)
+    actions.push({ value: 'server', label: '填写服务器地址', hint: '已有远端或本机服务' })
   if (server?.needsSetup) {
     actions.push({ value: 'open', label: '打开管理界面初始化', hint: '建第一个管理员' })
   }

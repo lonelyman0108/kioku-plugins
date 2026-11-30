@@ -10,6 +10,7 @@ import {
 } from './conflicts.ts'
 import { configure, pluginSteps, resultsText, type ConnectResult } from './connect.ts'
 import { UsageError, failureText, keyFormatError, shownUrl } from './core.ts'
+import { readCliPreferences, rememberServerUrl } from './identity.ts'
 import { confirm } from './import.ts'
 import { platformNames, PLATFORMS } from './platforms.ts'
 import { resolveServerUrl } from './target.ts'
@@ -109,7 +110,8 @@ export async function install(
   }: { env?: Env; out?: Writer; cwd?: string; stdin?: Reader } = {},
 ): Promise<number> {
   const options = parseInstallArgs(argv)
-  const url = resolveServerUrl(options, env, null)
+  const prefs = await readCliPreferences(env).catch(() => ({}) as { serverUrl?: string })
+  const url = resolveServerUrl(options, env, prefs.serverUrl ? { url: prefs.serverUrl } : null)
   const plan = installPlan(options.platforms, env)
   const todo = plan.filter((item): item is { id: string; key: string } => 'key' in item)
   const conflictsByPlatform = new Map<
@@ -192,6 +194,9 @@ export async function install(
   const ordered = options.platforms
     .map((id) => results.find((item) => item.id === id))
     .filter((item): item is ConnectResult => Boolean(item))
+  if (ordered.some((item) => item.status === 'connected')) {
+    await rememberServerUrl(url, env).catch(() => {})
+  }
   out.write(`\n${resultsText(ordered)}\n`)
   const steps = await pluginSteps(
     ordered

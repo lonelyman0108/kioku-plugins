@@ -2,10 +2,10 @@
 // OpenCode 没有自带的长期记忆要停用，插件会在 config 钩子里按需注册 Kioku 的远程 MCP 服务，
 // 所以 setup 做两件事：把服务地址与访问密钥写进本机的文件（只给本人读写），并在 opencode.json 的 plugin 列表里登记插件
 
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { KiokuFailure, profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
+import { userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
@@ -14,7 +14,7 @@ export const OPENCODE_PLUGIN = '@kioku-memory/plugin-opencode'
 
 export function opencodeHome(env: Env): string {
   if (env.OPENCODE_CONFIG_DIR) return env.OPENCODE_CONFIG_DIR
-  return join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'opencode')
+  return join(env.XDG_CONFIG_HOME || join(userHomeOf(env), '.config'), 'opencode')
 }
 
 function opencodeConfigFile(env: Env): string {

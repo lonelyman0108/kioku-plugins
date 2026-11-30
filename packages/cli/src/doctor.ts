@@ -17,7 +17,7 @@ import {
   shownUrl,
 } from './core.ts'
 import { detectLegacyPlugin } from './legacy.ts'
-import { detectPlatformPresence } from './panel.ts'
+import { detectPlatformPresence, serverEnvHint } from './panel.ts'
 import { detectPlatform, platformNames, PLATFORMS } from './platforms.ts'
 import type { Env, SavedProfile, TargetConfig, WhoamiResponse, Writer } from './types.ts'
 
@@ -150,6 +150,14 @@ async function inspectOne(
             }
           } else if (platform?.readConfig && err instanceof NotConfigured) {
             throw new KiokuFailure(`尚未配置 ${platform.name}：运行 kioku setup ${id}`)
+          } else if (!platform && err instanceof NotConfigured) {
+            const rawEnvUrl = (env.KIOKU_SERVER_URL ?? '').trim().replace(/\/+$/, '')
+            const hasValidEnvUrl = Boolean(rawEnvUrl && !serverUrlProblem(rawEnvUrl))
+            throw new NotConfigured(
+              hasValidEnvUrl
+                ? '尚未配置 Kioku 访问密钥或客户端：运行 kioku 打开控制台或 kioku connect，或设置 KIOKU_API_KEY'
+                : '尚未配置 Kioku 服务地址与客户端：运行 kioku 打开控制台配置，或运行 kioku connect / 设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
+            )
           } else {
             throw err
           }
@@ -174,6 +182,10 @@ async function inspectOne(
     }
   } catch (err) {
     bad(failureText(err))
+    if (!platform && err instanceof NotConfigured) {
+      const envHint = serverEnvHint(env)
+      if (envHint) note(envHint)
+    }
   }
 
   if (who) {

@@ -84,6 +84,7 @@ export async function clean(
   out.write(`${formatConflicts(items, PLATFORMS).join('\n')}\n`)
 
   const removable = items.filter((item) => item.removable)
+  const warnings = items.filter((item) => !item.removable)
   if (options.dryRun) {
     out.write('没有改动（--dry-run）\n')
     return 0
@@ -106,6 +107,11 @@ export async function clean(
   out.write('\n')
   const results = await removeConflicts(removable, { env, cwd, out })
   const failed = results.some((r) => !r.ok)
-  if (!failed) out.write('清理完成，重启对应平台后生效。\n')
+  if (!failed) {
+    out.write('清理完成，重启对应平台后生效。\n')
+    if (warnings.length) {
+      out.write(`另有 ${warnings.length} 项需按上方提示手动处理。\n`)
+    }
+  }
   return failed ? 1 : 0
 }

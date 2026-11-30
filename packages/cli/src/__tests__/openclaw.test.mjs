@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { doctor } from '../doctor.ts'
 import { fakeCommand, mode } from '../../../core/lib/__tests__/fakeCommand.mjs'
+import { statusOpenclaw } from '../openclaw.ts'
 import { setup } from '../setup.ts'
 
 const KEY = 'kioku_test_key'
@@ -301,5 +310,66 @@ describe('kioku doctor openclaw', () => {
     expect(result.code).toBe(1)
     expect(result.text).toContain('尚未配置 OpenClaw：运行 kioku setup openclaw')
     expect(result.text).toContain('没有找到 openclaw 命令')
+  })
+
+  it('无 openclaw 命令但存在本地 openclaw.json 时回退只读解析状态与诊断', async () => {
+    await run(setup, ['openclaw', '--server-url', base])
+    env.KIOKU_OPENCLAW_BIN = join(dir, 'nowhere')
+    const ocDir = join(dir, 'home', '.openclaw')
+    mkdirSync(join(ocDir, 'extensions', 'kioku'), { recursive: true })
+    writeFileSync(
+      join(ocDir, 'openclaw.json'),
+      JSON.stringify({
+        plugins: {
+          slots: { memory: 'kioku' },
+          entries: { kioku: { enabled: true, hooks: { allowConversationAccess: true } } },
+        },
+      }),
+    )
+
+    expect(await statusOpenclaw({ env })).toEqual({ plugin: true, memory: 'off' })
+    const doc = await run(doctor, ['openclaw'])
+    expect(doc.code).toBe(0)
+    expect(doc.text).toContain('没有找到 openclaw 命令')
+    expect(doc.text).toContain('✓ OpenClaw 里装了 kioku 的插件')
+    expect(doc.text).toContain('✓ OpenClaw 的记忆槽位选的是 kioku')
+    expect(doc.text).toContain('✓ OpenClaw 允许 kioku 读对话')
+  })
+
+  it('无 openclaw 命令时仅存在 allowConversationAccess 配置项但不含扩展目录或 installPath 不误判已安装', async () => {
+    await run(setup, ['openclaw', '--server-url', base])
+    env.KIOKU_OPENCLAW_BIN = join(dir, 'nowhere')
+    const ocDir = join(dir, 'home', '.openclaw')
+    mkdirSync(ocDir, { recursive: true })
+    writeFileSync(
+      join(ocDir, 'openclaw.json'),
+      JSON.stringify({
+        plugins: {
+          entries: { kioku: { hooks: { allowConversationAccess: true } } },
+        },
+      }),
+    )
+
+    expect(await statusOpenclaw({ env })).toEqual({ plugin: false, memory: 'on' })
+    const notInstalled = await run(doctor, ['openclaw'])
+    expect(notInstalled.text).toContain('! OpenClaw 里没有装 kioku 的插件')
+    expect(notInstalled.text).not.toContain('✓ OpenClaw 里装了 kioku 的插件')
+
+    // 若 plugins.installs.kioku.installPath 指向真实目录，则视为已安装
+    const customExt = join(dir, 'custom-openclaw-kioku')
+    mkdirSync(customExt, { recursive: true })
+    writeFileSync(
+      join(ocDir, 'openclaw.json'),
+      JSON.stringify({
+        plugins: {
+          slots: { memory: 'kioku' },
+          installs: { kioku: { installPath: customExt } },
+          entries: { kioku: { enabled: true, hooks: { allowConversationAccess: true } } },
+        },
+      }),
+    )
+    expect(await statusOpenclaw({ env })).toEqual({ plugin: true, memory: 'off' })
+    const installedByPath = await run(doctor, ['openclaw'])
+    expect(installedByPath.text).toContain('✓ OpenClaw 里装了 kioku 的插件')
   })
 })

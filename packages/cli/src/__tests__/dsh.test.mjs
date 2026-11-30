@@ -135,4 +135,19 @@ describe('kioku doctor dsh', () => {
     expect(result.text).toContain('尚未配置 DeepSeek Harness：运行 kioku setup dsh')
     expect(result.text).toContain('! 没有哪个 profile 装了 kioku 的插件')
   })
+
+  it('双形态：web 已装但存在 desktop profile 未装时明确告警，--undo 按实际 profile 列出卸载命令', async () => {
+    dshProfile('web', ['kioku-plugins'])
+    dshProfile('desktop', ['@deepseek-ai/dsh-base'])
+    await run(setup, ['dsh', '--server-url', base])
+    const doc = await run(doctor, ['dsh'])
+    expect(doc.text).toContain('✓ 装了 kioku 插件的 profile：web')
+    expect(doc.text).toContain('desktop profile 尚未安装 kioku 插件')
+
+    dshProfile('desktop', ['kioku-plugins'])
+    const undone = await run(setup, ['dsh', '--undo'])
+    expect(undone.text).toContain('dsh plugin --profile desktop remove kioku-plugins')
+    expect(undone.text).toContain('dsh plugin --profile web remove kioku-plugins')
+    expect(undone.text).toContain('先退出 DeepSeek Harness 桌面端')
+  })
 })

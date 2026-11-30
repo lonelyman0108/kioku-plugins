@@ -2,8 +2,13 @@
 // 向导走浏览器授权，几个平台一起申请、只确认一次；服务端不认这种写法时逐个平台申请。
 // kioku install 的访问密钥从环境变量来，直接写下。插件不替用户装，只列出要运行的命令
 
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { assertServerSupported } from './api.ts'
-import { KiokuFailure, plain } from './core.ts'
+import { KiokuFailure, plain, profileDir } from './core.ts'
+import { detectPlatformPresence, formatPlatformCmd } from './detection.ts'
+import { existingDshProfiles, installedProfiles } from './dsh.ts'
 import {
   deviceLogin,
   deviceLoginMany,
@@ -202,9 +207,77 @@ export async function pluginSteps(
   const blocks: string[] = []
   for (const id of ids) {
     const platform = PLATFORMS[id]
-    const status = await platform.status({ env, cwd }).catch(() => ({ plugin: null }))
-    if (status.plugin === true) continue
-    const { where = '在终端里', commands, after } = platform.install
+    const [status, presence] = await Promise.all([
+      platform.status({ env, cwd }).catch(() => ({ plugin: null })),
+      detectPlatformPresence(id, env),
+    ])
+
+    let where = platform.install.where ?? '在终端里'
+    let commands = [...platform.install.commands]
+    let after = platform.install.after
+
+    if (id === 'dsh') {
+      const [existing, installed] = await Promise.all([
+        existingDshProfiles(env),
+        installedProfiles(env),
+      ])
+      const hasDesktop = presence.surfaces.includes('desktop') || existing.includes('desktop')
+      const desired = [...new Set([...existing, ...(hasDesktop ? ['desktop'] : [])])]
+      const missing = desired.filter((name) => !installed.includes(name))
+      if (status.plugin === true && missing.length === 0) continue
+      if (missing.length) {
+        commands = missing.map(
+          (p) => `dsh plugin --profile ${plain(p)} add github:lonelyman0108/kioku-plugins`,
+        )
+      }
+      if (hasDesktop && !presence.hasCli) {
+        where =
+          '先在 DeepSeek Harness 桌面端菜单点击「Manage dsh Command…」安装命令，退出桌面端后在终端里'
+      } else if (missing.includes('desktop')) {
+        where = '先退出 DeepSeek Harness 桌面端后在终端里'
+      }
+    } else {
+      if (status.plugin === true) continue
+    }
+
+    if (id === 'opencode') {
+      commands = commands.filter((cmd) => cmd !== 'opencode')
+      if (!commands.length) {
+        const lines = [platform.name]
+        if (!platform.setup && url) lines.push(`  服务地址填：${url}`)
+        lines.push(`  然后：${after}`)
+        blocks.push(lines.join('\n'))
+        continue
+      }
+    }
+
+    if (id === 'codex') {
+      const displayCmd = formatPlatformCmd('codex', env)
+      commands = commands.map((cmd) =>
+        cmd.startsWith('codex ') ? `${displayCmd}${cmd.slice(5)}` : cmd,
+      )
+      if (presence.cmdSource === 'embedded' && !presence.surfaces.includes('cli')) {
+        where =
+          presence.embeddedSurface === 'ide'
+            ? '在终端里（使用 IDE 扩展内置 CLI）'
+            : '在终端里（使用桌面端内置 CLI）'
+      }
+    }
+
+    if (id === 'zcode' && presence.surfaces.includes('desktop') && !presence.hasCli) {
+      const persistent = join(profileDir(env), 'plugins', 'zcode')
+      if (existsSync(join(persistent, 'marketplace.json'))) {
+        const safePath = plain(persistent)
+        const quoted = /\s/.test(safePath) ? `"${safePath}"` : safePath
+        commands = [
+          `zcode plugins marketplace add ${quoted}`,
+          'zcode plugins install kioku@kioku',
+          'zcode plugins enable kioku@kioku',
+        ]
+        after = `纯桌面端也可在 ZCode 插件市场添加本地路径 ${safePath} 安装并启用 kioku@kioku；${after}`
+      }
+    }
+
     const lines = [`${platform.name}（${where}运行）`, ...commands.map((line) => `  ${line}`)]
     if (!platform.setup && url) lines.push(`  服务地址填：${url}`)
     lines.push(`  然后：${after}`)

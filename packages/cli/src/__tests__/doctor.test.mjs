@@ -268,4 +268,33 @@ describe('kioku doctor', () => {
     expect(result.code).toBe(1)
     expect(result.text).toMatch(/✗ .*不是 JSON 对象/)
   })
+
+  it('完全未配置且本机无客户端时输出通用引导提示与环境变量误配附注', async () => {
+    const emptyBin = join(dir, 'empty-bin')
+    mkdirSync(emptyBin, { recursive: true })
+    env = {
+      HOME: join(dir, 'empty-home'),
+      USERPROFILE: join(dir, 'empty-home'),
+      LOCALAPPDATA: join(dir, 'empty-local'),
+      APPDATA: join(dir, 'empty-roaming'),
+      PATH: emptyBin,
+      KIOKU_CONFIG_DIR: join(dir, 'empty-kioku'),
+      CLAUDE_CONFIG_DIR: join(dir, 'empty-claude'),
+      CODEX_HOME: join(dir, 'empty-codex'),
+      PI_CODING_AGENT_DIR: join(dir, 'empty-pi'),
+      HERMES_HOME: join(dir, 'empty-hermes'),
+      OPENCLAW_HOME: join(dir, 'empty-openclaw'),
+      DSH_HOME: join(dir, 'empty-dsh'),
+      OPENCODE_CONFIG_DIR: join(dir, 'empty-opencode'),
+      GEMINI_CLI_HOME: join(dir, 'empty-gemini'),
+      AGY_HOME: join(dir, 'empty-agy'),
+      ZCODE_HOME: join(dir, 'empty-zcode'),
+      KIOKU_URL: base,
+    }
+    const result = await run()
+    expect(result.code).toBe(1)
+    expect(result.text).toContain('尚未配置 Kioku 服务地址与客户端：运行 kioku 打开控制台配置')
+    expect(result.text).toContain('检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL')
+    expect(result.text).not.toContain('在 Claude Code 里启用 kioku 插件')
+  })
 })
