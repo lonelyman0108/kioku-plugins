@@ -1,5 +1,6 @@
 // Antigravity (agy) 插件钩子：转发 SessionStart、PreInvocation、Stop 给 Kioku。
-// PreInvocation 在同一轮工具调用里会多次触发，按 transcript 最新 USER_INPUT 位置去重，每轮只召回一次。
+// 状态文件同时记录本轮召回签名与最近一次上报签名，避免同一轮多次工具调用重复召回，
+// 也避免唤醒或等待循环重复触发 Stop 时重放同一条回复；异常终止的 Stop 直接忽略。
 // 任何失败都保持退出码 0、输出合法 JSON {}，不阻断会话，错误写 stderr（不带访问密钥）。
 
 import { createHash, randomUUID } from 'node:crypto'
@@ -37,6 +38,8 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const STATE_PREFIX = 'turn.'
 const STATE_MAX_AGE = 24 * 60 * 60 * 1000
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
+const SKIP_STOP_REASONS = new Set(['ERROR', 'USER_CANCELED', 'TERMINAL_CUSTOM_HOOK'])
+const EMPTY_TRANSCRIPT = Object.freeze({ userStep: null, replyStep: null, reply: '' })
 
 function setupHint(locale) {
   return tCore('plugin.setupHint', { platform: 'agy' }, locale)
@@ -61,7 +64,23 @@ async function readState(env, sessionId) {
   const file = stateFile(env, sessionId)
   if (!file) return null
   try {
-    return JSON.parse(await readFile(file, 'utf8'))
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const recalledSig =
+      typeof raw.recalledSig === 'string'
+        ? raw.recalledSig
+        : raw.recalledSig === undefined && typeof raw.sig === 'string'
+          ? raw.sig
+          : null
+    return {
+      recalledSig,
+      reportedSig: typeof raw.reportedSig === 'string' ? raw.reportedSig : null,
+      prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
+      project:
+        raw.project && typeof raw.project === 'object' && !Array.isArray(raw.project)
+          ? raw.project
+          : undefined,
+    }
   } catch {
     return null
   }
@@ -93,9 +112,9 @@ async function sweepState(env) {
   }
 }
 
-// 只读 transcript 末尾一段 JSONL，提取最新用户步骤序号与本轮最新的助手回复文本
+// 只读 transcript 末尾一段 JSONL，提取最新用户步骤序号、本轮最新助手回复步骤序号与文本
 async function readTranscriptTail(path) {
-  if (typeof path !== 'string' || !path) return { userStep: null, reply: '' }
+  if (typeof path !== 'string' || !path) return EMPTY_TRANSCRIPT
   let handle
   try {
     handle = await open(path, 'r')
@@ -103,23 +122,25 @@ async function readTranscriptTail(path) {
     const size = info.size
     const start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES)
     const len = size - start
-    if (len <= 0) return { userStep: null, reply: '' }
+    if (len <= 0) return EMPTY_TRANSCRIPT
     const buf = Buffer.alloc(len)
     const { bytesRead } = await handle.read(buf, 0, len, start)
-    if (bytesRead <= 0) return { userStep: null, reply: '' }
+    if (bytesRead <= 0) return EMPTY_TRANSCRIPT
     let text = buf.subarray(0, bytesRead).toString('utf8')
     if (start > 0) {
       const nl = text.indexOf('\n')
       text = nl >= 0 ? text.slice(nl + 1) : ''
     }
     let userStep = null
+    let replyStep = null
     let reply = ''
     for (const line of text.split('\n')) {
       if (!line.trim()) continue
       try {
         const entry = JSON.parse(line)
-        if (entry?.type === 'USER_INPUT' && entry.step_index !== undefined) {
-          userStep = String(entry.step_index)
+        if (entry?.type === 'USER_INPUT') {
+          userStep = entry.step_index != null ? String(entry.step_index) : null
+          replyStep = null
           reply = ''
         } else if (
           entry?.type === 'PLANNER_RESPONSE' &&
@@ -127,14 +148,15 @@ async function readTranscriptTail(path) {
           entry.content.trim()
         ) {
           reply = entry.content
+          replyStep = entry.step_index != null ? String(entry.step_index) : null
         }
       } catch {
         // 忽略截断或不完整行
       }
     }
-    return { userStep, reply }
+    return { userStep, replyStep, reply }
   } catch {
-    return { userStep: null, reply: '' }
+    return EMPTY_TRANSCRIPT
   } finally {
     await handle?.close().catch(() => {})
   }
@@ -143,6 +165,12 @@ async function readTranscriptTail(path) {
 function turnSignature(prompt, userStep) {
   const hash = createHash('sha256').update(prompt).digest('hex').slice(0, 16)
   return `${userStep ?? 'none'}:${hash}`
+}
+
+function reportSignature(userStep, replyStep, user, reply) {
+  return createHash('sha256')
+    .update(JSON.stringify([userStep ?? 'none', replyStep ?? 'none', user, reply]))
+    .digest('hex')
 }
 
 function buildInjectResult(text) {
@@ -208,9 +236,10 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
     const sig = turnSignature(prompt, userStep)
     if (sessionId) {
       const prev = await readState(env, sessionId)
-      if (prev?.sig === sig) return {}
+      if (prev?.recalledSig === sig) return {}
       await writeState(env, sessionId, {
-        sig,
+        recalledSig: sig,
+        reportedSig: prev?.reportedSig ?? null,
         prompt: clip(prompt, MAX_PROMPT),
         ...(Object.keys(detectedProject).length ? { project: detectedProject } : {}),
       }).catch(() => {})
@@ -223,20 +252,53 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
   }
 
   if (event === 'turn.end') {
-    if (input.continuationActive === true) return {}
-    const file = sessionId ? stateFile(env, sessionId) : null
-    const prev = sessionId ? await readState(env, sessionId) : null
-    if (file) await rm(file, { force: true }).catch(() => {})
+    if (input.continuationActive === true || SKIP_STOP_REASONS.has(input.terminationReason)) {
+      return {}
+    }
+    if (!sessionId) return {}
+    const prev = await readState(env, sessionId)
     const user =
       (typeof input.lastUserInput === 'string' && input.lastUserInput.trim()) || prev?.prompt || ''
-    if (!sessionId || !user) return {}
-    const { reply } = await readTranscriptTail(input.transcriptPath)
-    if (!reply.trim()) return {}
+    if (!user) return {}
+    const { userStep, replyStep, reply } = await readTranscriptTail(input.transcriptPath)
+    const trimmedReply = reply.trim()
+    const clippedUser = clip(user, MAX_PROMPT)
     const project = explicitCwd ? detectedProject : (prev?.project ?? detectedProject)
+    const projectField = Object.keys(project).length ? { project } : {}
+    if (!trimmedReply) {
+      if (userStep === null && prev?.recalledSig) {
+        await writeState(env, sessionId, {
+          recalledSig: null,
+          reportedSig: prev.reportedSig,
+          prompt: clippedUser,
+          ...projectField,
+        }).catch(() => {})
+      }
+      return {}
+    }
+    const clippedReply = clip(trimmedReply, MAX_REPLY)
+    const reportSig = reportSignature(userStep, replyStep, clippedUser, clippedReply)
+    if (prev?.reportedSig === reportSig) {
+      if (userStep === null && prev.recalledSig) {
+        await writeState(env, sessionId, {
+          recalledSig: null,
+          reportedSig: prev.reportedSig,
+          prompt: clippedUser,
+          ...projectField,
+        }).catch(() => {})
+      }
+      return {}
+    }
     if (Object.keys(project).length) body.project = project
-    body.user = clip(user, MAX_PROMPT)
-    body.reply = clip(reply.trim(), MAX_REPLY)
+    body.user = clippedUser
+    body.reply = clippedReply
     await postEvent(base, key, body, timeout, undefined, locale)
+    await writeState(env, sessionId, {
+      recalledSig: userStep !== null ? (prev?.recalledSig ?? null) : null,
+      reportedSig: reportSig,
+      prompt: clippedUser,
+      ...projectField,
+    }).catch(() => {})
     return {}
   }
 
