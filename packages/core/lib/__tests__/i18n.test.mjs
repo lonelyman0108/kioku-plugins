@@ -47,7 +47,7 @@ import { parseRunArgs, runUsage, UsageError } from '../run.mjs'
 import { mode } from './fakeCommand.mjs'
 
 const bin = fileURLToPath(new URL('../../bin/kioku', import.meta.url))
-const i18nModule = fileURLToPath(new URL('../i18n.mjs', import.meta.url))
+const i18nModule = new URL('../i18n.mjs', import.meta.url).href
 
 function spawnNode(args, env) {
   return new Promise((resolve) => {
@@ -209,7 +209,13 @@ describe('i18n 核心基础能力', () => {
   })
 
   it('真实进程（无 VITEST）下 C / POSIX 解析为 en，未设 POSIX 变量时回退至 Intl', async () => {
-    const cleanEnv = { PATH: process.env.PATH, KIOKU_CONFIG_DIR: join(dir, 'empty') }
+    const cleanEnv = {
+      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      ...(process.env.Path ? { Path: process.env.Path } : {}),
+      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      ...(process.env.USERPROFILE ? { USERPROFILE: process.env.USERPROFILE } : {}),
+      KIOKU_CONFIG_DIR: join(dir, 'empty'),
+    }
     const res = await spawnNode(
       [
         '--input-type=module',
