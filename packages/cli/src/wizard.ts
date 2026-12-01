@@ -768,14 +768,26 @@ export async function wizard({
     const baseActions = actionsFor(state, ctx.locale)
     const langAction = {
       value: 'lang',
-      label: tr('tui.wizard.actionLanguage'),
+      label: ctx.url ? tr('tui.wizard.actionLanguage') : tr('tui.onboarding.optLanguage'),
       hint: LOCALE_NATIVE_NAMES[ctx.locale],
     }
-    const exitIdx = baseActions.findIndex((item) => item.value === 'exit')
-    const menuOptions =
-      exitIdx >= 0
-        ? [...baseActions.slice(0, exitIdx), langAction, ...baseActions.slice(exitIdx)]
-        : [...baseActions, langAction]
+    let menuOptions: typeof baseActions
+    if (!ctx.url) {
+      let insertAt = 0
+      while (
+        insertAt < baseActions.length &&
+        (baseActions[insertAt].value === 'local' || baseActions[insertAt].value === 'server')
+      ) {
+        insertAt++
+      }
+      menuOptions = [...baseActions.slice(0, insertAt), langAction, ...baseActions.slice(insertAt)]
+    } else {
+      const exitIdx = baseActions.findIndex((item) => item.value === 'exit')
+      menuOptions =
+        exitIdx >= 0
+          ? [...baseActions.slice(0, exitIdx), langAction, ...baseActions.slice(exitIdx)]
+          : [...baseActions, langAction]
+    }
     const choice = await ui.select({ message: tr('tui.wizard.menuPrompt'), options: menuOptions })
     if (cancelled(ui, choice) || choice === 'exit') {
       ui.outro(tr('tui.wizard.outro'))

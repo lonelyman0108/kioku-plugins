@@ -545,6 +545,30 @@ describe('kioku lang 子命令', () => {
     expect(outAuto.output()).toContain('English (en)')
   })
 
+  it('存在 KIOKU_LANG 时执行 kioku lang auto / system 仍按系统语言回显', async () => {
+    const envWithOverride: Env = {
+      ...baseEnv,
+      KIOKU_LANG: 'zh-TW',
+      LANG: 'en_US.UTF-8',
+    }
+
+    const outAuto = createBufferWriter()
+    expect(await langCommand(['auto'], { env: envWithOverride, out: outAuto })).toBe(0)
+    expect(readLocalePreferenceSync(baseEnv)).toBe('auto')
+    expect(outAuto.output()).toContain('English (en)')
+    expect(outAuto.output()).not.toContain('繁體中文')
+
+    const outSystem = createBufferWriter()
+    expect(await langCommand(['system'], { env: envWithOverride, out: outSystem })).toBe(0)
+    expect(readLocalePreferenceSync(baseEnv)).toBe('auto')
+    expect(outSystem.output()).toContain('English (en)')
+    expect(outSystem.output()).not.toContain('繁體中文')
+
+    const outJson = createBufferWriter()
+    expect(await langCommand(['auto', '--json'], { env: envWithOverride, out: outJson })).toBe(0)
+    expect(JSON.parse(outJson.output())).toMatchObject({ locale: 'en', preference: 'auto' })
+  })
+
   it('交互模式展示四个选项并保存选择，取消时不改写配置', async () => {
     const seenOptions: Array<{ value: string; label: string }> = []
     const makeUi = (choice: string | symbol): PromptsUi => ({
@@ -882,6 +906,36 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
     }
   })
 
+  it('renderTuiFrame 在 48 / 60 列窄屏与三种语言下不超宽且底部固定保留 [L] 语言键', () => {
+    const expectedTail: Record<'zh-CN' | 'zh-TW' | 'en', RegExp> = {
+      'zh-CN': /\[?L\]?\s+语言/,
+      'zh-TW': /\[?L\]?\s+語言/,
+      en: /\[?L\]?\s+Lang/,
+    }
+    const themes = [
+      createTheme({ stream: { isTTY: false }, env: { NO_COLOR: '1' } }),
+      createTheme({ color: true, env: { COLORTERM: 'truecolor' } }),
+    ]
+    for (const locale of ['zh-CN', 'zh-TW', 'en'] as const) {
+      for (const columns of [48, 60]) {
+        for (const theme of themes) {
+          const lines = renderTuiFrame(sampleState(locale), columns, 20, theme, locale)
+          expect(lines).toHaveLength(20)
+          for (const line of lines) {
+            expect(
+              displayWidth(stripAnsi(line)),
+              `${locale}@${columns} line overflow: ${stripAnsi(line)}`,
+            ).toBeLessThanOrEqual(columns)
+          }
+          const bottomLine = stripAnsi(lines.at(-1) ?? '')
+          expect(bottomLine).toMatch(expectedTail[locale])
+          expect(bottomLine).toMatch(/\[?\?\]?/)
+          expect(bottomLine).toMatch(/\[?q\]?/)
+        }
+      }
+    }
+  })
+
   it('runTui 按 L 打开语言弹窗、Esc 取消、选择 English 后持久化并即时重绘，且小写 l 保留给本机服务', async () => {
     const { ttyIn, out, writes } = createFakeTty(104, 28)
     let localModalOpened = false
@@ -964,8 +1018,9 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
     expect(await done).toBe(0)
   })
 
-  it('wizard 菜单选择切换语言后保存偏好并即时以新语言渲染后续菜单', async () => {
+  it('wizard 菜单选择切换语言后保存偏好并即时以新语言渲染后续菜单，且首次未配服务时双语语言项置顶', async () => {
     const prompts: string[] = []
+    const menuSnapshots: Array<Array<{ value: string; label: string; hint?: string }>> = []
     const answers = ['lang', 'en', 'exit']
     const ui: PromptsUi = {
       isCancel: (v) => v === CANCEL,
@@ -982,6 +1037,9 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
       },
       select: async (cfg) => {
         prompts.push(cfg.message)
+        menuSnapshots.push(
+          cfg.options.map((o) => ({ value: String(o.value), label: o.label, hint: o.hint })),
+        )
         return (answers.shift() ?? 'exit') as never
       },
       multiselect: async () => CANCEL,
@@ -1016,6 +1074,66 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
     expect(prompts[0]).toBe('要做什么')
     expect(prompts[1]).toBe('选择显示语言')
     expect(prompts[2]).toBe('Choose an action')
+    // 已配置 url 时 lang 紧挨 exit 之前且使用单语标题
+    const configuredMenu = menuSnapshots[0]
+    expect(configuredMenu.map((o) => o.value).slice(-2)).toEqual(['lang', 'exit'])
+    expect(configuredMenu.find((o) => o.value === 'lang')).toEqual({
+      value: 'lang',
+      label: '切换语言',
+      hint: '简体中文',
+    })
+    const configuredEnMenu = menuSnapshots[2]
+    expect(configuredEnMenu.map((o) => o.value).slice(-2)).toEqual(['lang', 'exit'])
+    expect(configuredEnMenu.find((o) => o.value === 'lang')).toEqual({
+      value: 'lang',
+      label: 'Language',
+      hint: 'English',
+    })
+
+    // 未配置 url 时首屏双语语言项位于 local / server 之后、exit 之前
+    setLocale(null)
+    const firstRunMenus: Array<Array<{ value: string; label: string; hint?: string }>> = []
+    const firstRunAnswers = ['lang', 'zh-CN', 'exit']
+    const firstRunUi: PromptsUi = {
+      ...ui,
+      select: async (cfg) => {
+        firstRunMenus.push(
+          cfg.options.map((o) => ({ value: String(o.value), label: o.label, hint: o.hint })),
+        )
+        return (firstRunAnswers.shift() ?? 'exit') as never
+      },
+    }
+    const firstCode = await wizard({
+      ui: firstRunUi,
+      env: baseEnv,
+      cwd: dir,
+      out: createBufferWriter(),
+      deps: {
+        defaultServerUrl: async () => null,
+        scan: async () => ({ server: null, platforms: [] }),
+        writeLocalePreference: (pref, env) => writeLocalePreference(pref, env),
+      },
+    })
+    expect(firstCode).toBe(0)
+    // 此前 config.json 为 en，首屏英文下应显示 Language / 语言
+    const firstMenu = firstRunMenus[0]
+    expect(firstMenu.map((o) => o.value).slice(0, 3)).toEqual(['local', 'server', 'lang'])
+    expect(firstMenu.findIndex((o) => o.value === 'lang')).toBeLessThan(
+      firstMenu.findIndex((o) => o.value === 'exit'),
+    )
+    expect(firstMenu[2]).toEqual({
+      value: 'lang',
+      label: 'Language / 语言',
+      hint: 'English',
+    })
+    // 切回简体中文后仍未配置 url，保持在 local / server 之后并使用双语标签
+    const afterZhMenu = firstRunMenus[2]
+    expect(afterZhMenu.map((o) => o.value).slice(0, 3)).toEqual(['local', 'server', 'lang'])
+    expect(afterZhMenu[2]).toEqual({
+      value: 'lang',
+      label: '切换语言 / Language',
+      hint: '简体中文',
+    })
   })
 })
 

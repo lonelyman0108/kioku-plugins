@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
+import { LOCALE_NATIVE_NAMES, readLocalePreferenceSync, setLocale, tFor } from '../i18n/index.ts'
 import { readCliPreferences, writeCliPreferences } from '../identity.ts'
 import {
   defaultServerUrl,
@@ -244,6 +245,7 @@ describe('renderTuiFrame 纯渲染布局与弹出层对齐', () => {
         options: [
           { value: 'server', label: '填写已有服务地址', hint: '已有远端或本机服务' },
           { value: 'local', label: '在本机启动 Kioku', hint: '用 Docker Compose 部署' },
+          { value: 'language', label: '切换语言 / Language', hint: '简体中文' },
           { value: 'skip', label: '暂不配置，先查看面板' },
         ],
         cursor: 0,
@@ -1411,37 +1413,244 @@ describe('runTui 交互工作台状态流', () => {
       expect(await quitWhenIdle(ttyIn, done)).toBe(0)
     }
 
-    // 2. 48×12 矮屏带环境变量警告的首次引导框不裁剪底部 Esc 跳过
-    {
+    // 2. 48×12 矮屏与 80×26 常规屏带环境变量警告的首次引导框：三语与有无色彩均不超宽、不裁关键键位且宽屏单行底栏不折行
+    const renderThemes = [
+      createTheme({ color: false }),
+      createTheme({ color: true, env: { COLORTERM: 'truecolor' } }),
+    ]
+    for (const locale of ['zh-CN', 'zh-TW', 'en'] as const) {
+      const tr = tFor(locale)
+      const options = [
+        {
+          value: 'server' as const,
+          label: tr('tui.onboarding.optServer'),
+          hint: tr('tui.onboarding.optServerHint'),
+        },
+        {
+          value: 'local' as const,
+          label: tr('tui.onboarding.optLocal'),
+          hint: tr('tui.onboarding.optLocalHint'),
+        },
+        {
+          value: 'language' as const,
+          label: tr('tui.onboarding.optLanguage'),
+          hint: LOCALE_NATIVE_NAMES[locale],
+        },
+        { value: 'skip' as const, label: tr('tui.onboarding.optSkip') },
+      ]
       const state = makeState({
+        locale,
         url: null,
         server: null,
         platforms: [],
         selectedId: '',
         modal: {
           kind: 'onboarding',
-          title: '首次使用 Kioku',
-          prompt: '尚未设置服务地址，请先指定服务端后再接入本机客户端：',
-          hint: '环境变量 KIOKU_SERVER_URL 格式有误：服务地址要以 http:// 或 https:// 开头',
-          options: [
-            { value: 'server', label: '填写已有服务地址', hint: '已有远端或本机服务' },
-            { value: 'local', label: '在本机启动 Kioku', hint: '用 Docker Compose 部署' },
-            { value: 'skip', label: '暂不配置，先查看面板' },
-          ],
+          title: tr('tui.onboarding.title'),
+          prompt: tr('tui.onboarding.defaultPrompt'),
+          hint: serverEnvHint({ KIOKU_SERVER_URL: 'ftp://kioku.example.com' }, locale),
+          options,
           cursor: 0,
         },
       })
-      const lines = renderTuiFrame(state, 48, 12, createTheme({ color: false }))
-      expect(lines).toHaveLength(12)
-      for (const line of lines) {
-        expect(displayWidth(stripAnsi(line))).toBeLessThanOrEqual(48)
+      const fullFooter = tr('tui.modal.onboardingFooter')
+      const tinyFooter = tr('tui.modal.onboardingFooterTiny')
+      expect(displayWidth(fullFooter)).toBeLessThanOrEqual(62)
+      expect(displayWidth(tinyFooter)).toBeLessThanOrEqual(38)
+
+      for (const theme of renderThemes) {
+        const tinyLines = renderTuiFrame(state, 48, 12, theme, locale)
+        expect(tinyLines).toHaveLength(12)
+        for (const line of tinyLines) {
+          expect(displayWidth(stripAnsi(line))).toBeLessThanOrEqual(48)
+        }
+        const tinyJoined = stripAnsi(tinyLines.join('\n'))
+        expect(tinyJoined).toContain(tr('tui.onboarding.title'))
+        for (const opt of options) {
+          expect(tinyJoined).toContain(opt.label)
+        }
+        expect(tinyLines.some((line) => stripAnsi(line).includes(tinyFooter))).toBe(true)
+
+        const wideLines = renderTuiFrame(state, 80, 26, theme, locale)
+        expect(wideLines).toHaveLength(26)
+        for (const line of wideLines) {
+          expect(displayWidth(stripAnsi(line))).toBeLessThanOrEqual(80)
+        }
+        expect(wideLines.some((line) => stripAnsi(line).includes(fullFooter))).toBe(true)
       }
-      const joined = stripAnsi(lines.join('\n'))
-      expect(joined).toContain('首次使用 Kioku')
-      expect(joined).toContain('填写已有服务地址')
-      expect(joined).toContain('在本机启动 Kioku')
-      expect(joined).toContain('暂不配置，先查看面板')
-      expect(joined).toContain('Esc 跳过')
+    }
+  })
+
+  it('首次引导弹层支持大写 L 与方向键原地切语言（不误触 Docker）、Esc 回退、热刷新画布与客户端提示后正常配置服务', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'kioku-tui-onboard-lang-'))
+    try {
+      const env = {
+        HOME: tmp,
+        USERPROFILE: tmp,
+        KIOKU_CONFIG_DIR: join(tmp, 'kioku'),
+        KIOKU_URL: 'https://kioku.example.com',
+      }
+      const { ttyIn, out, writes } = createFakeTty(104, 28)
+      const localHealthy = vi.fn(async () => true)
+      const localHasCompose = vi.fn(async () => true)
+      const deps: Partial<TuiDeps> = {
+        defaultServerUrl: async () => null,
+        serverHealth: async () => ({
+          reachable: true,
+          version: '0.8.0',
+          problem: null,
+          needsSetup: false,
+        }),
+        scanLocalPlatform: async (id) => ({
+          row: {
+            id,
+            name: id === 'codex' ? 'Codex' : id,
+            present: id === 'codex',
+            presence: id === 'codex' ? 'installed' : 'absent',
+            connection: 'none',
+            plugin: id === 'codex' ? false : null,
+            memory: id === 'codex' ? 'on' : null,
+          },
+          config: null,
+        }),
+        local: {
+          healthy: localHealthy,
+          hasCompose: localHasCompose,
+          portBusy: async () => false,
+          prepareDir: async () => {
+            throw new Error('unexpected')
+          },
+          composeUp: async () => {},
+          composeState: async () => 'none',
+          latestRelease: async () => ({ ref: 'v0.8.0', imageTag: '0.8.0', release: true }),
+          setupCodeIn: async () => null,
+          setupDone: async () => true,
+          waitUntil: async () => true,
+        },
+      }
+
+      const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.join(''))
+        expect(text).toContain('首次使用 Kioku')
+        expect(text).toContain('切换语言 / Language')
+        expect(text).toContain('[L] 语言')
+      })
+
+      // 按大写 L 弹出语言选择弹窗，绝不误触本机 Docker 流程
+      const beforeShiftL = writes.length
+      ttyIn.emit('keypress', 'L', { name: 'l', shift: true })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeShiftL).join(''))).toContain('选择显示语言'),
+      )
+      expect(localHealthy).not.toHaveBeenCalled()
+      expect(localHasCompose).not.toHaveBeenCalled()
+
+      // 在语言弹窗按 Esc 取消，平滑退回引导卡且不写 config.json
+      const beforeCancelLang = writes.length
+      ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.slice(beforeCancelLang).join(''))
+        expect(text).toContain('首次使用 Kioku')
+        expect(text).toContain('填写已有服务地址')
+      })
+      expect(readLocalePreferenceSync(env)).toBeNull()
+
+      // 再按大写 L 切换到 English（初始在 auto 索引 3，上移一次到 English 索引 2）
+      const beforeOpenLang = writes.length
+      ttyIn.emit('keypress', 'L', { name: 'l', shift: true })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeOpenLang).join(''))).toContain('选择显示语言'),
+      )
+      ttyIn.emit('keypress', '', { name: 'up' })
+      const beforeSwitchEn = writes.length
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.slice(beforeSwitchEn).join(''))
+        expect(text).toContain('Welcome to Kioku')
+        expect(text).toContain('Language / 语言')
+        expect(text).toContain('Detected KIOKU_URL; Kioku uses KIOKU_SERVER_URL')
+        expect(text).toContain('Switched to English')
+        expect(text).toContain('Server URL not set')
+      })
+      expect(readLocalePreferenceSync(env)).toBe('en')
+      expect(localHealthy).not.toHaveBeenCalled()
+
+      // 按 Esc 跳过引导回到主面板，验证后台画布已热刷新为英文（含 serverEnvHint 重译）
+      const beforeSkip = writes.length
+      ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.slice(beforeSkip).join(''))
+        expect(text).toContain('Server & Access')
+        expect(text).toContain('Local Environment')
+        expect(text).not.toContain('Welcome to Kioku')
+      })
+      const beforeFullRedraw = writes.length
+      out.emit('resize')
+      await vi.waitFor(() => {
+        const fullFrame = stripAnsi(writes.slice(beforeFullRedraw).join(''))
+        expect(fullFrame).toContain('Server URL not set')
+        expect(fullFrame).toContain('Detected KIOKU_URL; Kioku uses KIOKU_SERVER_URL')
+        expect(fullFrame).toContain('Server & Access')
+        expect(fullFrame).not.toContain('Welcome to Kioku')
+        expect(fullFrame).not.toContain('检测到环境变量')
+      })
+
+      // 在 Codex 上按 Enter 重新唤起带客户端名的引导卡，用方向键选 language 切回简体中文
+      const beforeClientOnboard = writes.length
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.slice(beforeClientOnboard).join(''))
+        expect(text).toContain('Welcome to Kioku')
+        expect(text).toContain('Set a server URL to connect Codex:')
+      })
+
+      // 方向键下移两次（server -> local -> language）按 Enter 打开语言弹窗
+      const beforeArrowLang = writes.length
+      ttyIn.emit('keypress', '', { name: 'down' })
+      ttyIn.emit('keypress', '', { name: 'down' })
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeArrowLang).join(''))).toContain(
+          'Choose display language',
+        ),
+      )
+
+      // 当前选中为 en（索引 2），上移两次到 简体中文（索引 0）并确认
+      ttyIn.emit('keypress', '', { name: 'up' })
+      ttyIn.emit('keypress', '', { name: 'up' })
+      const beforeSwitchZh = writes.length
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() => {
+        const text = stripAnsi(writes.slice(beforeSwitchZh).join(''))
+        expect(text).toContain('首次使用 Kioku')
+        expect(text).toContain('配置服务端后即可接入 Codex')
+        expect(text).toContain('检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL')
+      })
+      expect(readLocalePreferenceSync(env)).toBe('zh-CN')
+
+      // 在原地引导卡直接按 s 进入服务地址配置并保存
+      const beforeServer = writes.length
+      ttyIn.emit('keypress', 's', { name: 's' })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeServer).join(''))).toContain('设置服务地址'),
+      )
+      for (const ch of 'https://kioku.example.com') {
+        ttyIn.emit('keypress', ch, { name: ch })
+      }
+      ttyIn.emit('keypress', '\r', { name: 'return' })
+      await vi.waitFor(() =>
+        expect(stripAnsi(writes.slice(beforeServer).join(''))).toContain(
+          '已切换到 https://kioku.example.com',
+        ),
+      )
+
+      expect(localHealthy).not.toHaveBeenCalled()
+      expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+      expect(await readCliPreferences(env)).toEqual({ serverUrl: 'https://kioku.example.com' })
+    } finally {
+      setLocale(null)
+      rmSync(tmp, { recursive: true, force: true })
     }
   })
 })
