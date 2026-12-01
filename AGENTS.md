@@ -1,6 +1,6 @@
 # kioku-plugins
 
-Kioku 的客户端插件：Claude Code 与 Codex 的插件（Node 的钩子脚本，vitest 测试）、Gemini CLI 的扩展（钩子与持久化同步目录）、Antigravity 插件（插件目录与 hooks）、OpenCode 插件（npm/config 钩子）、pi 的扩展（在 pi 进程里跑的 JS）、OpenClaw 的记忆插件（在网关进程里跑的 JS，发 npm）、DeepSeek Harness 的插件（Cordis 插件，按仓库装）、Hermes 的记忆提供方（Python，只用标准库，uv 与 pytest），以及各 JS 插件共用的实现（`packages/core`）与发到 npm 的 `kioku` 命令（`packages/cli`）。服务端、接口与规则在 [Kioku 仓库](https://github.com/lonelyman0108/kioku)。
+Kioku 的客户端插件：Claude Code 与 Codex 的插件（Node 的钩子脚本，vitest 测试）、Gemini CLI 的扩展（钩子与持久化同步目录）、Antigravity 插件（插件目录与 hooks）、OpenCode 插件（npm/config 钩子）、pi 的扩展（在 pi 进程里跑的 JS）、OpenClaw 的记忆插件（在网关进程里跑的 JS，发 npm）、DeepSeek Harness 的插件（Cordis 插件，按仓库装）、ZCode 插件（插件目录、hooks 与内置 stdio MCP 桥接）、Hermes 的记忆提供方（Python，只用标准库，uv 与 pytest），以及各 JS 插件共用的实现（`packages/core`）与发到 npm 的 `kioku` 命令（`packages/cli`）。服务端、接口与规则在 [Kioku 仓库](https://github.com/lonelyman0108/kioku)。
 
 提交、PR、发版的完整规范见 [CONTRIBUTING.md](CONTRIBUTING.md)；本文件只写 agent 需要、又无法从代码推出来的内容，每条约定都附原因。超过 300 行时拆到子目录的 AGENTS.md。
 
@@ -43,25 +43,30 @@ Kioku 的客户端插件：Claude Code 与 Codex 的插件（Node 的钩子脚�
 |---|---|
 | `scripts/check.sh` | 唯一门禁入口，本地与 CI 行为一致 |
 | `scripts/ci/` | 只被 CI 调用的小脚本 |
-| `docs/plans/` | 计划文档，一个主题一份，持续勾选 |
-| `docs/adr/` | 长期决策记录 |
-
+| `docs/README.md` | 全仓文档索引（默认英文） |
+| `docs/setup.md` | 仓库与 GitHub 平台、Runner、npm 受信发布初始化（默认英文） |
+| `docs/doc-maintenance.md` | 文档归属、命名模式、防漂移核查与归档规范 |
+| `docs/plans/` | 活跃计划文档，命名 `YYYY-MM-DD-<slug>.md`（模板见 `template.md`），完成后归档到 `docs/archive/plans/` |
+| `docs/archive/` | 已完成或已取代的历史文档（`README.md` 索引，不作现行事实源） |
+| `docs/adr/` | 长期决策记录（`NNNN-<slug>.md`） |
 | `plugins/claude-code` | Claude Code 插件；根目录的 `.claude-plugin/marketplace.json` 把本仓库作为插件市场。hooks 与 `hooks/mcp-stdio.mjs` 支持 `/plugin` 配置，选项留空时回退读取 `~/.config/kioku/claude-code.json` |
-| `packages/core` | 各 JS 插件共用的零依赖运行时（`http.mjs`、`profile.mjs`、`config.mjs`、`text.mjs`、`usage.mjs`、`command.mjs`、`mcp.mjs`、`redact.mjs`、`lifecycle.mjs`、`run.mjs`、`kioku.mjs` 与 `bin/kioku` 入口）；保持纯运行时最小集合，向导、终端界面与平台诊断不放这里 |
-| `packages/cli` | 发到 npm 的 `@kioku-memory/cli`：TypeScript + tsdown 构建成零外部运行依赖的单文件包 `dist/index.mjs`（`bin/kioku` 运行它）。包含各平台接入、多形态识别、校验、迁移与巡检（`claudeCode.ts`、`codex.ts`、`pi.ts`、`hermes.ts`、`openclaw.ts`、`dsh.ts`、`opencode.ts`、`gemini.ts`、`agy.ts`、`zcode.ts`、`detection.ts`、`api.ts`、`legacy.ts`、`doctor.ts`、`setup.ts`、`login.ts`、`connect.ts`、`install.ts`、`installer.ts`、`conflicts.ts`、`clean.ts`、`import.ts`、`sources.ts`、`local.ts`、`panel.ts`、`wizard.ts`、`identity.ts`）、状态/接入/记忆与升级迁移命令（`commands/status.ts`、`commands/manage.ts`、`commands/memory.ts`、`commands/migrate.ts`）、终端 UI 层（`ui/{width,theme,screen,viewport,lineInput,clipboard,prompts,tui}.ts`）及 `copyRules.test.ts` |
+| `packages/core` | 各 JS 插件共用的零依赖运行时（`http.mjs`、`i18n.mjs`、`profile.mjs`、`config.mjs`、`text.mjs`、`usage.mjs`、`command.mjs`、`mcp.mjs`、`redact.mjs`、`lifecycle.mjs`、`run.mjs`、`kioku.mjs` 与 `bin/kioku` 入口）；保持纯运行时最小集合，向导、终端界面与平台诊断不放这里 |
+| `packages/cli` | 发到 npm 的 `@kioku-memory/cli`：TypeScript + tsdown 构建成零外部运行依赖的单文件包 `dist/index.mjs`（`bin/kioku` 运行它）。包含各平台接入、多形态识别、校验、迁移与巡检（`claudeCode.ts`、`codex.ts`、`pi.ts`、`hermes.ts`、`openclaw.ts`、`dsh.ts`、`opencode.ts`、`gemini.ts`、`agy.ts`、`zcode.ts`、`detection.ts`、`api.ts`、`legacy.ts`、`doctor.ts`、`setup.ts`、`login.ts`、`connect.ts`、`install.ts`、`installer.ts`、`conflicts.ts`、`clean.ts`、`import.ts`、`sources.ts`、`local.ts`、`panel.ts`、`wizard.ts`、`identity.ts`、`secret.ts`）、子命令（`commands/status.ts`、`commands/manage.ts`、`commands/memory.ts`、`commands/cred.ts`、`commands/lang.ts`、`commands/migrate.ts`）、多语言词典（`i18n/`）、终端 UI 层（`ui/{width,theme,screen,viewport,lineInput,clipboard,prompts,tui}.ts`）及 `copyRules.test.ts` / `cliI18n.test.ts` |
 | `plugins/claude-code/bin`、`plugins/claude-code/lib` | `packages/core` 的副本，由 `scripts/sync-core.mjs` 生成，不手改。插件启用期间 `bin/` 在 Bash 工具的 `PATH` 里 |
 | `plugins/codex` | Codex 插件：清单在 `.codex-plugin/plugin.json`，钩子在 `hooks/`，`bin/`、`lib/` 同样是副本；根目录的 `.agents/plugins/marketplace.json` 把本仓库作为 Codex 的插件市场 |
 | `plugins/pi` | pi 的扩展：入口 `index.js`（`createKioku` 是可以单测的那一层），`lib/` 同样是副本；根 `package.json` 的 `pi` 键把本仓库作为 pi 的包 |
-| `plugins/hermes` | Hermes 的记忆提供方：`kioku_bridge.py` 是不依赖 Hermes 的那一层（请求、会话状态），`__init__.py` 把 Hermes 的回调接过去；`plugin.yaml` 里的 `name` 就是装好之后的目录名与 `memory.provider` 的值。不收核心的副本（Python） |
+| `plugins/hermes` | Hermes 的记忆提供方：`kioku_bridge.py` 是不依赖 Hermes 的那一层（请求、会话状态），`i18n.py` 提供纯标准库三语支持，`__init__.py` 把 Hermes 的回调接过去；`plugin.yaml` 里的 `name` 就是装好之后的目录名与 `memory.provider` 的值。不收核心的副本（Python） |
 | `plugins/openclaw` | OpenClaw 的记忆插件，发到 npm 的 `@kioku-memory/openclaw`：清单 `openclaw.plugin.json`（`kind: "memory"`，工具名要在 `contracts.tools` 里声明），入口 `index.js` 只把状态挂到进程上，`kioku.js` 的 `createKioku` 是可以单测的那一层；`lib/` 同样是副本 |
 | `plugins/dsh` | DeepSeek Harness 的插件：`cordis.patch.yml` 是补丁（装上插件、挂 MCP 客户端），根 `package.json` 的 `dsh` 键把本仓库登记成它的 bundle；入口 `index.js`，`kioku.js` 的 `createKioku` 是可以单测的那一层；`lib/` 同样是副本 |
 | `plugins/opencode` | OpenCode 的插件：在 `config` 钩子自动注册远程 MCP 服务并在 `experimental.chat.system.transform`、`chat.message` 与 `session.idle` 转发生命周期；`lib/` 同样是副本 |
 | `plugins/gemini` | Gemini CLI 扩展：清单 `gemini-extension.json`，钩子 `hooks/hooks.json` 与 `hooks/forward.mjs`；`lib/` 同样是副本 |
 | `plugins/agy` | Antigravity 插件：清单 `plugin.json`，钩子 `hooks.json` 与 `hooks/forward.mjs`（单轮工具调用按 transcript 步骤去重）；`lib/` 同样是副本 |
+| `plugins/zcode` | ZCode 插件：清单 `.zcode-plugin/plugin.json` 与 `marketplace.json`，钩子 `hooks/hooks.json` 与 `hooks/forward.mjs`，内置 stdio MCP 桥接 `.mcp.json` 与 `hooks/mcp-stdio.mjs`（地址与访问密钥读 `~/.config/kioku/zcode.json`）；`bin/`、`lib/` 同样是副本 |
 | `packages/cli/src/ui/` | 终端纸墨风格与全屏 TUI 实现（零依赖）；细线框、`NO_COLOR`/`FORCE_COLOR`、CJK 宽度与样式保留截断、单强调色（砖红告警/错误）、字素簇行输入（`lineInput.ts`）、全屏双缓冲视口（`viewport.ts`）、客户端管理 TUI（`tui.ts`）、原地重绘（`screen.ts`）、`[o]`/`[c]`/`[Esc]` 浏览器授权等待框与剪贴板辅助 |
 
 - 插件放在 `plugins/` 下：门禁按 `plugins/*/pyproject.toml` 找 Python 项目，pnpm 工作区按 `packages/*`、`plugins/*` 找包。
 - 共用的实现只改 `packages/core`，改完跑 `node scripts/sync-core.mjs` 把副本一起提交。原因：Claude Code 这类平台按插件目录复制安装，装好之后引用不到目录之外的文件，所以每个插件目录里要有一份；`packages/core` 的用例 `vendored.test.mjs` 核对副本与核心一致，手改的副本过不了门禁。新加要收副本的插件时加进脚本的 `TARGETS`。
+- 全局三语国际化（`zh-CN` / `zh-TW` / `en`）：共享语言检测、归一化、本机偏好读写（`~/.config/kioku/config.json`，权限 600）与核心文案在 `packages/core/lib/i18n.mjs`（随 `sync-core.mjs` 同步到各 JS 插件），CLI 强类型词典在 `packages/cli/src/i18n/`（`messages/{zh-CN,zh-TW,en}/{common,commands,tui,adapters}.ts`），Hermes 纯标准库实现在 `plugins/hermes/i18n.py`。语言解析优先级为 `--lang` → `KIOKU_LANG` / `KIOKU_LOCALE` → `kioku lang` 保存的 `config.json` 偏好 → POSIX 变量（`LC_ALL` / `LC_MESSAGES` / `LANG`）→ 系统区域（`Intl` / `locale.getlocale()`，真实进程未识别或 `C`/`POSIX` 时回落 `en`）；所有 CLI 与插件向服务端发出的请求均透传 `Accept-Language` 请求头。三语键完整度、占位符一致性与文案规范由 `packages/core/lib/__tests__/i18n.test.mjs`、`packages/cli/src/__tests__/cliI18n.test.ts`、`copyRules.test.ts` 与 `plugins/hermes/tests/test_i18n.py` 门禁核对。
 
 ## 已知的坑
 

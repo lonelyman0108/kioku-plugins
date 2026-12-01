@@ -1,6 +1,6 @@
 # Kioku Memory Plugin for OpenClaw
 
-Fills OpenClaw's memory slot with Kioku long-term memory: prepends boot context (pinned memories, recent session summaries, project-relevant memories, and usage guidance) to the system prompt on each turn, prepends recall candidates to the user turn, submits completed turns to Kioku for batched session summaries, and registers `kioku_*` tools for reading/writing memories and listing available credential slugs.
+Fills OpenClaw's memory slot with Kioku long-term memory: prepends boot context (pinned memories, recent session summaries, project-relevant memories, and usage guidance) to the system prompt on each turn, prepends recall candidates to the user turn, submits completed turns to Kioku for batched session summaries, and registers all 9 `kioku_*` tools for reading/writing memories, inspecting version history (`kioku_history`), and listing available credential slugs.
 
 The plugin is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect without reinstalling.
 
@@ -14,9 +14,9 @@ Claiming the memory slot disables OpenClaw's built-in memory tools (`memory_sear
 
 ## Installation
 
-Requires OpenClaw 2026.6.35 or later (verified on 2026.6.35 and 2026.11.3; earlier versions have not been verified).
+Requires Node.js 22 or later and OpenClaw 2026.6.35 or later (verified on 2026.6.35 and 2026.11.3; earlier versions have not been verified).
 
-Issue an access key for OpenClaw in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
+Issue an access key for OpenClaw in the Kioku web console under **Settings › Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
 # 1. Save server URL & access key and grant conversation access
@@ -61,10 +61,11 @@ Review the plan, re-run without `--dry-run`, and clear `MEMORY.md` manually. Dat
 ## Differences from Other Platforms
 
 - Boot context is not persisted in session history: OpenClaw rebuilds the system prompt every turn, so the plugin caches boot context per session, injects it on each turn, and refreshes hourly (and on the first turn after a gateway restart).
-- Tools are registered natively on OpenClaw and proxied to Kioku's MCP endpoint (no separate MCP config needed). Newer OpenClaw versions (2026.11.3+) place plugin tools behind `tool_search`; Kioku's boot guidance lists exact tool names (`kioku_get`, etc.) so the model discovers them reliably. Because tool names are declared in `openclaw.plugin.json`, new server tools require a plugin update.
+- Tools are registered natively on OpenClaw and proxied to Kioku's MCP endpoint (no separate MCP config needed). Newer OpenClaw versions (2026.11.3+) place plugin tools behind `tool_search`; Kioku's boot guidance lists exact tool names (`kioku_get`, `kioku_history`, etc.) so the model discovers them reliably. Because all 9 tool names (`kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`) are declared in `openclaw.plugin.json`, new server tools require a plugin update.
 - Tool execution is permitted only during user-initiated local turns: if a heartbeat runs on the same session, tools remain visible in schema cache but calls are rejected.
 - Turn reporting captures user input (including queued messages) and completed assistant text; thinking blocks, tool calls, and errored or aborted runs are excluded.
-- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials.
+- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
+- Lifecycle and tool requests honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Troubleshooting
 

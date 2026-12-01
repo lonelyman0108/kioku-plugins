@@ -1,7 +1,8 @@
+> 归档于 2026-12-01（已完成）：冲突探测、`kioku clean` 与向导/接入前置检查已合入主干；现行用法见 [packages/cli/README.md](../../../packages/cli/README.md)。
+
 # 清理冲突记忆工具 计划（kioku-plugins）
 
-> 状态：进行中　　开始：2026-11-17　　负责人：agent 实现，维护者审阅合并
-> 全部完成后，文件头改为「已完成 YYYY-MM-DD」，用 `git mv` 移到 `docs/archive/plans/`。
+> 状态：已完成（2026-12-01 归档）　　开始：2026-11-17　　负责人：agent 实现，维护者审阅合并
 
 在 `kioku` 命令里新增第三方冲突记忆工具（Lore 及常见记忆 MCP）的检测与卸载能力：支持独立子命令 `kioku clean`，并接进交互向导（`panel.mjs` / `wizard.mjs`）、`kioku setup`、`kioku install` 与 `kioku doctor`，避免同一平台上多套长期记忆同时注入和写入。
 

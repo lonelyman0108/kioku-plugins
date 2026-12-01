@@ -1,8 +1,8 @@
 # <主题> 计划（kioku-plugins）
 
-> 一个主题一份计划，覆盖从决策到收尾的全过程，持续勾选。复制本文件改名为 `docs/plans/<主题>.md` 使用。
+> 一个主题一份计划，覆盖从决策到收尾的全过程，持续勾选。复制本文件并直接命名为 `docs/plans/YYYY-MM-DD-<english-kebab-slug>.md` 使用（日期为创建日期，全英文 ASCII kebab-case 文件名，正文用简体中文）。
 > 状态：进行中　　开始：YYYY-MM-DD　　负责人：<!-- 你 / agent -->
-> 全部完成后，文件头改为「已完成 YYYY-MM-DD」，用 `git mv` 移到 `docs/archive/plans/`。
+> 全部完成后，在文件第 1 行补充归档说明（`> 归档于 YYYY-MM-DD（已完成）：…`），用 `git mv` 移至 `docs/archive/plans/`（保持原文件名不变），并在 [docs/archive/README.md](../archive/README.md) 中补登记索引。
 
 ## 状态总览
 

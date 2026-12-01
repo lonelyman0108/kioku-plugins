@@ -1,3 +1,5 @@
+<p align="right">English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a></p>
+
 <p align="center"><img src="https://raw.githubusercontent.com/lonelyman0108/kioku/main/apps/web/public/favicon.svg" width="72" alt="Kioku"></p>
 
 <h1 align="center">kioku-plugins</h1>
@@ -8,13 +10,17 @@ Client plugins and the <code>kioku</code> CLI for <a href="https://github.com/lo
 </p>
 
 <p align="center">
-English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a>
-</p>
-
-<p align="center">
 <a href="https://www.npmjs.com/package/@kioku-memory/cli"><img src="https://img.shields.io/npm/v/@kioku-memory/cli?style=flat-square&label=%40kioku-memory%2Fcli&color=2A2B26" alt="@kioku-memory/cli"></a>
 <a href="https://www.npmjs.com/package/@kioku-memory/openclaw"><img src="https://img.shields.io/npm/v/@kioku-memory/openclaw?style=flat-square&label=%40kioku-memory%2Fopenclaw&color=2A2B26" alt="@kioku-memory/openclaw"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2A2B26?style=flat-square" alt="Apache-2.0"></a>
+</p>
+
+<p align="center">
+<a href="#one-command-setup">One-Command Setup</a> ·
+<a href="#supported-platforms">Platforms</a> ·
+<a href="#cli-commands">CLI Commands</a> ·
+<a href="docs/README.md">Docs</a> ·
+<a href="https://github.com/lonelyman0108/kioku">Kioku Server</a>
 </p>
 
 ## One-Command Setup
@@ -23,7 +29,7 @@ English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md"
 npx @kioku-memory/cli
 ```
 
-Running `kioku` with no arguments in a terminal opens the full-screen interactive client console (client list on the left, connection/permissions/diagnostics details on the right, with single-key actions for batch onboarding, plugin installation, diagnostics, local memory migration, and `L` to switch language; falls back automatically to a linear wizard when `TERM=dumb`). It scans installed AI clients on the machine, asynchronously checks the Kioku server, authorizes multiple clients with a single browser confirmation, writes local configs, disables built-in long-term memory, attempts automatic plugin installation, runs a `whoami` + MCP tool-list handshake, and offers to import existing local memories. If no server is deployed yet, launch a local Docker instance directly (`kioku local up`), and press `o` inside the console to open the Kioku web console for memory editing, managed credentials, and access keys. Requires Node.js 20.12 or later (zero external runtime dependencies).
+Running `kioku` with no arguments in a terminal opens the full-screen interactive client console (client list on the left, connection/permissions/diagnostics details on the right, with single-key actions for batch onboarding, plugin installation, diagnostics, local memory migration, and `L` to switch language; falls back automatically to a linear wizard when `TERM=dumb`). It scans installed AI clients on the machine, asynchronously checks the Kioku server, authorizes multiple clients with a single browser confirmation, writes local configs, disables built-in long-term memory, attempts automatic plugin installation, runs a `whoami` + MCP tool-list handshake, and offers to import existing local memories. If no server is deployed yet, launch a local Docker instance directly (`kioku local up`), and press `o` inside the console to open the Kioku web console for memory editing, managed credentials, and access keys. Requires Node.js 22.12 or later (zero external runtime dependencies).
 
 Connect specific clients or run non-interactively:
 
@@ -45,12 +51,12 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [Antigravity](plugins/agy/README.md) | Plugin | ● | ● | ● | MCP |
 | [OpenCode](plugins/opencode/README.md) | npm plugin | ● | ● | ● | MCP |
 | [pi](plugins/pi/README.md) | Extension | ● | ● | ● | MCP |
-| [Hermes](plugins/hermes/README.md) | Memory provider | ● | ● | ● | ● |
-| [OpenClaw](plugins/openclaw/README.md) | Memory slot | ● | ● | ● | ● |
+| [Hermes](plugins/hermes/README.md) | Memory provider | ● | ● | ● | Native\* |
+| [OpenClaw](plugins/openclaw/README.md) | Memory slot | ● | ● | ● | Native\* |
 | [DeepSeek Harness](plugins/dsh/README.md) | Lifecycle plugin | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | Plugin marketplace | ● | ● | ● | MCP |
 
-Hermes and OpenClaw activate only on local entry points. See each plugin's README for platform-specific setup and behavior.
+\* `Hermes` and `OpenClaw` forward the 9 memory tools natively through `/v1/mcp` on local entry points only; the other 8 platforms connect via MCP directly. See each plugin's README for platform-specific setup and behavior.
 
 <details>
 <summary>Per-platform installation steps</summary>
@@ -126,13 +132,27 @@ Resolution order (highest priority first):
 
 ## Upgrading from Earlier Versions
 
-- Current Kioku uses a single-user flat memory architecture (`api: 3`) with 9 MCP tools (`kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`). Legacy backups or Lore exports can be imported through the two-step workflow in the Kioku web console under **Settings → Account & Data**.
+- Current Kioku uses a single-user flat memory architecture (`api: 3`) with 9 MCP tools (`kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`). Legacy backups or Lore exports can be imported through the two-step workflow in the Kioku web console under **Settings › Backup & Migration**.
 - After upgrading the Kioku server, run `npx @kioku-memory/cli migrate` (or press `M` in the interactive console) to remove legacy plugin marketplace entries and stale tool-list caches, update plugins, re-authorize in the browser, and verify with `kioku doctor`.
 - If the server API generation is older than the CLI, `kioku` detects the mismatch and prompts to upgrade the server first.
 
 ## Design Philosophy
 
 Plugins are thin forwarders with no local memory logic or hardcoded prompts. Recall ranking, boot compilation, and usage guidance live on the Kioku server, so upgrading the server updates behavior across every client without reinstalling plugins.
+
+## FAQ
+
+**What is the difference between `@kioku-memory/cli` and the bundled `kioku` inside plugins?**
+Plugins ship only the minimal `packages/core` runtime for lifecycle hooks and `kioku run`. `@kioku-memory/cli` (`npx @kioku-memory/cli`) adds the full-screen interactive console, onboarding, diagnostics, migration, and memory/credential CLI commands (`boot`, `search`, `get`, `ls`, `add`, `edit`, `delete`, `cred`, `lang`, `local`).
+
+**Does `kioku` modify my `AGENTS.md` / `CLAUDE.md` or delete existing local memories?**
+No. Instruction files such as `AGENTS.md` and `CLAUDE.md` are never imported or overwritten—the only exception is `kioku clean` precisely removing Lore's managed `@~/.claude/lore-guidance.md` import line when uninstalling Lore. `kioku import` never edits or deletes existing local memory files.
+
+**Why do Hermes and OpenClaw only activate on local entry points?**
+Their tool calls forward to Kioku's `/v1/mcp` endpoint with the access key's full scope and without per-chat session isolation. Restricting activation to local entry points prevents external chat or gateway senders from accessing personal memories or invoking Kioku tools.
+
+**How does `kioku run` keep credential secrets out of the AI agent's context?**
+Agents only see credential slugs and field metadata through `kioku_list_credentials`. When executing `kioku run -e VAR=<slug>[#<field>] -- <cmd>`, `kioku` resolves values atomically via `POST /v1/credentials/resolve` directly into child environment variables, strips `KIOKU_API_KEY` and `KIOKU_API_KEY_FILE` from the child process, and redacts resolved values from stdout and stderr.
 
 ## Development
 
@@ -141,7 +161,9 @@ scripts/bootstrap.sh && pnpm install
 scripts/check.sh              # Gate checks (identical to CI)
 ```
 
-Requires Node.js 22, pnpm, and uv. Run Python tests for the Hermes memory provider in `plugins/hermes` with `uv run pytest`. See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [docs/README.md](docs/README.md), and [CHANGELOG.md](CHANGELOG.md).
+Requires Node.js 22, pnpm, and uv. Run Python tests for the Hermes memory provider in `plugins/hermes` with `uv run pytest`.
+
+> **For contributors:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for contributor and agent conventions *(in Chinese)*, [docs/README.md](docs/README.md) for the documentation index, and [CHANGELOG.md](CHANGELOG.md) for release history *(in Chinese)*.
 
 ## License
 

@@ -76,17 +76,17 @@ replace_text() {
   rm -f "$file.tmp"
 }
 
-# docs/SETUP.md 的「平台设置」两行标记之间是 Gitea 的版本：给出文件时换成该文件的内容；标记行随后删掉
+# docs/setup.md 的「平台设置」两行标记之间是 Gitea 的版本：给出文件时换成该文件的内容；标记行随后删掉
 render_setup() {
   local repl=$1
-  [ -f docs/SETUP.md ] || return 0
+  [ -f docs/setup.md ] || return 0
   awk -v f="$repl" '
     /^<!-- >>> 平台设置/ { if (f != "") { while ((getline l < f) > 0) print l; close(f); skip = 1 } next }
     /^<!-- <<< 平台设置/ { skip = 0; next }
     !skip { print }
-  ' docs/SETUP.md > docs/SETUP.md.tmp
-  cat docs/SETUP.md.tmp > docs/SETUP.md
-  rm -f docs/SETUP.md.tmp
+  ' docs/setup.md > docs/setup.md.tmp
+  cat docs/setup.md.tmp > docs/setup.md
+  rm -f docs/setup.md.tmp
 }
 
 if [ -n "$stacks" ]; then
@@ -178,7 +178,7 @@ if [ -n "$stacks" ]; then
     "$pdir/workflows/ci.yml" > "$pdir/workflows/ci.yml.tmp"
   mv "$pdir/workflows/ci.yml.tmp" "$pdir/workflows/ci.yml"
   echo "ci.yml：runs-on ${runs_on}，timeout-minutes $timeout"
-  [ ! -f docs/SETUP.md ] || replace_text docs/SETUP.md '<!-- label -->' "\`$runs_on\`"
+  [ ! -f docs/setup.md ] || replace_text docs/setup.md '<!-- label -->' "\`$runs_on\`"
   if [ "$release" = yes ]; then
     render_workflow "templates/platforms/$platform/workflows/$release_workflow" "$pdir/workflows/release.yml"
     echo "已启用 release.yml（取自 ${release_workflow}）"

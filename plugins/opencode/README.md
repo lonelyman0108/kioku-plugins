@@ -5,11 +5,12 @@ Connects OpenCode to Kioku long-term memory:
 - Injects startup boot context via `experimental.chat.system.transform` (and re-injects after context compaction).
 - Injects per-turn recall candidates via `chat.message` when a user submits a message.
 - Submits the completed turn to Kioku for session summaries on `session.idle`.
-- Automatically registers the remote `mcp.kioku` MCP server inside the plugin's `config` hook while keeping the access key strictly inside `~/.config/kioku/opencode.json` (mode `600`).
+- Automatically registers the remote `mcp.kioku` MCP server (exposing Kioku's 9 `kioku_*` MCP tools including `kioku_history`) inside the plugin's `config` hook while keeping the access key strictly inside `~/.config/kioku/opencode.json` (mode `600`).
+- Lifecycle hooks honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Installation & Setup
 
-Issue an access key for `OpenCode` (`opencode`) in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
+Issue an access key for `OpenCode` (`opencode`) in the Kioku web console under **Settings › Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
 npx @kioku-memory/cli setup opencode --server-url https://kioku.example.com

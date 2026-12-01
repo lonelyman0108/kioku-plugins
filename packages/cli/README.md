@@ -1,6 +1,6 @@
 # Kioku CLI (`@kioku-memory/cli`)
 
-[Kioku](https://github.com/lonelyman0108/kioku) is a self-hosted long-term memory and managed credentials service for coding agents and personal assistants. `@kioku-memory/cli` ships as a zero-runtime-dependency single-file bundle (requiring Node.js 20.12+ for interactive mode; Node.js 22 recommended) providing a paper-and-ink terminal console, one-command AI client onboarding, daily memory operations, managed credential management, and three-language support (`en`, `zh-CN`, `zh-TW`):
+[Kioku](https://github.com/lonelyman0108/kioku) is a self-hosted long-term memory and managed credentials service for coding agents and personal assistants. `@kioku-memory/cli` ships as a zero-runtime-dependency single-file bundle (requiring Node.js 22.12+) providing a paper-and-ink terminal console, one-command AI client onboarding, daily memory operations, managed credential management, and three-language support (`en`, `zh-CN`, `zh-TW`):
 
 ```bash
 npx @kioku-memory/cli
@@ -14,7 +14,7 @@ Individual plugin directories such as Claude Code and Codex keep a minimal vendo
 
 ## Interactive Console
 
-Running `kioku` in a TTY with no arguments (Node.js 20.12+) opens the full-screen two-pane client management console (`TERM=dumb` falls back automatically to a linear prompt wizard). The interface uses square hairline boxes with clear visual hierarchy, reserves brick-red exclusively for errors and destructive confirmations, honors `NO_COLOR` and `FORCE_COLOR`, and renders via alternate-screen partial diff updates without mouse capture so native terminal text selection still works:
+Running `kioku` in a TTY with no arguments (Node.js 22.12+) opens the full-screen two-pane client management console (`TERM=dumb` falls back automatically to a linear prompt wizard). The interface uses square hairline boxes with clear visual hierarchy, reserves brick-red exclusively for errors and destructive confirmations, honors `NO_COLOR` and `FORCE_COLOR`, and renders via alternate-screen partial diff updates without mouse capture so native terminal text selection still works:
 
 - **Scope**: Focused on local AI client onboarding, configuration files, conflict cleanup, connectivity diagnostics, and local memory migration. Server-side memory editing, organization, access key issuance, and credential viewing open directly in the Kioku web console by pressing `o`.
 - **Top server bar**: Reads the configured server URL or `KIOKU_SERVER_URL` and asynchronously probes health, server version, and setup status. Press `s` to change the server URL, or press `l` to start a local Docker instance when no server is configured or reachable.
@@ -129,7 +129,7 @@ After upgrading the Kioku server or switching plugin marketplace sources, if leg
 
 1. Run `npx @kioku-memory/cli migrate` (supports `--dry-run` and `-y`) to remove old marketplace entries and stale tool caches, install/update current plugins, batch re-authorize in the browser, and verify with `kioku doctor`.
 2. In the full-screen interactive console (`kioku`), press `M` when clients need migration to review the plan and execute in one step.
-3. To import memories from a Lore export bundle, use the two-step import wizard in the Kioku web console under **Settings → Account & Data**.
+3. To import memories from a Lore export bundle, use the two-step import wizard in the Kioku web console under **Settings › Backup & Migration**.
 
 ## `login`
 
@@ -146,7 +146,7 @@ Displays a verification code box and opens the Kioku web console authorization p
 
 Running `kioku setup codex` or `kioku setup pi` for the first time and pressing Enter at the access key prompt starts the same browser authorization flow. On an already-configured platform, pressing Enter reuses the existing key; run `kioku login` to rotate it.
 
-- If the local machine fails to persist the newly issued access key after approval (e.g., disk error or network drop), the CLI prints a reminder to revoke the orphaned key under **Settings → Clients & Keys** in the web console before retrying, because keys are only returned once at issuance.
+- If the local machine fails to persist the newly issued access key after approval (e.g., disk error or network drop), the CLI prints a reminder to revoke the orphaned key under **Settings › Clients & Keys** in the web console before retrying, because keys are only returned once at issuance.
 
 ## `install`
 
@@ -311,7 +311,7 @@ Reads local memory files, prints every planned title and scene tag, and writes o
 |---|---|---|
 | `claude-code` | `~/.claude/projects/*/memory/*.md` (`MEMORY.md` is an index and is skipped) | Default `project=<project>` (`feedback` entries also receive `runtime=claudecode`), topics `claude-code` + type; duplicate titles across projects are disambiguated with a project suffix |
 | `hermes` | `MEMORY.md` and `USER.md` in `~/.hermes/memories/` | `MEMORY.md` receives `runtime=hermes` and topics `hermes` / `notes`; `USER.md` is runtime-agnostic with topics `hermes` / `about` |
-| `openclaw` | `MEMORY.md`, `USER.md`, and dated notes (`<date>.md`, `<date>-<name>.md`) in `~/.openclaw/workspace/memory/` | `MEMORY.md` and dated notes receive `runtime=openclaw` (topics `openclaw` / `notes`, `journal`); `USER.md` is runtime-agnostic with topics `openclaw` / `about` |
+| `openclaw` | `MEMORY.md` and `USER.md` in `~/.openclaw/workspace/`, plus dated notes (`<date>.md`, `<date>-<name>.md`) in `memory/` | `MEMORY.md` and dated notes receive `runtime=openclaw` (topics `openclaw` / `notes`, `journal`); `USER.md` is runtime-agnostic with topics `openclaw` / `about` |
 
 - Personal and project memories are not locked to a single client runtime so other clients can recall them naturally; client-specific workflow habits keep their `runtime` tag.
 - `<project>` is derived from the Claude Code project directory name with the home directory and common parent folders such as `Documents` or `code` stripped. Duplicate descriptive titles across projects automatically receive a project suffix instead of overwriting each other.
@@ -322,7 +322,7 @@ Reads local memory files, prints every planned title and scene tag, and writes o
 - Reads regular text files only: symlinks are never followed (preventing reads outside memory directories), and binary or oversized files are skipped.
 - If connectivity fails mid-import, stops immediately and reports how many items succeeded and remain; re-running resumes safely.
 - Non-TTY runs require `--yes` to write. Pass `--path` for non-default directories.
-- Reads server URL and access key from environment variables (pre-configured inside Claude Code sessions), or pass `--platform <platform>` (`codex`, `gemini`, `agy`, `opencode`, `pi`, `hermes`, `openclaw`, `dsh`, `zcode`) to use the credentials written by `kioku setup`.
+- Reads server URL and access key from environment variables (pre-configured inside Claude Code sessions), or pass `--platform <platform>` (`claude-code`, `codex`, `gemini`, `agy`, `opencode`, `pi`, `hermes`, `openclaw`, `dsh`, `zcode`) to use the credentials written by `kioku setup`.
 - Instruction files (`AGENTS.md`, `CLAUDE.md`) are not memories and are not imported. Codex built-in Memories reside in an undocumented internal database and cannot be imported.
 
 After importing, run `kioku setup <platform>` to disable the platform's built-in memory so both systems do not continue recording separately.
@@ -340,6 +340,6 @@ All platforms have been tested end-to-end with real models on macOS and Linux. O
 `kioku doctor <platform>` reads the configuration written by `kioku setup` / `kioku login` for any of the 10 supported platforms. Otherwise, `doctor` and `run` read from environment variables:
 
 - `KIOKU_SERVER_URL`: for example `https://kioku.example.com`, without `/v1`
-- `KIOKU_API_KEY`: access key issued under **Settings → Clients & Keys** in the Kioku web console, or `KIOKU_API_KEY_FILE` pointing to a file containing only the key
+- `KIOKU_API_KEY`: access key issued under **Settings › Clients & Keys** in the Kioku web console, or `KIOKU_API_KEY_FILE` pointing to a file containing only the key
 
 Inside Claude Code, the plugin populates these automatically at session start (or `kioku setup claude-code` writes `~/.config/kioku/claude-code.json` when `--server-url` or those env vars are provided). Running `kioku setup claude-code` solely to toggle local settings does not require credentials.

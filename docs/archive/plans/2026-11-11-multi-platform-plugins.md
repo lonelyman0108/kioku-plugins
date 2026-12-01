@@ -1,7 +1,8 @@
+> 归档于 2026-12-01（已完成）：多平台插件、共用核心、浏览器授权与本地迁移均已合入主干；后续已进一步演进为 10 平台与单人扁平架构，现行事实请以主干代码与 [README.md](../../../README.md) 为准。
+
 # 多平台插件 计划（kioku-plugins）
 
-> 状态：进行中　　开始：2026-11-11　　负责人：维护者定方向与发布，agent 实现
-> 全部完成后，文件头改为「已完成 YYYY-MM-DD」，用 `git mv` 移到 `docs/archive/plans/`。
+> 状态：已完成（2026-12-01 归档）　　开始：2026-11-11　　负责人：维护者定方向与发布，agent 实现
 
 把 Kioku 接到 Claude Code 之外的 agent 运行时（Codex、pi、Hermes、OpenClaw、DeepSeek Harness），并让它替换这些运行时自带的本地长期记忆。服务端的改动在 [Kioku 仓库](https://github.com/lonelyman0108/kioku)，任务前标「服务端」，在那边开 PR，进度也记在这里。
 
@@ -115,7 +116,7 @@
 - **在哪**：本机的终端，然后 npmjs.com。要先合并 U03 的 PR。
 - **操作**：
   1. 本机 `npm login`，在仓库里 `git switch main && git pull`，然后 `node scripts/sync-core.mjs --check && cd packages/cli && npm publish --access public`。发出去的是占位版本 `0.0.0`。
-  2. npmjs.com 打开 `@kioku-memory/cli` 的 Settings › Trusted Publisher，选 GitHub Actions，按 `docs/SETUP.md`「npm」一节的表填；Allowed actions 里要勾上 `npm publish`。
+  2. npmjs.com 打开 `@kioku-memory/cli` 的 Settings › Trusted Publisher，选 GitHub Actions，按 `docs/setup.md`「npm」一节的表填；Allowed actions 里要勾上 `npm publish`。
 - **验证**：`npm view @kioku-memory/cli version` 是 `0.0.0`；包的设置页显示已配置的受信发布者。
 - **回滚**：受信发布在同一页删除；占位版本 72 小时内可以 `npm unpublish`。
 - **告诉 agent**：「受信发布配好了」。
@@ -148,7 +149,7 @@ OpenClaw 插件（阶段 7）：包名 `@kioku-memory/openclaw`，在 `plugins/o
 
 - [x] U01 建 npm 组织：`kioku-memory`（2026-11-11）
 - [x] 开 PR：`release.yml`、`scripts/ci/publish-npm.sh`、`scripts/bump-version.sh` 与「发布」一节（`scripts/pr.sh --no-merge`），等 U03
-- [x] `docs/SETUP.md` 记下 npm 的受信发布设置
+- [x] `docs/setup.md` 记下 npm 的受信发布设置
 - [ ] U03 合并之后做 U02
 
 ### 阶段 1 · 共用核心与命令行

@@ -40,7 +40,7 @@
 
 扩展类型 🌐 i18n、🎨 design 默认关闭，启用时改 `.githooks/commit.conf` 的 `EXTRA_TYPES`。本仓启用：无
 
-常用 scope：`claude-code`、`codex`、`cli`、`docs`、`ci`
+常用 scope：`core`、`cli`、`claude-code`、`codex`、`gemini`、`agy`、`opencode`、`pi`、`hermes`、`openclaw`、`dsh`、`zcode`、`cred`、`e2e`、`i18n`、`docs`、`ci`
 
 钩子是本地第一道检查，CI 会用同一份规则复核 PR 标题和合并进 main 的提交。
 
@@ -54,6 +54,10 @@
 
 提交时 pre-commit 还会做两道秒级检查：维护者本机装了私有词表时，拦下暂存内容里的自建服务域名、内网地址等私有信息（词表不在仓库里，没有时跳过）；装了 gitleaks 时检查疑似密钥。
 
+## 文档
+
+文档目录与索引见 [docs/README.md](docs/README.md)，文档归属、命名模式、防漂移核查与归档规范见 [docs/doc-maintenance.md](docs/doc-maintenance.md)。
+
 ## 发布
 
 发版由维护者发起并决定版本号；发起后 agent 可以运行改号脚本、提交发布 PR、推送版本 tag，时机按本节的流程，不做维护者没发起的发版，不删除、不移动 tag。CHANGELOG 定稿放在发布 PR（`🔖 release: vX.Y.Z`）里。
@@ -63,7 +67,7 @@
 1. 维护者说要发的版本号。
 2. 从 main 开分支，`scripts/bump-version.sh X.Y.Z` 改版本号，`git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md` 起草更新日志并改写成使用者的语言，提交 `🔖 release: vX.Y.Z`，`scripts/pr.sh --release` 开发布 PR。
 3. 发布 PR 合并后，在 main 的那个提交上打 tag `vX.Y.Z` 并推送。
-4. `release.yml` 跑 `scripts/ci/publish-npm.sh`：核对每个包的版本等于 tag、副本与 `packages/core` 一致，再逐个 `npm publish`；之后建 Release 页面，正文取 CHANGELOG 的这一节。npm 用受信发布，仓库里没有 npm 令牌（设置见 `docs/SETUP.md`）。
+4. `release.yml` 跑 `scripts/ci/publish-npm.sh`：核对每个包的版本等于 tag、副本与 `packages/core` 一致，再逐个 `npm publish`；之后建 Release 页面，正文取 CHANGELOG 的这一节。npm 用受信发布，仓库里没有 npm 令牌（设置见 [docs/setup.md](docs/setup.md)）。
 5. 核对：每个包的 `npm view <包名> version` 是新版本，包页面有 Provenance 标记。
 
 发到一半失败时修好原因、重跑这个 workflow：已经在 npm 上的版本会跳过。发出去的版本有问题时发一个新的补丁版本，旧的用 `npm deprecate` 标记；不删除、不移动 tag，也不重发同一个版本号。

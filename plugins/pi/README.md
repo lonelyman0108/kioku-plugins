@@ -1,6 +1,6 @@
 # Kioku Extension for pi
 
-Injects Kioku boot context before the first prompt of a session: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates before every prompt, reports completed turns to Kioku for batched session summaries, and registers the Kioku MCP server providing `kioku_*` tools for reading/writing memories and listing available credential slugs.
+Injects Kioku boot context before the first prompt of a session: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates before every prompt, reports completed turns to Kioku for batched session summaries, and registers the Kioku MCP server providing all 9 `kioku_*` tools for reading/writing memories, inspecting version history (`kioku_history`), and listing available credential slugs.
 
 The extension is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect without reinstalling.
 
@@ -8,7 +8,7 @@ The extension is a thin forwarder—prompts and formatting are controlled by the
 
 Requires pi 1.5 or later (earlier versions have not been verified; the package has been renamed from `@mariozechner/pi-coding-agent` to `@earendil-works/pi-coding-agent`).
 
-Issue an access key for `pi` in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
+Issue an access key for `pi` in the Kioku web console under **Settings › Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
 # 1. Save server URL and access key
@@ -30,7 +30,8 @@ To rotate the access key or change the server URL, re-run Step 1 and run `/reloa
 - The MCP server (`kioku`) is registered dynamically at load time rather than written to `mcp.json`. If `mcp.json` defines a server with the same name, `mcp.json` takes precedence and `doctor` warns about it.
 - Injected context is stored as a hidden session message (type `kioku`) that persists with the session; after compaction, boot context is injected again on the next prompt.
 - A single user turn may span multiple internal segments (retries, post-compaction retries, queued prompts); assistant text across those segments is collected and reported once when pi settles (`agent_settled`). Thinking blocks and tool calls are excluded.
-- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials.
+- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
+- Lifecycle requests honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Troubleshooting
 

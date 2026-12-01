@@ -1,6 +1,6 @@
 # Kioku Plugin for Claude Code
 
-Injects Kioku boot context at session start: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on every prompt, reports each completed turn to Kioku for batched session summaries, exposes `kioku_*` MCP tools for reading/writing memories and listing available credential slugs, and provides [`kioku run`](#kioku-run) to inject managed credentials via environment variables without exposing plaintext in transcripts or to the model.
+Injects Kioku boot context at session start: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on every prompt, reports each completed turn to Kioku for batched session summaries, exposes all 9 `kioku_*` MCP tools for reading/writing memories, inspecting version history (`kioku_history`), and listing available credential slugs, and provides [`kioku run`](#kioku-run) to inject managed credentials via environment variables without exposing plaintext in transcripts or to the model.
 
 The plugin is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect immediately without reinstalling the plugin.
 
@@ -17,11 +17,11 @@ Older Claude Code versions require two steps: `/plugin marketplace add lonelyman
 When enabling the plugin, fill in two fields (editable later in `/plugin`)—**or leave them blank and run `kioku connect claude-code` / `kioku login claude-code` to write `~/.config/kioku/claude-code.json` automatically**:
 
 - **Kioku Server URL**: for example `https://kioku.example.com`, without `/v1` or a trailing slash.
-- **Access Key**: issued for `claudecode` in the Kioku web console under **Settings → Clients & Keys**. Keys entered in `/plugin` are stored in the OS credential store rather than `settings.json`.
+- **Access Key**: issued for `claudecode` in the Kioku web console under **Settings › Clients & Keys**. Keys entered in `/plugin` are stored in the OS credential store rather than `settings.json`.
 
 When both fields in `/plugin` are left empty, lifecycle hooks, `mcp-stdio.mjs`, and the in-session `kioku` command automatically fall back to `~/.config/kioku/claude-code.json` (written with owner-only permissions by `kioku connect` / `login` / `setup`). Explicit values set in `/plugin` take precedence.
 
-To let the agent use managed credentials (`kioku_list_credentials` to discover slugs, `kioku run` to inject environment variables), enable **Credential injection permission** when issuing the access key and configure allowed realms as needed. Raw credential values are never returned over MCP.
+To let the agent use managed credentials (`kioku_list_credentials` to discover slugs, `kioku run` to inject environment variables), enable **Allow resolving managed credentials** when issuing the access key and configure allowed realms as needed. Raw credential values are never returned over MCP.
 
 Session summaries require a configured chat model on the Kioku server and a writable access key; otherwise turns are not retained on the server.
 
@@ -41,7 +41,7 @@ After setup, run `kioku doctor` to verify server connectivity, access key validi
 
 ## Updating
 
-Update the marketplace and plugin inside `/plugin`, then start a new session (`kioku` and its environment variables are provisioned at session start). Existing server URL and access key settings are preserved. If an older access key lacks credential permission, issue a new one and update it in `/plugin` (or re-run `kioku login claude-code`).
+Update the marketplace and plugin inside `/plugin`, then start a new session (`kioku` and its environment variables are provisioned at session start). Existing server URL and access key settings are preserved. If an older access key lacks credential permission, enable **Allow resolving managed credentials** on the key in **Settings › Clients & Keys** (or issue a new key and update it in `/plugin` / re-run `kioku login claude-code`).
 
 ## `kioku run`
 
@@ -52,7 +52,8 @@ kioku run -e PGPASSWORD=pg-main#password -- psql -h db.example.com -U app
 kioku run -e TOKEN=github-token --purpose 'Check issues' -- sh -c 'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/issues'
 ```
 
-- `-e VAR=<slug>[#<field>]` may be repeated (use `<slug>#<field>` for multi-field credentials, or `<slug>` for single-value credentials or the default field). All values are resolved in a single request, and multiple variables pointing to the same reference are fetched once. If any credential fails to resolve, the command is not launched; Kioku's reason is printed to stderr and `kioku run` exits with code `2`. Pass `--purpose` to record why the credential was accessed (quote values containing spaces).
+- `-e VAR=<slug>[#<field>]` may be repeated (up to 32 unique references per call): use `<slug>#<field>` to resolve a specific named field from a composite credential (strict lookup—returns `404` if the field is missing and never falls back to the primary value, while remaining compatible with legacy `<slug>-<field>` records), or bare `<slug>` for single-value credentials and the credential's default primary field (`primary_field`). All values are resolved in a single atomic request, and multiple variables pointing to the same reference are fetched once. If any credential fails to resolve, the command is not launched; Kioku's reason is printed to stderr and `kioku run` exits with code `2`. Expired credentials still pass their value to the command while printing a warning to stderr. Pass `--purpose` (up to 200 characters) to record why the credential was accessed (quote values containing spaces).
+- Hooks, `mcp-stdio.mjs`, and `kioku run` support `en`, `zh-CN`, and `zh-TW` (honoring `--lang` / `--locale` on `kioku`, `KIOKU_LANG` / `KIOKU_LOCALE`, `~/.config/kioku/config.json` from `kioku lang`, and system locale) and forward `Accept-Language` to the Kioku server.
 - Commands execute directly without a shell, inheriting stdin and returning the child's exit code. If the child terminates via a signal, `kioku` flushes output and terminates itself with the same signal so outer shells stop cleanly (e.g., Ctrl-C in a loop). Core-dumping signals (`SIGSEGV`, `SIGQUIT`, etc.) are not re-raised and instead exit with `128 + signal`. To expand variables in arguments or use pipes/redirections, wrap the command in `sh -c '...'` with single quotes so the outer shell does not expand `$VAR` prematurely.
 - **Signals**: When attached to a TTY (stdin, stdout, or stderr), Ctrl-C is already delivered to the foreground process group, so `kioku` catches `SIGINT` without forwarding a duplicate signal and waits for the child to exit. Without a TTY (such as Claude Code's Bash tool), `SIGINT` is forwarded like `SIGTERM` and `SIGHUP`. If a signal arrives after the child exits while output is still flushing, `kioku` finishes flushing before exiting (a second signal exits immediately). Known limitation: sending `SIGINT` directly to `kioku` in a TTY does not forward it to the child; process-group `SIGTERM`/`SIGHUP` (and non-TTY `SIGINT`) may be delivered twice.
 - `KIOKU_API_KEY` and `KIOKU_API_KEY_FILE` are stripped from the child environment to avoid accidental leakage via `env`. Note that this is not an OS security boundary: local processes running under the same user can still read local files.
@@ -67,7 +68,7 @@ This relies on Claude Code's `CLAUDE_ENV_FILE` in `SessionStart`. If unavailable
 
 ## Migrating from Lore
 
-Import your Lore JSON export in the Kioku web console under **Settings → Account & Data** (two-step preview and import), confirm your memories and pinned items look right, and then disable the Lore plugin so both plugins do not inject boot context simultaneously.
+Import your Lore JSON export in the Kioku web console under **Settings › Backup & Migration** (two-step preview and import), confirm your memories and pinned items look right, and then disable the Lore plugin so both plugins do not inject boot context simultaneously.
 
 ## Troubleshooting
 

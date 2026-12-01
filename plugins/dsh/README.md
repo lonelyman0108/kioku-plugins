@@ -1,6 +1,6 @@
 # Kioku Plugin for DeepSeek Harness (`dsh`)
 
-Injects Kioku boot context on the first prompt of a session: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt, reports completed turns to Kioku for batched session summaries, and attaches an MCP client via the same Cordis patch to expose Kioku memory and credential-listing tools (such as `mcp__kioku__kioku_get`).
+Injects Kioku boot context on the first prompt of a session: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt, reports completed turns to Kioku for batched session summaries, and attaches an MCP client via the same Cordis patch to expose all 9 Kioku MCP tools for memories, version history, and credential listing (such as `mcp__kioku__kioku_get` and `mcp__kioku__kioku_history`).
 
 The plugin is a thin forwarder—prompts and output formats are controlled by the Kioku server, so server upgrades take effect without reinstalling.
 
@@ -8,7 +8,7 @@ The plugin is a thin forwarder—prompts and output formats are controlled by th
 
 Requires DeepSeek Harness (`dsh`) 0.2.2 or later (earlier versions have not been verified; `dsh` is still in preview and interfaces may evolve) and a Kioku server supporting the `dsh` runtime.
 
-Issue an access key for `dsh` in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
+Issue an access key for `dsh` in the Kioku web console under **Settings › Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
 # 1. Save server URL and access key
@@ -32,7 +32,8 @@ To rotate the access key or change the server URL, re-run Step 1: lifecycle inje
 - Injected context is stored as messages with source `kioku` inside the session history. Resuming a session does not duplicate boot context; boot context is re-injected on the next prompt after clearing or compaction.
 - Reported turns include user messages (including messages queued mid-run) and assistant text replies; tool calls and tool outputs are excluded.
 - Subagent sessions skip injection and reporting (user-forked sessions work normally); MCP tools remain available across agents in the same profile.
-- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials.
+- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
+- Lifecycle requests honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Troubleshooting
 
