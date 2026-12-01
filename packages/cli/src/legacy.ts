@@ -19,6 +19,7 @@ import { dshHome } from './dsh.ts'
 import { hasInlineSecret, readSettings, safeWrite, serialize } from './files.ts'
 import { geminiHome } from './gemini.ts'
 import { hermesHome } from './hermes.ts'
+import { resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { openclawHome } from './openclaw.ts'
 import { OPENCODE_PLUGIN, opencodeHome } from './opencode.ts'
 import { piHome } from './pi.ts'
@@ -149,14 +150,18 @@ async function isLegacyNpmPluginDir(dir: string): Promise<boolean> {
 async function detectOpencodeLegacy(
   env: Env,
   cwd: string,
+  locale: Locale,
 ): Promise<{ legacySource: string | null; outdatedPlugin: string | null }> {
+  const tr = tFor(locale)
   let legacySource: string | null = null
   let hasUnpinned = false
   for (const file of [join(opencodeHome(env), 'opencode.json'), join(cwd, 'opencode.json')]) {
-    const { settings } = await readSettings(file).catch(() => ({ settings: undefined }))
+    const { settings } = await readSettings(file, locale).catch(() => ({ settings: undefined }))
     const list = Array.isArray(settings?.plugin) ? settings.plugin : []
     const found = list.find(isLegacyOpencodeEntry)
-    if (found && !legacySource) legacySource = `旧插件来源 ${plain(found)}`
+    if (found && !legacySource) {
+      legacySource = tr('common.legacy.opencodeSource', { entry: plain(found) })
+    }
     if (list.some((entry) => typeof entry === 'string' && entry.trim() === OPENCODE_PLUGIN)) {
       hasUnpinned = true
     }
@@ -170,7 +175,7 @@ async function detectOpencodeLegacy(
     for (const root of roots) {
       const pkgDir = join(root, 'node_modules', '@kioku-memory', 'plugin-opencode')
       if (await isLegacyNpmPluginDir(pkgDir)) {
-        outdatedPlugin = '旧版本 OpenCode 插件'
+        outdatedPlugin = tr('common.legacy.opencodeOutdated')
         break
       }
     }
@@ -180,7 +185,9 @@ async function detectOpencodeLegacy(
 
 async function detectDshLegacy(
   env: Env,
+  locale: Locale,
 ): Promise<{ legacySource: string | null; outdatedPlugin: string | null }> {
+  const tr = tFor(locale)
   let legacySource: string | null = null
   let outdatedPlugin: string | null = null
   const profilesRoot = join(dshHome(env), 'profiles')
@@ -196,13 +203,13 @@ async function detectDshLegacy(
         (depName.includes('kioku') || pointsToOldKiokuRepo(depSpec)) &&
         pointsToOldKiokuRepo(depSpec)
       ) {
-        legacySource = `旧 DeepSeek Harness 插件来源 ${plain(depSpec)}`
+        legacySource = tr('common.legacy.dshSource', { spec: plain(depSpec) })
         break
       }
     }
     const pluginDir = join(profileDir, 'node_modules', 'kioku-plugins', 'plugins', 'dsh')
     if (await hasLegacyLifecycle(pluginDir)) {
-      outdatedPlugin = '重构前的 DeepSeek Harness 插件'
+      outdatedPlugin = tr('common.legacy.dshOutdated')
     }
   }
   return { legacySource, outdatedPlugin }
@@ -211,10 +218,12 @@ async function detectDshLegacy(
 async function detectPiLegacy(
   env: Env,
   cwd: string,
+  locale: Locale,
 ): Promise<{ source: string | null; packages: string[] }> {
+  const tr = tFor(locale)
   const packages: string[] = []
   for (const file of [join(piHome(env), 'settings.json'), join(cwd, '.pi', 'settings.json')]) {
-    const { settings } = await readSettings(file).catch(() => ({ settings: undefined }))
+    const { settings } = await readSettings(file, locale).catch(() => ({ settings: undefined }))
     const list = Array.isArray(settings?.packages) ? settings.packages : []
     for (const entry of list) {
       const src = typeof entry === 'string' ? entry : (entry as { source?: unknown } | null)?.source
@@ -222,7 +231,7 @@ async function detectPiLegacy(
     }
   }
   return {
-    source: packages.length ? `旧扩展来源 ${plain(packages[0]!)}` : null,
+    source: packages.length ? tr('common.legacy.piSource', { pkg: plain(packages[0]!) }) : null,
     packages,
   }
 }
@@ -301,6 +310,8 @@ export async function detectLegacyPlugin(
   id: string,
   { env, cwd = process.cwd() }: { env: Env; cwd?: string },
 ): Promise<LegacyPluginFindings> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   let legacySource: string | null = null
   let outdatedPlugin: string | null = null
   let manualInstallDir: string | undefined
@@ -314,7 +325,7 @@ export async function detectLegacyPlugin(
     const found = collectLegacyMarketplaces(markets)
     if (found.length) {
       legacyMarketplaces = found
-      legacySource = '旧插件市场来源 lonelyman0108/kioku'
+      legacySource = tr('common.legacy.oldMarketplace')
     }
     const installed = await readJsonOrNull(
       join(claudeHome(env), 'plugins', 'installed_plugins.json'),
@@ -322,7 +333,7 @@ export async function detectLegacyPlugin(
     for (const installPath of collectInstallPaths(installed)) {
       const lifecycle = await readTextOrNull(join(installPath, 'lib', 'lifecycle.mjs'))
       if (lifecycle !== null && !lifecycle.includes('deviceKeyOf')) {
-        outdatedPlugin = '重构前的 Claude Code 插件'
+        outdatedPlugin = tr('common.legacy.claudeOutdated')
         break
       }
     }
@@ -346,31 +357,31 @@ export async function detectLegacyPlugin(
     const found = [...foundSet]
     if (found.length) {
       legacyMarketplaces = found
-      legacySource = '旧插件市场来源 lonelyman0108/kioku'
+      legacySource = tr('common.legacy.oldMarketplace')
     }
     const installed = await readJsonOrNull(join(home, 'plugins', 'installed_plugins.json'))
     for (const installPath of collectInstallPaths(installed)) {
       if (await hasLegacyLifecycle(installPath)) {
-        outdatedPlugin = '重构前的 Codex 插件'
+        outdatedPlugin = tr('common.legacy.codexOutdated')
         break
       }
     }
     if (!outdatedPlugin && (await hasLegacyCodexCachedKioku(join(home, 'plugins', 'cache')))) {
-      outdatedPlugin = '重构前的 Codex 插件'
+      outdatedPlugin = tr('common.legacy.codexOutdated')
     }
   } else if (id === 'opencode') {
-    const opencodeFound = await detectOpencodeLegacy(env, cwd)
+    const opencodeFound = await detectOpencodeLegacy(env, cwd, locale)
     legacySource = opencodeFound.legacySource
     outdatedPlugin = opencodeFound.outdatedPlugin
   } else if (id === 'pi') {
-    const piFound = await detectPiLegacy(env, cwd)
+    const piFound = await detectPiLegacy(env, cwd, locale)
     legacySource = piFound.source
     if (piFound.packages.length) legacyPiPackages = piFound.packages
     if (await hasLegacyLifecycle(join(piHome(env), 'extensions', 'kioku'))) {
-      outdatedPlugin = '重构前的 pi 插件'
+      outdatedPlugin = tr('common.legacy.piOutdated')
     }
   } else if (id === 'dsh') {
-    const dshFound = await detectDshLegacy(env)
+    const dshFound = await detectDshLegacy(env, locale)
     legacySource = dshFound.legacySource
     outdatedPlugin = dshFound.outdatedPlugin
   } else if (id === 'agy') {
@@ -385,13 +396,13 @@ export async function detectLegacyPlugin(
       if (!managed) manualInstallDir = targetDir
       const lifecycle = await readTextOrNull(join(targetDir, 'lib', 'lifecycle.mjs'))
       if (lifecycle !== null && !lifecycle.includes('deviceKeyOf')) {
-        outdatedPlugin = '重构前的 Antigravity 插件'
+        outdatedPlugin = tr('common.legacy.agyOutdated')
       } else if (
         managed &&
         typeof marker?.version === 'string' &&
         compareSemver(marker.version, CLI_VERSION) < 0
       ) {
-        outdatedPlugin = `旧版本 Antigravity 插件（${plain(marker.version)}）`
+        outdatedPlugin = tr('common.legacy.agyVersionOutdated', { version: plain(marker.version) })
       }
     }
   } else if (id === 'gemini') {
@@ -399,19 +410,19 @@ export async function detectLegacyPlugin(
       join(geminiHome(env), 'extensions', 'kioku', 'lib', 'lifecycle.mjs'),
     )
     if (lifecycle !== null && !lifecycle.includes('deviceKeyOf')) {
-      outdatedPlugin = '重构前的 Gemini CLI 扩展'
+      outdatedPlugin = tr('common.legacy.geminiOutdated')
     }
   } else if (id === 'hermes') {
     const bridge = await readTextOrNull(
       join(hermesHome(env), 'plugins', 'kioku', 'kioku_bridge.py'),
     )
     if (bridge !== null && !bridge.includes('deviceKey')) {
-      outdatedPlugin = '重构前的 Hermes 记忆插件'
+      outdatedPlugin = tr('common.legacy.hermesOutdated')
     }
   } else if (id === 'openclaw') {
     const clawExt = join(openclawHome(env), 'extensions', 'kioku')
     if (await isLegacyNpmPluginDir(clawExt)) {
-      outdatedPlugin = '旧版本 OpenClaw 插件'
+      outdatedPlugin = tr('common.legacy.openclawOutdated')
     }
   } else if (id === 'zcode') {
     if (await zcodePluginActive(env)) {
@@ -425,14 +436,16 @@ export async function detectLegacyPlugin(
         typeof marker.version === 'string' &&
         compareSemver(marker.version, CLI_VERSION) < 0
       ) {
-        outdatedPlugin = `旧版本 ZCode 插件（${plain(marker.version)}）`
+        outdatedPlugin = tr('common.legacy.zcodeVersionOutdated', {
+          version: plain(marker.version),
+        })
       }
     }
   }
 
   const cache = await hasLegacyToolsInCache(id, env)
   if (id === 'openclaw' && cache.legacy) {
-    outdatedPlugin = '包含旧版工具清单的 OpenClaw 插件缓存'
+    outdatedPlugin = tr('common.legacy.openclawStaleCache')
   }
 
   return {
@@ -461,6 +474,9 @@ export async function removeLegacySource(
   findings: LegacyPluginFindings,
   { env, cwd = process.cwd() }: { env: Env; cwd?: string },
 ): Promise<LegacyRemovalResult> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const notes: string[] = []
   const manualCommands: string[] = []
   let removed = false
@@ -482,15 +498,17 @@ export async function removeLegacySource(
       if (allOk) {
         removed = true
         notes.push(
-          `已移除 Claude Code 旧插件市场来源（${marketplaces.map((m) => plain(m)).join('、')}）`,
+          tr('common.legacy.claudeRemoved', {
+            names: marketplaces.map((m) => plain(m)).join(sep),
+          }),
         )
       } else {
         manualCommands.push(...marketplaces.map((m) => `/plugin marketplace remove ${plain(m)}`))
-        notes.push('未能自动移除 Claude Code 旧插件市场来源，请在会话内手动移除')
+        notes.push(tr('common.legacy.claudeRemoveFailed'))
       }
     } else {
       manualCommands.push('/plugin uninstall kioku@kioku', '/plugin marketplace remove kioku')
-      notes.push('未找到 claude 命令，请在 Claude Code 会话内先移除旧插件市场来源')
+      notes.push(tr('common.legacy.claudeNoCmd'))
     }
   } else if (id === 'codex' && findings.legacySource) {
     const bin = resolvePlatformCommand('codex', env) ?? 'codex'
@@ -508,22 +526,24 @@ export async function removeLegacySource(
       }
       if (allOk) {
         removed = true
-        notes.push(`已移除 Codex 旧插件市场来源（${marketplaces.map((m) => plain(m)).join('、')}）`)
+        notes.push(
+          tr('common.legacy.codexRemoved', { names: marketplaces.map((m) => plain(m)).join(sep) }),
+        )
       } else {
         manualCommands.push(
           ...marketplaces.map((m) => `${displayCmd} plugin marketplace remove ${plain(m)}`),
         )
-        notes.push('未能自动移除 Codex 旧插件市场来源，请手动执行移除命令')
+        notes.push(tr('common.legacy.codexRemoveFailed'))
       }
     } else {
       manualCommands.push(
         ...marketplaces.map((m) => `${displayCmd} plugin marketplace remove ${plain(m)}`),
       )
-      notes.push('未找到 codex 命令，请手动移除旧插件市场来源')
+      notes.push(tr('common.legacy.codexNoCmd'))
     }
   } else if (id === 'opencode' && findings.legacySource) {
     for (const file of [join(opencodeHome(env), 'opencode.json'), join(cwd, 'opencode.json')]) {
-      const loaded = await readSettings(file).catch(() => null)
+      const loaded = await readSettings(file, locale).catch(() => null)
       if (!loaded || loaded.text === null || !Array.isArray(loaded.settings.plugin)) continue
       if (!loaded.settings.plugin.some(isLegacyOpencodeEntry)) continue
       const replaced = loaded.settings.plugin.map((entry) =>
@@ -534,10 +554,12 @@ export async function removeLegacySource(
         file,
         serialize({ ...loaded.settings, plugin: deduped }, loaded.text),
         loaded.text,
-        { backup: !hasInlineSecret(loaded.text) },
+        { backup: !hasInlineSecret(loaded.text), locale },
       )
       removed = true
-      notes.push(`已将 ${plain(file)} 中的旧插件来源替换为 ${OPENCODE_PLUGIN}`)
+      notes.push(
+        tr('common.legacy.opencodeReplaced', { file: plain(file), plugin: OPENCODE_PLUGIN }),
+      )
     }
   } else if (id === 'pi' && findings.legacyPiPackages?.length) {
     const bin = resolvePlatformCommand('pi', env) ?? 'pi'
@@ -549,14 +571,14 @@ export async function removeLegacySource(
       }
       if (allOk) {
         removed = true
-        notes.push('已移除 pi 旧版扩展来源')
+        notes.push(tr('common.legacy.piRemoved'))
       } else {
         manualCommands.push(...findings.legacyPiPackages.map((pkg) => `pi remove ${plain(pkg)}`))
-        notes.push('未能自动移除 pi 旧版扩展，请手动执行')
+        notes.push(tr('common.legacy.piRemoveFailed'))
       }
     } else {
       manualCommands.push(...findings.legacyPiPackages.map((pkg) => `pi remove ${plain(pkg)}`))
-      notes.push('未找到 pi 命令，请手动移除旧版扩展')
+      notes.push(tr('common.legacy.piNoCmd'))
     }
   }
 

@@ -5,6 +5,7 @@
 // 服务地址与访问密钥来自 kioku setup pi 写下的文件（pi 的扩展没有自己的密钥存储）
 
 import { failureText, KiokuFailure } from './lib/http.mjs'
+import { detectLocale, tCore } from './lib/i18n.mjs'
 import {
   clip,
   contextOf,
@@ -19,7 +20,6 @@ import {
 } from './lib/lifecycle.mjs'
 import { readProfile } from './lib/profile.mjs'
 
-const SETUP_HINT = '运行 kioku setup pi 配置（没有 kioku 命令时用 npx @kioku-memory/cli setup pi）'
 // 注入的上下文在会话里的类型名
 const MESSAGE_TYPE = 'kioku'
 // 请求失败之后这么久之内，输入前不再去取启动加载与召回：服务端挂住时不让每次回车都等满时限
@@ -54,6 +54,8 @@ export function createKioku(pi, { env = process.env, stderr = () => {}, now = Da
   // 项目的目录名与仓库名，按目录记着
   const projects = new Map()
   const deviceKey = deviceKeyOf(env)
+  let locale = detectLocale(env)
+  const setupHint = () => tCore('plugin.setupHint', { platform: 'pi' }, locale)
 
   // 告诉用户一次：有界面时用 pi 的提示，没有时写标准错误。都不进对话
   function tell(ctx, text, level = 'warning') {
@@ -69,8 +71,8 @@ export function createKioku(pi, { env = process.env, stderr = () => {}, now = Da
 
   function configNotice() {
     return problem
-      ? `Kioku 的配置无法使用，长期记忆不可用：${problem}。${SETUP_HINT}`
-      : `Kioku 尚未配置服务地址和访问密钥，长期记忆不可用：${SETUP_HINT}`
+      ? tCore('plugin.misconfiguredBare', { reason: problem, hint: setupHint() }, locale)
+      : tCore('plugin.notConfiguredBare', { hint: setupHint() }, locale)
   }
 
   const sessionIdOf = (ctx) => {
@@ -87,7 +89,14 @@ export function createKioku(pi, { env = process.env, stderr = () => {}, now = Da
   async function forward(ctx, event, body, signal) {
     try {
       const payload = { event, ...(deviceKey ? { deviceKey } : {}), ...body }
-      const res = await postEvent(profile.url, profile.key, payload, TIMEOUTS[event], signal)
+      const res = await postEvent(
+        profile.url,
+        profile.key,
+        payload,
+        TIMEOUTS[event],
+        signal,
+        locale,
+      )
       if (event === 'turn.end') {
         // 响应不用看，但要读掉，连接才还得回去
         await res.body?.cancel().catch(() => {})
@@ -104,7 +113,7 @@ export function createKioku(pi, { env = process.env, stderr = () => {}, now = Da
         tell(ctx, configNotice())
       } else {
         quietUntil = now() + BACKOFF
-        tell(ctx, `Kioku 这次没有生效（${failureText(err)}），稍后的输入会再试`, 'info')
+        tell(ctx, tCore('plugin.turnFailed', { reason: failureText(err, locale) }, locale), 'info')
       }
       return undefined
     }
@@ -112,10 +121,11 @@ export function createKioku(pi, { env = process.env, stderr = () => {}, now = Da
 
   async function load() {
     lifecycleBlocked = false
+    locale = detectLocale(env)
     try {
-      profile = await readProfile('pi', env)
+      profile = await readProfile('pi', env, locale)
     } catch (err) {
-      problem = err instanceof KiokuFailure ? err.message : failureText(err)
+      problem = err instanceof KiokuFailure ? err.message : failureText(err, locale)
       lifecycleBlocked = true
       return
     }
@@ -125,11 +135,11 @@ export function createKioku(pi, { env = process.env, stderr = () => {}, now = Da
       pi.registerMcpServer('kioku', {
         url: `${profile.url}/v1/mcp`,
         headers: { Authorization: `Bearer ${profile.key}` },
-        description: 'Kioku 长期记忆',
+        description: tCore('plugin.pi.mcpDescription', undefined, locale),
       })
     } catch {
       // 另一个扩展占了这个名字这类：召回与上报照常，工具用不了，等会话开始时告诉用户
-      problem = 'Kioku 的 MCP 服务没有注册上（名字被占用，或者这个版本的 pi 不支持）'
+      problem = tCore('plugin.pi.mcpRegisterFailed', undefined, locale)
     }
   }
 

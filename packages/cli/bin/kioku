@@ -11,10 +11,89 @@ const loadEntry = () =>
     },
   )
 
+const firstSubcommand = (argv) => {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--') return argv[i + 1]
+    if (arg === '--lang' || arg === '--locale') {
+      i++
+      continue
+    }
+    if (arg.startsWith('--lang=') || arg.startsWith('--locale=')) continue
+    return arg
+  }
+  return undefined
+}
+
+const fallbackInternalError = (argv, kind) => {
+  const pick = (raw) => {
+    if (typeof raw !== 'string') return null
+    const base = raw.trim().split(/[.@]/, 1)[0].trim().toLowerCase().replaceAll('_', '-')
+    if (
+      base === 'zh-tw' ||
+      base.startsWith('zh-tw-') ||
+      base === 'zh-hk' ||
+      base.startsWith('zh-hk-') ||
+      base === 'zh-mo' ||
+      base.startsWith('zh-mo-') ||
+      base === 'zh-hant' ||
+      base.startsWith('zh-hant-')
+    ) {
+      return 'zh-TW'
+    }
+    if (
+      base === 'zh' ||
+      base === 'zh-cn' ||
+      base.startsWith('zh-cn-') ||
+      base === 'zh-sg' ||
+      base.startsWith('zh-sg-') ||
+      base === 'zh-hans' ||
+      base.startsWith('zh-hans-')
+    ) {
+      return 'zh-CN'
+    }
+    if (base === 'en' || base.startsWith('en-')) return 'en'
+    return null
+  }
+  let loc = null
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--' || !arg.startsWith('-')) break
+    if ((arg === '--lang' || arg === '--locale') && argv[i + 1]) {
+      loc = pick(argv[++i]) ?? loc
+    } else if (arg.startsWith('--lang=') || arg.startsWith('--locale=')) {
+      loc = pick(arg.slice(arg.indexOf('=') + 1)) ?? loc
+    }
+  }
+  if (!loc) {
+    for (const raw of [
+      process.env.KIOKU_LANG,
+      process.env.KIOKU_LOCALE,
+      process.env.LC_ALL,
+      process.env.LC_MESSAGES,
+      process.env.LANG,
+    ]) {
+      if (typeof raw === 'string' && raw.trim()) {
+        loc = pick(raw)
+        if (loc) break
+        if (
+          raw === process.env.LC_ALL ||
+          raw === process.env.LC_MESSAGES ||
+          raw === process.env.LANG
+        )
+          break
+      }
+    }
+  }
+  if (loc === 'zh-TW') return `kioku：內部錯誤（${kind}）`
+  if (loc === 'zh-CN') return `kioku：内部错误（${kind}）`
+  return `kioku: internal error (${kind})`
+}
+
 // 输出被读的一方提前关掉（kioku doctor | head）：之后的输出写不出去就算了，不抛一段堆栈；
 // 手上的事照常做完、按它的结果退出（中途停下的话，写了一半的导入、配置会被当成成功）。别的写入错误照旧抛。
 // run 不在此列：它转发命令的输出，自己处理这种情况
-if (process.argv[2] !== 'run') {
+if (firstSubcommand(process.argv.slice(2)) !== 'run') {
   for (const stream of [process.stdout, process.stderr]) {
     stream.on('error', (err) => {
       if (!err || err.code !== 'EPIPE') throw err
@@ -36,5 +115,5 @@ loadEntry()
         : err && typeof err.name === 'string' && err.name
           ? err.name
           : 'Error'
-    process.stderr.write(`kioku：内部错误（${kind}）\n`)
+    process.stderr.write(`${fallbackInternalError(process.argv.slice(2), kind)}\n`)
   })

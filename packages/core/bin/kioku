@@ -10,10 +10,24 @@ const load = (name) =>
     },
   )
 
+const firstSubcommand = (argv) => {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--') return argv[i + 1]
+    if (arg === '--lang' || arg === '--locale') {
+      i++
+      continue
+    }
+    if (arg.startsWith('--lang=') || arg.startsWith('--locale=')) continue
+    return arg
+  }
+  return undefined
+}
+
 // 输出被读的一方提前关掉（kioku doctor | head）：之后的输出写不出去就算了，不抛一段堆栈；
 // 手上的事照常做完、按它的结果退出（中途停下的话，写了一半的导入、配置会被当成成功）。别的写入错误照旧抛。
 // run 不在此列：它转发命令的输出，自己处理这种情况
-if (process.argv[2] !== 'run') {
+if (firstSubcommand(process.argv.slice(2)) !== 'run') {
   for (const stream of [process.stdout, process.stderr]) {
     stream.on('error', (err) => {
       if (!err || err.code !== 'EPIPE') throw err
@@ -29,8 +43,20 @@ load('kioku.mjs')
   .catch((err) => {
     process.exitCode = 2
     // 只给错误类别：错误文字里可能带着环境变量的值。取不到共用的函数时只说一句固定的
-    return load('http.mjs').then(
-      ({ errorKind }) => process.stderr.write(`kioku：内部错误（${errorKind(err)}）\n`),
-      () => process.stderr.write('kioku：内部错误\n'),
+    return Promise.all([load('http.mjs'), load('i18n.mjs')]).then(
+      ([{ errorKind }, { detectLocale, tCore }]) => {
+        const locale = detectLocale(process.env)
+        process.stderr.write(
+          `${tCore('core.cli.internalErrorWithKind', { kind: errorKind(err, locale) }, locale)}\n`,
+        )
+      },
+      () =>
+        load('i18n.mjs').then(
+          ({ detectLocale, tCore }) => {
+            const locale = detectLocale(process.env)
+            process.stderr.write(`${tCore('core.cli.internalError', undefined, locale)}\n`)
+          },
+          () => process.stderr.write('kioku: internal error\n'),
+        ),
     )
   })

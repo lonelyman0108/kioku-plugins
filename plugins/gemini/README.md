@@ -1,32 +1,32 @@
-# Kioku 的 Gemini CLI 插件
+# Kioku Extension for Gemini CLI
 
-为 Gemini CLI 接入 Kioku 长期记忆：
+Connects Gemini CLI to Kioku long-term memory:
 
-- `SessionStart` 注入启动加载内容；
-- `BeforeAgent` 根据当前输入注入召回候选；
-- `AfterAgent` 在本轮结束后将对话提交 Kioku 生成会话摘要；
-- 在 `~/.gemini/settings.json` 中自动写入 `mcpServers.kioku`（`httpUrl`）并把自带的 `save_memory` 工具加入 `excludeTools`。
+- `SessionStart`: injects startup boot context.
+- `BeforeAgent`: injects recall candidates for the current prompt.
+- `AfterAgent`: submits the completed turn to Kioku for session summaries.
+- Automatically configures `mcpServers.kioku` (`httpUrl`) in `~/.gemini/settings.json` and adds the built-in `save_memory` tool to `excludeTools`.
 
-## 安装与配置
+## Installation & Setup
 
-先在 Kioku 管理界面的「设置 → 终端与密钥」为 `Gemini CLI`（`gemini`）签发访问密钥（或跳过这一步，直接用下面的浏览器授权），然后：
+Issue an access key for `Gemini CLI` (`gemini`) in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
-# 1. 配好服务地址、访问密钥、MCP 服务并停用自带 save_memory
+# 1. Configure server URL, access key, MCP server, and disable built-in save_memory
 npx @kioku-memory/cli setup gemini --server-url https://kioku.example.com
 
-# 2. 链接此扩展启用生命周期钩子
+# 2. Link this extension to enable lifecycle hooks
 git clone https://github.com/lonelyman0108/kioku-plugins
 gemini extensions link kioku-plugins/plugins/gemini
 ```
 
-或使用浏览器授权：
+Or configure via browser authorization:
 
 ```bash
 npx @kioku-memory/cli login gemini --server-url https://kioku.example.com
 ```
 
-检查配置：
+Verify the configuration:
 
 ```bash
 npx @kioku-memory/cli doctor gemini

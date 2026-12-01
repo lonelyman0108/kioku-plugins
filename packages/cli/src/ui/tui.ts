@@ -16,6 +16,18 @@ import {
 } from '../core.ts'
 import { doctor } from '../doctor.ts'
 import { rememberServerUrl } from '../identity.ts'
+import {
+  LOCALE_NATIVE_NAMES,
+  detectLocale,
+  getLocale,
+  readLocalePreferenceSync,
+  resolveCliLocale,
+  setLocale,
+  tFor,
+  writeLocalePreference,
+  type Locale,
+  type LocalePreference,
+} from '../i18n/index.ts'
 import { pendingOf, planImport, writeImport } from '../import.ts'
 import {
   CLI_VERSION,
@@ -58,7 +70,7 @@ import {
   type PanelState,
   type PlatformRow,
 } from '../panel.ts'
-import { PLATFORMS } from '../platforms.ts'
+import { getPlatformInstallGuide, PLATFORMS } from '../platforms.ts'
 import { setup } from '../setup.ts'
 import type { Env, Reader, TargetConfig } from '../types.ts'
 import { bufferOut } from '../wizard.ts'
@@ -94,6 +106,7 @@ export interface TuiToast {
 export interface ClientLogRecord {
   title: string
   lines: string[]
+  isMasterKeyNotice?: boolean
 }
 
 export type TuiModal =
@@ -125,6 +138,14 @@ export type TuiModal =
       cursor: number
       scroll: number
       error?: string
+    }
+  | {
+      kind: 'language'
+      title: string
+      prompt: string
+      options: Array<{ value: LocalePreference; label: string; hint?: string }>
+      current: LocalePreference
+      cursor: number
     }
   | {
       kind: 'device-auth'
@@ -167,6 +188,7 @@ export type TuiModal =
 
 export interface TuiState {
   version: string
+  locale?: Locale
   url: string | null
   server: PanelServer | null
   serverEnvHint?: string | null
@@ -205,6 +227,8 @@ const DEFAULT_DEPS = {
   loadConfig,
   open: openBrowser,
   copy: copyToClipboard,
+  readLocalePreferenceSync,
+  writeLocalePreference,
   local: {
     composeState,
     composeUp,
@@ -287,9 +311,11 @@ function renderTopBar(
   state: TuiState,
   cols: number,
   theme: CliTheme,
+  locale: Locale,
   splitCol?: number,
 ): [string, string] {
-  const stamp = theme.brandStamp('記 憶')
+  const tr = tFor(locale)
+  const stamp = theme.brandStamp(tr('tui.brandStamp'))
   const ver = cols >= 62 ? ` ${theme.muted(`v${plain(state.version)}`)}` : ''
   const left = ` ${stamp}  ${theme.bold('kioku-plugins')}${ver}`
 
@@ -300,16 +326,18 @@ function renderTopBar(
     right = state.url
       ? `${theme.accent(spinner)} ${shownUrl(state.url)}`
       : cols >= 68
-        ? `${theme.warn('○ 尚未设置服务地址')}${theme.muted(' · 按 s 配置')}`
-        : `${theme.warn('○ 未设服务地址')}${theme.muted(' · s')}`
+        ? `${theme.warn(tr('tui.topBar.unsetWide'))}${theme.muted(tr('tui.topBar.unsetWideHint'))}`
+        : `${theme.warn(tr('tui.topBar.unsetNarrow'))}${theme.muted(tr('tui.topBar.unsetNarrowHint'))}`
   } else if (server.checking) {
-    right = `${theme.accent(spinner)} ${shownUrl(server.url)}${theme.muted(' · 连接中')}`
+    right = `${theme.accent(spinner)} ${shownUrl(server.url)}${theme.muted(tr('tui.topBar.connecting'))}`
   } else if (!server.reachable) {
-    right = `${theme.error('✗')} ${shownUrl(server.url)} · ${theme.error(`无法连接（${server.problem ?? '未知错误'}）`)}`
+    right = `${theme.error('✗')} ${shownUrl(server.url)} · ${theme.error(
+      tr('tui.topBar.unreachable', { problem: server.problem ?? tr('tui.topBar.unknownError') }),
+    )}`
   } else if (server.problem) {
     right = `${theme.error('!')} ${shownUrl(server.url)} · ${theme.error(server.problem)}`
   } else if (server.needsSetup) {
-    right = `${theme.warn('!')} ${shownUrl(server.url)} · ${theme.warn('待初始化管理员')}`
+    right = `${theme.warn('!')} ${shownUrl(server.url)} · ${theme.warn(tr('tui.topBar.needsSetup'))}`
   } else {
     const verNote = server.version ? ` ${plain(server.version)}` : ''
     right = `${theme.ok('●')} ${shownUrl(server.url)}${theme.muted(verNote)}`
@@ -328,67 +356,64 @@ function rowBadge(
   row: PlatformRow,
   spinnerFrame: number,
   theme: CliTheme,
+  locale: Locale,
 ): { icon: string; status: string; coloredStatus: string } {
+  const tr = tFor(locale)
   const spinner = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length]
   if (row.checking) {
-    return { icon: theme.accent(spinner), status: '核对中', coloredStatus: theme.muted('核对中') }
+    const txt = tr('tui.badge.checking')
+    return { icon: theme.accent(spinner), status: txt, coloredStatus: theme.muted(txt) }
   }
   if (row.connection === 'invalid' || row.connection === 'broken') {
-    const txt = connectionText(row)
+    const txt = connectionText(row, locale)
     return { icon: theme.error('✗'), status: txt, coloredStatus: theme.error(txt) }
   }
   if (row.conflicts?.some((c) => c.removable)) {
-    const txt = row.connection === 'ok' ? '有冲突' : connectionText(row)
+    const txt = row.connection === 'ok' ? tr('tui.badge.conflict') : connectionText(row, locale)
     return { icon: theme.error('!'), status: txt, coloredStatus: theme.error(txt) }
   }
   const presence = effectivePresence(row)
   if (row.connection === 'ok') {
     if (row.otherServer) {
-      return {
-        icon: theme.warn('!'),
-        status: '另一服务器',
-        coloredStatus: theme.warn('另一服务器'),
-      }
+      const txt = tr('tui.badge.otherServer')
+      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
     }
     if (presence === 'absent') {
-      return {
-        icon: theme.warn('!'),
-        status: '客户端不在',
-        coloredStatus: theme.warn('客户端不在'),
-      }
+      const txt = tr('tui.badge.clientAbsent')
+      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
     }
     if (presence === 'config-only') {
-      return {
-        icon: theme.warn('!'),
-        status: '未找到程序',
-        coloredStatus: theme.warn('未找到程序'),
-      }
+      const txt = tr('tui.badge.noExecutable')
+      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
     }
     if (row.plugin === false) {
-      return { icon: theme.warn('!'), status: '待装插件', coloredStatus: theme.warn('待装插件') }
+      const txt = tr('tui.badge.pluginMissing')
+      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
     }
     if (row.memory === 'on') {
-      return { icon: theme.warn('!'), status: '记忆未关', coloredStatus: theme.warn('记忆未关') }
+      const txt = tr('tui.badge.memoryOn')
+      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
     }
-    return { icon: theme.ok('●'), status: '已接入', coloredStatus: theme.ok('已接入') }
+    const txt = tr('tui.badge.connected')
+    return { icon: theme.ok('●'), status: txt, coloredStatus: theme.ok(txt) }
   }
   if (row.connection === 'manual') {
     if (row.plugin) {
-      return { icon: theme.ok('•'), status: '插件已启用', coloredStatus: theme.ok('插件已启用') }
+      const txt = tr('tui.badge.pluginEnabled')
+      return { icon: theme.ok('•'), status: txt, coloredStatus: theme.ok(txt) }
     }
-    return { icon: theme.muted('○'), status: '未接入', coloredStatus: theme.muted('未接入') }
+    const txt = tr('tui.badge.notConnected')
+    return { icon: theme.muted('○'), status: txt, coloredStatus: theme.muted(txt) }
   }
   if (row.connection === 'unknown') {
-    return { icon: theme.muted('?'), status: '无法判断', coloredStatus: theme.muted('无法判断') }
+    const txt = tr('tui.badge.unknown')
+    return { icon: theme.muted('?'), status: txt, coloredStatus: theme.muted(txt) }
   }
   if (row.connection === 'none' && presence === 'config-only') {
-    return {
-      icon: theme.muted('○'),
-      status: '仅残余配置',
-      coloredStatus: theme.muted('仅残余配置'),
-    }
+    const txt = tr('tui.badge.configOnly')
+    return { icon: theme.muted('○'), status: txt, coloredStatus: theme.muted(txt) }
   }
-  const txt = connectionText(row)
+  const txt = connectionText(row, locale)
   return { icon: theme.muted('○'), status: txt, coloredStatus: theme.muted(txt) }
 }
 
@@ -397,7 +422,9 @@ function renderClientList(
   width: number,
   height: number,
   theme: CliTheme,
+  locale: Locale,
 ): string[] {
+  const tr = tFor(locale)
   const { visible, primaryCount, uninstalledCount } = visiblePlatformRows(state)
   const selectedIdx = Math.max(
     0,
@@ -415,13 +442,15 @@ function renderClientList(
     (p) => p.connection === 'ok' && !p.otherServer,
   ).length
   const pager = visible.length > itemSlots ? ` · ${selectedIdx + 1}/${visible.length}` : ''
-  const titleLeft = ` ${theme.bold('客户端')}`
+  const titleLeft = ` ${theme.bold(tr('tui.list.title'))}`
   const stats =
     primaryCount > 0
       ? connectedCount > 0
-        ? `${theme.ok(String(connectedCount))}${theme.muted(`/${primaryCount} 已接入${pager}`)}`
-        : theme.muted(`0/${primaryCount} 已接入${pager}`)
-      : theme.muted(`尚未检出${pager}`)
+        ? `${theme.ok(String(connectedCount))}${theme.muted(
+            tr('tui.list.connectedSuffix', { total: primaryCount, pager }),
+          )}`
+        : theme.muted(tr('tui.list.connectedZero', { total: primaryCount, pager }))
+      : theme.muted(tr('tui.list.noneDetected', { pager }))
   const headGap = Math.max(1, width - displayWidth(titleLeft) - displayWidth(stats) - 1)
   const headerLine = fitWidth(`${titleLeft}${' '.repeat(headGap)}${stats}`, width)
 
@@ -429,10 +458,10 @@ function renderClientList(
 
   if (visible.length === 0) {
     if (lines.length < 2 + itemSlots) {
-      lines.push(fitWidth(theme.muted('  尚未检测到本地客户端'), width))
+      lines.push(fitWidth(theme.muted(tr('tui.list.emptyLine1')), width))
     }
     if (lines.length < 2 + itemSlots) {
-      lines.push(fitWidth(theme.muted('  按 Tab 展开全部受支持客户端'), width))
+      lines.push(fitWidth(theme.muted(tr('tui.list.emptyLine2')), width))
     }
     while (lines.length < 2 + itemSlots) {
       lines.push(' '.repeat(width))
@@ -443,7 +472,7 @@ function renderClientList(
       const row = slice[i]
       const active = scroll + i === selectedIdx
       const pointer = active ? (theme.color ? `${theme.accent('┃')} ` : '› ') : '  '
-      const badge = rowBadge(row, state.spinnerFrame, theme)
+      const badge = rowBadge(row, state.spinnerFrame, theme, locale)
       const statusW = displayWidth(badge.status)
       const nameBudget = Math.max(6, width - 5 - statusW - 1)
       const rawName = truncateWidth(row.name, nameBudget)
@@ -460,8 +489,8 @@ function renderClientList(
 
   if (hasToggle) {
     const toggleLabel = state.showUninstalled
-      ? `── Tab 折叠未检出（${uninstalledCount}）`
-      : `── 折叠 ${uninstalledCount} 个未检出 · Tab 展开`
+      ? tr('tui.list.collapseToggle', { count: uninstalledCount })
+      : tr('tui.list.expandToggle', { count: uninstalledCount })
     lines.push(fitWidth(theme.muted(` ${toggleLabel}`), width))
   }
   return lines.slice(0, height)
@@ -473,10 +502,17 @@ function sectionHeader(title: string, width: number, theme: CliTheme): string {
   return ` ${theme.accent('▸')} ${theme.bold(label)} ${theme.hairline('─'.repeat(rest))}`
 }
 
-function kvLines(label: string, value: string, width: number, theme: CliTheme): string[] {
-  const prefix = `  ${theme.muted(fitWidth(label, 10))} `
-  const indent = ' '.repeat(13)
-  const restWidth = Math.max(8, width - 13)
+function kvLines(
+  label: string,
+  value: string,
+  width: number,
+  theme: CliTheme,
+  locale: Locale,
+): string[] {
+  const labelWidth = locale === 'en' ? Math.min(13, Math.max(10, Math.floor(width * 0.28))) : 10
+  const prefix = `  ${theme.muted(fitWidth(label, labelWidth))} `
+  const indent = ' '.repeat(labelWidth + 3)
+  const restWidth = Math.max(8, width - labelWidth - 3)
   const parts = wrapWidth(value, restWidth)
   if (!parts.length) return [fitWidth(prefix, width)]
   return parts.map((part, idx) => fitWidth(`${idx === 0 ? prefix : indent}${part}`, width))
@@ -513,7 +549,10 @@ function buildDetailBody(
   row: PlatformRow | null,
   width: number,
   theme: CliTheme,
+  locale: Locale,
 ): string[] {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const wrapBudget = Math.max(12, width - 3)
   const out: string[] = []
   const pushWrapped = (text: string, prefix = '  ') => {
@@ -523,35 +562,35 @@ function buildDetailBody(
   }
 
   if (!state.url && !state.server) {
-    out.push(sectionHeader('尚未配置服务地址', width, theme))
-    pushWrapped(theme.warn('! 接入客户端前须先指定 Kioku 服务地址'))
-    pushWrapped('按 s 填写已有地址，或按 l 在本机通过 Docker 启动')
+    out.push(sectionHeader(tr('tui.detail.unsetSection'), width, theme))
+    pushWrapped(theme.warn(tr('tui.detail.unsetWarn')))
+    pushWrapped(tr('tui.detail.unsetHint'))
     if (state.serverEnvHint) {
       pushWrapped(theme.warn(`! ${state.serverEnvHint}`))
     }
     out.push('')
   } else if (state.server?.mismatch === 'older' || state.server?.mismatch === 'newer') {
-    out.push(sectionHeader('服务端代际不匹配', width, theme))
-    pushWrapped(theme.error(`! ${state.server.problem ?? '服务端与命令行代际不兼容'}`))
+    out.push(sectionHeader(tr('tui.detail.mismatchSection'), width, theme))
+    pushWrapped(theme.error(`! ${state.server.problem ?? tr('tui.detail.mismatchFallback')}`))
     out.push('')
   } else if (isServerReady(state.server)) {
     const migrateList = migrationCandidates({ server: state.server, platforms: state.platforms })
     if (migrateList.length) {
-      out.push(sectionHeader('发现旧版客户端迁移项', width, theme))
-      pushWrapped(theme.warn(`! 检测到 ${migrateList.length} 个客户端需从旧版迁移`))
-      pushWrapped(`按 M 查看计划并一键迁移（${migrateList.map((c) => c.name).join('、')}）`)
+      out.push(sectionHeader(tr('tui.detail.migrateSection'), width, theme))
+      pushWrapped(theme.warn(tr('tui.detail.migrateWarn', { count: migrateList.length })))
+      pushWrapped(tr('tui.detail.migrateHint', { names: migrateList.map((c) => c.name).join(sep) }))
       out.push('')
     }
   }
 
   if (!row) {
-    out.push('  尚未在本机检出已安装的 AI 客户端。')
+    out.push(tr('tui.detail.noClientDetected'))
     out.push('')
-    out.push(sectionHeader('常用操作', width, theme))
-    out.push(`  ${theme.keycap('Tab', '展开全部受支持客户端并预先写入配置')}`)
-    out.push(`  ${theme.keycap('s', '设置或更换 Kioku 服务地址')}`)
-    out.push(`  ${theme.keycap('l', '在本机用 Docker Compose 启动 Kioku')}`)
-    out.push(`  ${theme.keycap('o', '在浏览器打开 Kioku 管理界面')}`)
+    out.push(sectionHeader(tr('tui.detail.commonActions'), width, theme))
+    out.push(`  ${theme.keycap('Tab', tr('tui.detail.quickTab'))}`)
+    out.push(`  ${theme.keycap('s', tr('tui.detail.quickServer'))}`)
+    out.push(`  ${theme.keycap('l', tr('tui.detail.quickLocal'))}`)
+    out.push(`  ${theme.keycap('o', tr('tui.detail.quickWeb'))}`)
     if (state.globalLog) {
       out.push('')
       out.push(sectionHeader(state.globalLog.title, width, theme))
@@ -562,108 +601,163 @@ function buildDetailBody(
         }
         pushWrapped(styledResultLine(line, theme), '  ')
       }
-      out.push(`  ${theme.muted('（按 Esc 关闭通知）')}`)
+      out.push(`  ${theme.muted(tr('tui.detail.closeNoticeHint'))}`)
     }
     return out
   }
 
-  // 服务与权限分区
-  out.push(sectionHeader('服务与权限', width, theme))
+  // 服务与权限区块
+  out.push(sectionHeader(tr('tui.detail.serviceSection'), width, theme))
   if (row.checking) {
-    out.push(...kvLines('接入状态', theme.muted('正在向服务端校验访问密钥…'), width, theme))
-  } else if (row.connection === 'ok' && row.who) {
-    const { accountName, key } = row.who
-    const keyText = `${theme.bold(plain(key.name))} ${theme.muted(`（${plain(key.prefix)}）`)}`
-    const mismatch =
-      key.runtimeFamily !== PLATFORMS[row.id].runtimeFamily
-        ? ` ${theme.error('! 运行时类型不匹配')}`
-        : ''
-    out.push(...kvLines('访问密钥', `${keyText}${mismatch}`, width, theme))
     out.push(
       ...kvLines(
-        '所属账号',
-        `${plain(accountName)} · ${theme.muted(`运行时 ${plain(key.runtimeFamily)}`)}`,
+        tr('tui.detail.labelStatus'),
+        theme.muted(tr('tui.detail.verifyingKey')),
         width,
         theme,
+        locale,
+      ),
+    )
+  } else if (row.connection === 'ok' && row.who) {
+    const { accountName, key } = row.who
+    const keyText = `${theme.bold(plain(key.name))} ${theme.muted(
+      tr('tui.detail.keyPrefix', { prefix: plain(key.prefix) }),
+    )}`
+    const mismatch =
+      key.runtimeFamily !== PLATFORMS[row.id].runtimeFamily
+        ? ` ${theme.error(tr('tui.detail.runtimeMismatch'))}`
+        : ''
+    out.push(...kvLines(tr('tui.detail.labelKey'), `${keyText}${mismatch}`, width, theme, locale))
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelAccount'),
+        `${plain(accountName)} · ${theme.muted(
+          tr('tui.detail.runtimeFamily', { family: plain(key.runtimeFamily) }),
+        )}`,
+        width,
+        theme,
+        locale,
       ),
     )
     const perms = [
-      key.canWrite ? '可写' : '只读',
-      key.canResolveCredentials ? '允许凭据注入' : '禁止凭据注入',
+      key.canWrite ? tr('tui.detail.permWrite') : tr('tui.detail.permReadOnly'),
+      key.canResolveCredentials ? tr('tui.detail.permCredAllow') : tr('tui.detail.permCredDeny'),
     ]
-    out.push(...kvLines('读写权限', perms.join(' · '), width, theme))
+    out.push(...kvLines(tr('tui.detail.labelPerms'), perms.join(' · '), width, theme, locale))
     if (key.envs.length) {
-      out.push(...kvLines('默认环境', key.envs.map((e) => plain(e)).join('、'), width, theme))
+      out.push(
+        ...kvLines(
+          tr('tui.detail.labelEnvs'),
+          key.envs.map((e) => plain(e)).join(sep),
+          width,
+          theme,
+          locale,
+        ),
+      )
     }
     const realmsText =
       key.allowedRealms === null
-        ? '不限'
+        ? tr('tui.detail.realmsAll')
         : key.allowedRealms.length
-          ? key.allowedRealms.map((r) => plain(r)).join('、')
-          : '无（仅通用）'
-    out.push(...kvLines('场域范围', realmsText, width, theme))
+          ? key.allowedRealms.map((r) => plain(r)).join(sep)
+          : tr('tui.detail.realmsCommonOnly')
+    out.push(...kvLines(tr('tui.detail.labelRealms'), realmsText, width, theme, locale))
   } else if (row.connection === 'invalid' || row.connection === 'broken') {
-    out.push(...kvLines('接入状态', theme.error(row.reason || connectionText(row)), width, theme))
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelStatus'),
+        theme.error(row.reason || connectionText(row, locale)),
+        width,
+        theme,
+        locale,
+      ),
+    )
   } else {
     out.push(
       ...kvLines(
-        '接入状态',
-        row.reason ? theme.muted(row.reason) : theme.muted(connectionText(row)),
+        tr('tui.detail.labelStatus'),
+        row.reason ? theme.muted(row.reason) : theme.muted(connectionText(row, locale)),
         width,
         theme,
+        locale,
       ),
     )
   }
 
   if (row.otherServer && row.url) {
-    out.push(...kvLines('已配地址', theme.warn(shownUrl(row.url)), width, theme))
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelConfiguredUrl'),
+        theme.warn(shownUrl(row.url)),
+        width,
+        theme,
+        locale,
+      ),
+    )
   }
 
-  // 本机环境分区
+  // 本机环境区块
   const presence = effectivePresence(row)
   out.push('')
-  out.push(sectionHeader('本机环境', width, theme))
-  const surfaceText = presence === 'installed' ? formatPlatformSurfaces(row) : null
+  out.push(sectionHeader(tr('tui.detail.localSection'), width, theme))
+  const surfaceText = presence === 'installed' ? formatPlatformSurfaces(row, locale) : null
   const clientDesc =
     presence === 'installed'
       ? surfaceText
-        ? theme.ok(`✓ 本机已检出 · ${surfaceText}`)
-        : theme.ok('✓ 本机已检出')
+        ? theme.ok(tr('tui.detail.detectedWithSurfaces', { surfaces: surfaceText }))
+        : theme.ok(tr('tui.detail.detected'))
       : presence === 'config-only'
-        ? theme.warn('! 仅发现配置目录（未找到可执行程序）')
+        ? theme.warn(tr('tui.detail.configOnlyDesc'))
         : row.connection !== 'none'
-          ? theme.warn('! 本机未检出（客户端可能已卸载）')
-          : theme.muted('○ 本机未检出')
-  out.push(...kvLines('本机程序', clientDesc, width, theme))
+          ? theme.warn(tr('tui.detail.absentConnectedDesc'))
+          : theme.muted(tr('tui.detail.absentDesc'))
+  out.push(...kvLines(tr('tui.detail.labelApp'), clientDesc, width, theme, locale))
 
-  const noCliNote = row.hasCli === false ? '无法判断（未找到命令）' : '无法判断'
+  const noCliNote =
+    row.hasCli === false ? tr('tui.detail.unknownNoCli') : tr('tui.detail.unknownPlain')
   const pluginText =
     row.plugin === true
-      ? theme.ok('✓ 已安装')
+      ? theme.ok(tr('tui.detail.pluginInstalled'))
       : row.plugin === false
-        ? theme.warn('! 未安装')
+        ? theme.warn(tr('tui.detail.pluginNotInstalled'))
         : theme.muted(noCliNote)
-  out.push(...kvLines('插件状态', pluginText, width, theme))
+  out.push(...kvLines(tr('tui.detail.labelPlugin'), pluginText, width, theme, locale))
 
   const memLabel =
     row.memory === 'off'
-      ? theme.ok('✓ 已停用')
+      ? theme.ok(tr('tui.detail.memoryOff'))
       : row.memory === 'on'
-        ? theme.warn('! 未停用')
+        ? theme.warn(tr('tui.detail.memoryOn'))
         : row.memory === 'none'
-          ? theme.muted('无内置记忆')
+          ? theme.muted(tr('tui.detail.memoryNone'))
           : theme.muted(noCliNote)
-  const reenabled = row.reenabledIn ? theme.error(`（被 ./${row.reenabledIn} 重新启用）`) : ''
-  out.push(...kvLines('自带记忆', `${memLabel}${reenabled}`, width, theme))
+  const reenabled = row.reenabledIn
+    ? theme.error(tr('tui.panel.detail.reenabledIn', { path: row.reenabledIn }))
+    : ''
+  out.push(
+    ...kvLines(tr('tui.detail.labelMemory'), `${memLabel}${reenabled}`, width, theme, locale),
+  )
 
   if (row.legacyPlugin?.legacySource) {
     out.push(
-      ...kvLines('旧插件来源', theme.warn(`! ${row.legacyPlugin.legacySource}`), width, theme),
+      ...kvLines(
+        tr('tui.detail.labelLegacySource'),
+        theme.warn(`! ${row.legacyPlugin.legacySource}`),
+        width,
+        theme,
+        locale,
+      ),
     )
   }
   if (row.legacyPlugin?.outdatedPlugin) {
     out.push(
-      ...kvLines('旧版插件', theme.warn(`! ${row.legacyPlugin.outdatedPlugin}`), width, theme),
+      ...kvLines(
+        tr('tui.detail.labelLegacyPlugin'),
+        theme.warn(`! ${row.legacyPlugin.outdatedPlugin}`),
+        width,
+        theme,
+        locale,
+      ),
     )
   }
 
@@ -671,19 +765,36 @@ function buildDetailBody(
     const pendingText = !row.pending
       ? ''
       : row.pending.pending === null
-        ? theme.muted('（未迁移 无法判断）')
+        ? theme.muted(tr('tui.detail.pendingUnknown'))
         : row.pending.pending > 0
-          ? theme.warn(`（待迁移 ${row.pending.pending} 条）`)
-          : theme.ok('（已全部迁移）')
-    out.push(...kvLines('本地记忆', `${row.local} 条${pendingText}`, width, theme))
+          ? theme.warn(tr('tui.detail.pendingCount', { count: row.pending.pending }))
+          : theme.ok(tr('tui.detail.pendingDone'))
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelLocalMemory'),
+        tr('tui.detail.localMemoryCount', { count: row.local, pending: pendingText }),
+        width,
+        theme,
+        locale,
+      ),
+    )
   }
 
   if (row.conflicts?.length) {
     out.push(
-      ...kvLines('冲突工具', theme.error(`! ${conflictToolsText(row.conflicts)}`), width, theme),
+      ...kvLines(
+        tr('tui.detail.labelConflicts'),
+        theme.error(`! ${conflictToolsText(row.conflicts, locale)}`),
+        width,
+        theme,
+        locale,
+      ),
     )
     for (const conflict of row.conflicts) {
-      pushWrapped(`${conflict.removable ? '可清理' : '提示'} · ${conflict.summary}`, '    ')
+      const kind = conflict.removable
+        ? tr('tui.detail.conflictRemovable')
+        : tr('tui.detail.conflictHint')
+      pushWrapped(`${kind} · ${conflict.summary}`, '    ')
     }
   }
 
@@ -700,72 +811,68 @@ function buildDetailBody(
       pushWrapped(styledResultLine(line, theme), '  ')
     }
     out.push('')
-    out.push(`  ${theme.muted('（按 Esc 返回操作指引）')}`)
+    out.push(`  ${theme.muted(tr('tui.detail.backToGuidanceHint'))}`)
   } else {
-    out.push(sectionHeader('操作指引', width, theme))
+    out.push(sectionHeader(tr('tui.detail.guidanceSection'), width, theme))
     if (!state.server) {
-      pushWrapped('尚未设置 Kioku 服务地址：按 s 填写地址，或按 l 在本机通过 Docker 启动。')
+      pushWrapped(tr('tui.guidance.noServer'))
     } else if (!state.server.reachable) {
-      pushWrapped('当前无法连接服务器：按 s 更换地址，或按 l 检查/启动本机容器。')
+      pushWrapped(tr('tui.guidance.unreachable'))
     } else if (state.server.needsSetup) {
-      pushWrapped('服务端尚未初始化管理员：按 o 打开网页端完成首次初始化。')
+      pushWrapped(tr('tui.guidance.needsSetup'))
     } else if (row.connection === 'invalid') {
-      pushWrapped('当前访问密钥已失效或被吊销：按 Enter 重新走浏览器授权签发新访问密钥。')
+      pushWrapped(tr('tui.guidance.invalid'))
     } else if (row.connection === 'broken') {
-      pushWrapped('本机配置文件格式无法解析：检查文件后按 Enter 重新写入，或按 d 查看诊断。')
+      pushWrapped(tr('tui.guidance.broken'))
     } else if (row.connection === 'manual') {
       pushWrapped(
-        row.plugin
-          ? '已在 /plugin 中启用插件；可直接在 /plugin 填地址与访问密钥，或按 Enter 浏览器授权写入本机配置文件。'
-          : '按 Enter 发起浏览器授权写入 ~/.config/kioku/claude-code.json，并在 Claude Code 安装插件。',
+        row.plugin ? tr('tui.guidance.manualPluginOn') : tr('tui.guidance.manualPluginOff'),
       )
       if (row.memory === 'on' && !row.reenabledIn) {
-        pushWrapped('检测到自带自动记忆仍开启：按 m 停用 autoMemoryEnabled。')
+        pushWrapped(tr('tui.guidance.manualMemoryOn'))
       }
     } else if (row.connection === 'none' || row.otherServer) {
       pushWrapped(
         PLATFORMS[row.id].setup
-          ? '按 Enter 发起浏览器授权：自动写入配置、停用自带记忆、尝试安装插件并做 MCP 握手验证。'
-          : '在对应客户端插件配置中填写服务地址与访问密钥。',
+          ? tr('tui.guidance.unconnectedSetup')
+          : tr('tui.guidance.unconnectedManual'),
       )
     } else if (row.plugin === false) {
-      pushWrapped(
-        '访问密钥已配置，但尚未检测到客户端插件：按 p 自动安装，或按 y 复制命令手动执行。',
-      )
+      pushWrapped(tr('tui.guidance.pluginMissing'))
     } else {
-      pushWrapped(
-        '接入状态正常。可按 d 运行完整诊断，按 p 更新插件并刷新工具缓存，或按 o 打开网页端管理记忆与访问密钥。',
-      )
+      pushWrapped(tr('tui.guidance.healthy'))
     }
 
     if (row.connection !== 'none' && presence !== 'installed') {
-      pushWrapped(
-        theme.warn(
-          '未在本机找到可执行程序：若通过编辑器扩展使用可忽略；若客户端已卸载，可按 u 断开并清理本机配置。',
-        ),
-      )
+      pushWrapped(theme.warn(tr('tui.guidance.noExecutableWarn')))
     }
 
     const manualCmds = manualInstallCommands(row)
+    const after = getPlatformInstallGuide(row.id, locale).after
     if (manualCmds.length) {
       out.push('')
-      out.push(`  ${theme.muted('手动安装命令（按 y 复制）：')}`)
+      out.push(`  ${theme.muted(tr('tui.detail.manualCommandsHeader'))}`)
       pushCommandBlock(manualCmds, width, out, theme)
-      const after = PLATFORMS[row.id].install.after
       if (after) pushWrapped(theme.muted(after), '  ')
     } else if (
       (row.plugin === false || row.connection === 'none' || row.connection === 'manual') &&
-      PLATFORMS[row.id].install.after
+      after
     ) {
       out.push('')
-      pushWrapped(theme.muted(PLATFORMS[row.id].install.after!), '  ')
+      pushWrapped(theme.muted(after), '  ')
     }
   }
 
   return out
 }
 
-function detailMaxScroll(state: TuiState, cols: number, rows: number, theme: CliTheme): number {
+function detailMaxScroll(
+  state: TuiState,
+  cols: number,
+  rows: number,
+  theme: CliTheme,
+  locale: Locale,
+): number {
   const safeCols = Math.max(48, cols)
   const safeRows = Math.max(12, rows)
   const bodyRows = Math.max(4, safeRows - 4)
@@ -785,7 +892,7 @@ function detailMaxScroll(state: TuiState, cols: number, rows: number, theme: Cli
     height = Math.max(2, bodyRows - listHeight - 1)
   }
   const row = selectedRowOf(state)
-  const bodyLines = buildDetailBody(state, row, width, theme)
+  const bodyLines = buildDetailBody(state, row, width, theme, locale)
   const contentSlots = Math.max(1, height - 2)
   return Math.max(0, bodyLines.length - contentSlots)
 }
@@ -795,14 +902,16 @@ function renderClientDetail(
   width: number,
   height: number,
   theme: CliTheme,
+  locale: Locale,
 ): string[] {
+  const tr = tFor(locale)
   const row = selectedRowOf(state)
-  const bodyLines = buildDetailBody(state, row, width, theme)
+  const bodyLines = buildDetailBody(state, row, width, theme, locale)
   const contentSlots = Math.max(1, height - 2)
   const maxScroll = Math.max(0, bodyLines.length - contentSlots)
   const scroll = Math.max(0, Math.min(state.detailScroll, maxScroll))
 
-  const titleBadge = row ? rowBadge(row, state.spinnerFrame, theme) : null
+  const titleBadge = row ? rowBadge(row, state.spinnerFrame, theme, locale) : null
   const scrollNote =
     bodyLines.length > contentSlots
       ? theme.muted(
@@ -812,7 +921,7 @@ function renderClientDetail(
 
   let headerLine: string
   if (!row || !titleBadge) {
-    headerLine = fitWidth(` ${theme.bold('概览')}${scrollNote}`, width)
+    headerLine = fitWidth(` ${theme.bold(tr('tui.detail.overview'))}${scrollNote}`, width)
   } else {
     const rawLeft = ` ${theme.bold(row.name)}  ${theme.muted(row.id)}`
     const badgePart = `${titleBadge.icon} ${titleBadge.coloredStatus}`
@@ -839,8 +948,10 @@ function renderBottomBar(
   state: TuiState,
   cols: number,
   theme: CliTheme,
+  locale: Locale,
   splitCol?: number,
 ): [string, string] {
+  const tr = tFor(locale)
   const spinner = SPINNER_FRAMES[state.spinnerFrame % SPINNER_FRAMES.length]
   let statusRow: string
   if (state.toast) {
@@ -868,51 +979,58 @@ function renderBottomBar(
     state.platforms.some((p) => p.conflicts?.some((c) => c.removable))
 
   const unconfigured = !state.url && !state.server
-  const items: string[] = [theme.keycap('↑↓', '选择')]
+  const items: string[] = [theme.keycap('↑↓', tr('tui.key.select'))]
   if (unconfigured) {
-    items.push(theme.keycap('s', '配置服务'))
-    items.push(theme.keycap('l', '本机启动'))
+    items.push(theme.keycap('s', tr('tui.key.configureServer')))
+    items.push(theme.keycap('l', tr('tui.key.startLocal')))
   }
   let hasPluginKey = false
   if (
     ready &&
     migrationCandidates({ server: state.server, platforms: state.platforms }).length > 0
   ) {
-    items.push(theme.keycap('M', '旧版迁移'))
+    items.push(theme.keycap('M', tr('tui.key.migrate')))
   }
   if (row && ready) {
     if (row.connection === 'invalid') {
-      items.push(theme.keycap('Enter', '重授权'))
+      items.push(theme.keycap('Enter', tr('tui.key.reauth')))
     } else if (row.connection !== 'ok' || row.otherServer) {
-      if (PLATFORMS[row.id].setup) items.push(theme.keycap('Enter', '接入'))
+      if (PLATFORMS[row.id].setup) items.push(theme.keycap('Enter', tr('tui.key.connect')))
     } else if (row.plugin === false) {
-      items.push(theme.keycap('p', '装插件'))
+      items.push(theme.keycap('p', tr('tui.key.installPlugin')))
       hasPluginKey = true
     }
   }
-  if (ready && connectCandidates(state).length > 0) items.push(theme.keycap('a', '批量'))
-  if (row) {
-    if (!hasPluginKey) items.push(theme.keycap('p', '插件'))
-    items.push(theme.keycap('d', '诊断'))
+  if (ready && connectCandidates(state).length > 0) {
+    items.push(theme.keycap('a', tr('tui.key.batch')))
   }
-  if (canMigrateRow(row, ready)) items.push(theme.keycap('i', '迁移'))
-  if (anyRemovableConflict) items.push(theme.keycap('x', '消冲突'))
-  if (canDisableClaudeMemory(row)) items.push(theme.keycap('m', '停记忆'))
-  if (row && canDisable(row)) items.push(theme.keycap('u', '断开'))
+  if (row) {
+    if (!hasPluginKey) items.push(theme.keycap('p', tr('tui.key.plugin')))
+    items.push(theme.keycap('d', tr('tui.key.doctor')))
+  }
+  if (canMigrateRow(row, ready)) items.push(theme.keycap('i', tr('tui.key.import')))
+  if (anyRemovableConflict) items.push(theme.keycap('x', tr('tui.key.clean')))
+  if (canDisableClaudeMemory(row)) items.push(theme.keycap('m', tr('tui.key.claudeMemory')))
+  if (row && canDisable(row)) items.push(theme.keycap('u', tr('tui.key.disconnect')))
   if (!unconfigured) {
-    items.push(theme.keycap('s', '服务'))
+    items.push(theme.keycap('s', tr('tui.key.server')))
     if (!state.server || !state.server.reachable || isLocalUrl(state.url)) {
-      items.push(theme.keycap('l', '容器'))
+      items.push(theme.keycap('l', tr('tui.key.docker')))
     }
   }
-  if (state.url) items.push(theme.keycap('o', '网页'))
+  if (state.url) items.push(theme.keycap('o', tr('tui.key.web')))
   if (manualInstallCommands(row).length || state.url) {
-    items.push(theme.keycap('y', '复制'))
+    items.push(theme.keycap('y', tr('tui.key.copy')))
   }
-  if (uninstalledCount > 0) items.push(theme.keycap('Tab', '未检出'))
-  items.push(theme.keycap('r', '刷新'))
+  if (uninstalledCount > 0) items.push(theme.keycap('Tab', tr('tui.key.uninstalled')))
+  items.push(theme.keycap('r', tr('tui.key.refresh')))
 
-  const tail = ` ${theme.keycap('?', '帮助')}  ${theme.keycap('q', '退出')} `
+  const showLangInTail = cols >= 68
+  if (!showLangInTail) items.push(theme.keycap('L', tr('tui.key.lang')))
+
+  const tail = showLangInTail
+    ? ` ${theme.keycap('L', tr('tui.key.lang'))}  ${theme.keycap('?', tr('tui.key.help'))}  ${theme.keycap('q', tr('tui.key.quit'))} `
+    : ` ${theme.keycap('?', tr('tui.key.help'))}  ${theme.keycap('q', tr('tui.key.quit'))} `
   const tailW = displayWidth(tail)
   const budget = Math.max(8, cols - tailW - 1)
   let bar = ' '
@@ -926,7 +1044,14 @@ function renderBottomBar(
   return [statusRow, shortcutRow]
 }
 
-function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTheme): string {
+function buildModalBox(
+  modal: TuiModal,
+  cols: number,
+  rows: number,
+  theme: CliTheme,
+  locale: Locale,
+): string {
+  const tr = tFor(locale)
   const maxBoxWidth = Math.max(32, cols - 4)
   if (modal.kind === 'text') {
     const width = Math.min(maxBoxWidth, 68)
@@ -944,7 +1069,7 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
       `${theme.rule('>')} ${rendered.text}`,
       ...(modal.error ? ['', theme.error(`! ${modal.error}`)] : []),
       '',
-      theme.muted('Enter 确认 · Esc 取消'),
+      theme.muted(tr('tui.modal.textHint')),
     ]
     return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
   }
@@ -960,7 +1085,7 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
       wrapped.length > maxLines
         ? [
             ...wrapped.slice(0, maxLines - 1),
-            theme.muted(`… 其余 ${wrapped.length - maxLines + 1} 行省略`),
+            theme.muted(tr('tui.modal.omittedLines', { count: wrapped.length - maxLines + 1 })),
           ]
         : wrapped
     const yesBtn = modal.value
@@ -970,7 +1095,7 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
       ? `${theme.ok('●')} ${theme.bold(modal.noLabel)}`
       : `${theme.muted('○')} ${modal.noLabel}`
     const buttons = `${yesBtn}   /   ${noBtn}`
-    const hint = theme.muted('(←/→ 切换 · y/n · Enter 确认 · Esc 取消)')
+    const hint = theme.muted(tr('tui.modal.confirmHint'))
     const choiceLines =
       displayWidth(`${buttons}   ${hint}`) <= width - 6
         ? [theme.bold(modal.question), `${buttons}   ${hint}`]
@@ -993,10 +1118,9 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
       const hint = opt.hint ? theme.muted(` (${opt.hint})`) : ''
       return `${ptr} ${box} ${label}${hint}`
     })
-    const hintLines = wrapWidth(
-      '↑/↓ 移动 · Space 勾选 · a 全选 · Enter 确认 · Esc 取消',
-      Math.max(16, width - 6),
-    ).map((line) => theme.muted(line))
+    const hintLines = wrapWidth(tr('tui.modal.multiselectHint'), Math.max(16, width - 6)).map(
+      (line) => theme.muted(line),
+    )
     const lines = [
       modal.prompt,
       '',
@@ -1008,17 +1132,42 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
     return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
   }
 
+  if (modal.kind === 'language') {
+    const width = Math.min(maxBoxWidth, 56)
+    const innerTextWidth = Math.max(16, width - 6)
+    const optLines = modal.options.map((opt, idx) => {
+      const active = idx === modal.cursor
+      const ptr = active ? theme.bold('›') : ' '
+      const mark = active
+        ? theme.ok('●')
+        : opt.value === modal.current
+          ? theme.accent('•')
+          : theme.muted('○')
+      const label = active ? theme.bold(opt.label) : opt.label
+      const hint = opt.hint ? theme.muted(` (${opt.hint})`) : ''
+      return `${ptr} ${mark} ${label}${hint}`
+    })
+    const footerLines = wrapWidth(tr('tui.languageFooter'), innerTextWidth).map((line) =>
+      theme.muted(line),
+    )
+    const lines = [modal.prompt, '', ...optLines, '', ...footerLines]
+    return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
+  }
+
   if (modal.kind === 'device-auth') {
     const cleanCode = plain(modal.userCode)
     const cleanUrl = plain(modal.verificationUrl)
     const spaced = spacedCode(cleanCode)
     const innerWidth = Math.max(12, displayWidth(spaced) + 4)
-    const linkCopiedNote = modal.linkCopied ? theme.ok('（链接已复制）') : ''
-    const openLine = `在浏览器里打开 ${cleanUrl}${linkCopiedNote}`
+    const linkCopiedNote = modal.linkCopied ? theme.ok(tr('tui.deviceAuth.linkCopied')) : ''
+    const openLine = tr('tui.deviceAuth.openInBrowserInline', {
+      url: cleanUrl,
+      copied: linkCopiedNote,
+    })
     const statusTag = modal.codeCopied
-      ? theme.ok('确认码已复制')
-      : theme.muted('对照终端输入确认码')
-    const footerLeft = `${theme.keycap('o', '打开浏览器')}  ${theme.keycap('c', '复制链接')}  ${theme.keycap('Esc', '取消')}`
+      ? theme.ok(tr('tui.deviceAuth.codeCopied'))
+      : theme.muted(tr('tui.deviceAuth.enterCode'))
+    const footerLeft = `${theme.keycap('o', tr('tui.deviceAuth.keyOpen'))}  ${theme.keycap('c', tr('tui.deviceAuth.keyCopy'))}  ${theme.keycap('Esc', tr('tui.deviceAuth.keyCancel'))}`
     const clock = theme.muted(formatCountdown(modal.remainingSec))
     const width = Math.min(
       maxBoxWidth,
@@ -1058,15 +1207,15 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
     const width = Math.min(maxBoxWidth, 72)
     const lines: string[] = [modal.message]
     if (modal.code) {
-      lines.push('', `初始化码：${theme.bold(plain(modal.code))}`)
+      lines.push('', tr('tui.modal.setupCodeLine', { code: theme.bold(plain(modal.code)) }))
     }
     for (const extra of modal.lines) {
       lines.push(...wrapWidth(extra, width - 6))
     }
     const hints: string[] = []
-    if (modal.openUrl) hints.push(theme.keycap('o', '打开浏览器'))
-    if (modal.code) hints.push(theme.keycap('y', '复制初始化码'))
-    if (modal.cancellable) hints.push(theme.keycap('Esc', '中止等待'))
+    if (modal.openUrl) hints.push(theme.keycap('o', tr('tui.modal.keyOpenBrowser')))
+    if (modal.code) hints.push(theme.keycap('y', tr('tui.modal.keyCopySetupCode')))
+    if (modal.cancellable) hints.push(theme.keycap('Esc', tr('tui.modal.keyAbortWait')))
     if (hints.length) lines.push('', hints.join('  '))
     return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
   }
@@ -1086,21 +1235,20 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
       const hint = opt.hint ? theme.muted(` (${opt.hint})`) : ''
       return `${ptr} ${mark} ${label}${hint}`
     })
-    const footerLines = wrapWidth(
-      '↑/↓ 选择 · Enter 确认 · [s] 填地址 · [l] 本机启动 · Esc 跳过',
-      innerTextWidth,
-    ).map((line) => theme.muted(line))
+    const footerLines = wrapWidth(tr('tui.modal.onboardingFooter'), innerTextWidth).map((line) =>
+      theme.muted(line),
+    )
     const normalLines = [...promptLines, ...envHintLines, '', ...optLines, '', ...footerLines]
     if (rows > 14 && normalLines.length <= maxInner) {
       return renderBox({ title: modal.title, width, theme, sections: [{ lines: normalLines }] })
     }
 
     // 矮屏紧凑布局：省略空行并改用单行操作条，避免底部 Esc 跳过被裁掉
-    const shortFooter = '↑↓/Enter · [s]地址 [l]本机 · Esc 跳过'
+    const shortFooter = tr('tui.modal.onboardingFooterCompact')
     const compactFooterText =
       displayWidth(shortFooter) <= innerTextWidth
         ? shortFooter
-        : truncateWidth('Enter · [s]地址 · Esc 跳过', innerTextWidth)
+        : truncateWidth(tr('tui.modal.onboardingFooterTiny'), innerTextWidth)
     const compactFooter = theme.muted(compactFooterText)
     const headerCap = Math.max(1, maxInner - optLines.length - 1)
     let keptPrompt = promptLines
@@ -1161,7 +1309,7 @@ function buildModalBox(modal: TuiModal, cols: number, rows: number, theme: CliTh
   const scroll = Math.max(0, Math.min(modal.scroll ?? 0, maxScroll))
   const visibleSlice = wrapped.slice(scroll, scroll + bodyCap)
   const rangeText = `${scroll + 1}-${Math.min(wrapped.length, scroll + visibleSlice.length)}/${wrapped.length}`
-  const footerHint = `↑/↓ · PgUp/PgDn 翻页（${rangeText}）· Esc/Enter 关闭`
+  const footerHint = tr('tui.modal.scrollFooter', { range: rangeText })
   return renderBox({
     title: modal.title,
     width: maxWidth,
@@ -1179,8 +1327,9 @@ function overlayModal(
   cols: number,
   rows: number,
   theme: CliTheme,
+  locale: Locale,
 ): string[] {
-  const boxLines = buildModalBox(modal, cols, rows, theme).split('\n')
+  const boxLines = buildModalBox(modal, cols, rows, theme, locale).split('\n')
   const clippedBox =
     boxLines.length <= rows ? boxLines : [...boxLines.slice(0, rows - 1), boxLines.at(-1)!]
   const boxHeight = clippedBox.length
@@ -1206,21 +1355,22 @@ export function renderTuiFrame(
   cols: number,
   rows: number,
   theme: CliTheme = createTheme({ color: true }),
+  locale: Locale = state.locale ?? getLocale(),
 ): string[] {
   const safeCols = Math.max(48, cols)
   const safeRows = Math.max(12, rows)
   const wide = safeCols >= 84
   const leftWidth = wide ? Math.min(36, Math.max(28, Math.floor(safeCols * 0.34))) : safeCols
   const splitCol = wide ? leftWidth + 1 : undefined
-  const [top0, top1] = renderTopBar(state, safeCols, theme, splitCol)
-  const [bot0, bot1] = renderBottomBar(state, safeCols, theme, splitCol)
+  const [top0, top1] = renderTopBar(state, safeCols, theme, locale, splitCol)
+  const [bot0, bot1] = renderBottomBar(state, safeCols, theme, locale, splitCol)
   const bodyRows = Math.max(4, safeRows - 4)
 
   const bodyLines: string[] = []
   if (wide) {
     const rightWidth = safeCols - leftWidth - 3
-    const leftPane = renderClientList(state, leftWidth, bodyRows, theme)
-    const rightPane = renderClientDetail(state, rightWidth, bodyRows, theme)
+    const leftPane = renderClientList(state, leftWidth, bodyRows, theme, locale)
+    const rightPane = renderClientDetail(state, rightWidth, bodyRows, theme, locale)
     const sep = theme.hairline(' │ ')
     const cross = theme.hairline('─┼─')
     for (let i = 0; i < bodyRows; i++) {
@@ -1235,14 +1385,14 @@ export function renderTuiFrame(
       Math.max(4, visible.length + 3),
     )
     const detailHeight = Math.max(2, bodyRows - listHeight - 1)
-    bodyLines.push(...renderClientList(state, safeCols, listHeight, theme))
+    bodyLines.push(...renderClientList(state, safeCols, listHeight, theme, locale))
     bodyLines.push(theme.hairline('─'.repeat(safeCols)))
-    bodyLines.push(...renderClientDetail(state, safeCols, detailHeight, theme))
+    bodyLines.push(...renderClientDetail(state, safeCols, detailHeight, theme, locale))
   }
 
   const base = [top0, top1, ...bodyLines.slice(0, bodyRows), bot0, bot1]
   while (base.length < safeRows) base.push(' '.repeat(safeCols))
-  return state.modal ? overlayModal(base, state.modal, safeCols, safeRows, theme) : base
+  return state.modal ? overlayModal(base, state.modal, safeCols, safeRows, theme, locale) : base
 }
 
 type KeypressInput = Reader & {
@@ -1254,6 +1404,7 @@ export async function runTui({
   cwd = process.cwd(),
   stdin = process.stdin,
   out = process.stdout,
+  locale,
   deps: customDeps = {},
   viewport: customViewport,
 }: {
@@ -1261,6 +1412,7 @@ export async function runTui({
   cwd?: string
   stdin?: Reader
   out?: ScreenStream
+  locale?: Locale
   deps?: Partial<TuiDeps>
   viewport?: ViewportScreen
 } = {}): Promise<number> {
@@ -1272,11 +1424,17 @@ export async function runTui({
   const viewport = customViewport ?? createViewport(out)
   const theme = createTheme({ stream: out, env })
 
+  const baseEnv = env
+  let activeLocale: Locale = locale ?? (env === process.env ? getLocale() : resolveCliLocale(env))
+  let activeEnv: Env = locale !== undefined ? { ...baseEnv, KIOKU_LANG: activeLocale } : baseEnv
+  const tr = () => tFor(activeLocale)
+
   const state: TuiState = {
     version: CLI_VERSION,
+    locale: activeLocale,
     url: null,
     server: null,
-    serverEnvHint: serverEnvHint(env),
+    serverEnvHint: serverEnvHint(activeEnv, activeLocale),
     platforms: [],
     selectedId: '',
     showUninstalled: false,
@@ -1319,7 +1477,7 @@ export async function runTui({
   const paint = () => {
     if (settled) return
     syncSpinner()
-    viewport.paint(renderTuiFrame(state, viewport.cols, viewport.rows, theme))
+    viewport.paint(renderTuiFrame(state, viewport.cols, viewport.rows, theme, activeLocale))
   }
 
   const setToast = (kind: TuiToast['kind'], text: string) => {
@@ -1341,19 +1499,23 @@ export async function runTui({
 
   const refreshAll = async () => {
     const gen = ++scanGen
+    const scanEnv = activeEnv
+    const scanLocale = activeLocale
     if (!state.url) {
-      const found = await deps.defaultServerUrl(env)
+      const found = await deps.defaultServerUrl(scanEnv)
       if (gen !== scanGen) return
       if (!state.url) state.url = found
     }
     if (gen !== scanGen) return
 
     const url = state.url
-    state.serverEnvHint = url ? null : serverEnvHint(env)
+    state.serverEnvHint = url ? null : serverEnvHint(scanEnv, scanLocale)
     state.server = url ? { url, reachable: false, problem: null, checking: true } : null
 
     const ids = Object.keys(PLATFORMS)
-    const locals = await Promise.all(ids.map((id) => deps.scanLocalPlatform(id, { env, cwd, url })))
+    const locals = await Promise.all(
+      ids.map((id) => deps.scanLocalPlatform(id, { env: scanEnv, cwd, url })),
+    )
     if (gen !== scanGen) return
 
     state.platforms = locals.map(({ row }) =>
@@ -1378,7 +1540,7 @@ export async function runTui({
     const tasks: Promise<void>[] = []
     if (url) {
       tasks.push(
-        deps.serverHealth(url).then((health) => {
+        deps.serverHealth(url, scanLocale).then((health) => {
           if (gen !== scanGen) return
           state.server = { url, ...health }
           paint()
@@ -1389,7 +1551,7 @@ export async function runTui({
     for (const { row, config } of locals) {
       if (!config) continue
       tasks.push(
-        deps.verifyPlatformRemote(row, config).then((verified) => {
+        deps.verifyPlatformRemote(row, config, scanLocale).then((verified) => {
           if (gen !== scanGen) return
           const idx = state.platforms.findIndex((p) => p.id === row.id)
           if (idx >= 0) {
@@ -1463,8 +1625,8 @@ export async function runTui({
     title,
     lines,
     question,
-    yesLabel = '确认',
-    noLabel = '取消',
+    yesLabel = tr()('tui.modal.defaultYes'),
+    noLabel = tr()('tui.modal.defaultNo'),
     initialValue = true,
     danger = false,
   }: {
@@ -1574,7 +1736,7 @@ export async function runTui({
           paint()
         } else if (key.name === 'return' || key.name === 'enter') {
           if (required && selected.size === 0) {
-            modal.error = '至少选一项'
+            modal.error = tr()('tui.prompts.selectAtLeastOne')
             paint()
             return
           }
@@ -1583,6 +1745,72 @@ export async function runTui({
       }
     })
   }
+
+  const openLanguageModal = (): Promise<LocalePreference | null> =>
+    new Promise((resolve) => {
+      const currentPref: LocalePreference = deps.readLocalePreferenceSync(baseEnv) ?? 'auto'
+      const autoResolved = detectLocale(baseEnv, { flag: 'auto' })
+      const options: Array<{ value: LocalePreference; label: string; hint?: string }> = [
+        {
+          value: 'zh-CN',
+          label: LOCALE_NATIVE_NAMES['zh-CN'],
+          ...(currentPref === 'zh-CN' ? { hint: tr()('tui.languageCurrent') } : {}),
+        },
+        {
+          value: 'zh-TW',
+          label: LOCALE_NATIVE_NAMES['zh-TW'],
+          ...(currentPref === 'zh-TW' ? { hint: tr()('tui.languageCurrent') } : {}),
+        },
+        {
+          value: 'en',
+          label: LOCALE_NATIVE_NAMES.en,
+          ...(currentPref === 'en' ? { hint: tr()('tui.languageCurrent') } : {}),
+        },
+        {
+          value: 'auto',
+          label: tr()('common.auto'),
+          hint:
+            currentPref === 'auto'
+              ? tr()('tui.languageCurrentAuto', { name: LOCALE_NATIVE_NAMES[autoResolved] })
+              : tr()('tui.languageAutoDetected', { name: LOCALE_NATIVE_NAMES[autoResolved] }),
+        },
+      ]
+      const initialIdx = Math.max(
+        0,
+        options.findIndex((item) => item.value === currentPref),
+      )
+      const modal: Extract<TuiModal, { kind: 'language' }> = {
+        kind: 'language',
+        title: tr()('tui.languageLabel'),
+        prompt: tr()('tui.languagePrompt'),
+        options,
+        current: currentPref,
+        cursor: initialIdx,
+      }
+      state.modal = modal
+      paint()
+      const finish = (picked: LocalePreference | null) => {
+        modalHandler = null
+        state.modal = null
+        paint()
+        resolve(picked)
+      }
+      modalHandler = (str, key) => {
+        if (key.name === 'escape' || (key.ctrl && (key.name === 'c' || key.name === 'd'))) {
+          finish(null)
+          return
+        }
+        if (key.name === 'up' || str === 'k') {
+          modal.cursor = (modal.cursor - 1 + options.length) % options.length
+          paint()
+        } else if (key.name === 'down' || str === 'j') {
+          modal.cursor = (modal.cursor + 1) % options.length
+          paint()
+        } else if (key.name === 'return' || key.name === 'enter') {
+          finish(options[modal.cursor].value)
+        }
+      }
+    })
 
   const wrappedModalLines = (rawLines: string[], capWidth: number): string[] => {
     const outLines: string[] = []
@@ -1641,30 +1869,31 @@ export async function runTui({
     new Promise((resolve) => {
       const modal: Extract<TuiModal, { kind: 'help' }> = {
         kind: 'help',
-        title: '操作说明与分工边界',
+        title: tr()('tui.help.title'),
         scroll: 0,
         lines: [
-          '快捷键：',
-          '  ↑ / ↓ 或 j / k      切换客户端',
-          '  Enter / c           接入当前客户端（或重新授权/旧版迁移）',
-          '  a                   批量接入多个客户端（浏览器确认一次）',
-          '  M                   迁移旧版客户端插件与已失效访问密钥',
-          '  p                   自动安装或更新客户端插件并刷新工具缓存',
-          '  d / D               诊断当前客户端 / 诊断全部已安装客户端（doctor）',
-          '  i                   扫描并迁入当前客户端的本地记忆',
-          '  x                   清理冲突的记忆工具（Lore 及常见记忆 MCP）',
-          '  m                   停用 Claude Code 自带自动记忆',
-          '  u                   断开当前客户端并恢复自带记忆',
-          '  s / l               设置 Kioku 服务地址 / 启动本机 Docker 容器',
-          '  o / y               在浏览器打开管理界面 / 复制安装命令或服务地址',
-          '  Tab / [ / ] / r     展开未检出 / 滚动详情面板 / 重新扫描',
-          '  Esc                 清除提示或收起当前客户端日志回到指引',
+          tr()('tui.help.sectionKeys'),
+          tr()('tui.help.lineNav'),
+          tr()('tui.help.lineEnter'),
+          tr()('tui.help.lineBatch'),
+          tr()('tui.help.lineMigrate'),
+          tr()('tui.help.linePlugin'),
+          tr()('tui.help.lineDoctor'),
+          tr()('tui.help.lineImport'),
+          tr()('tui.help.lineClean'),
+          tr()('tui.help.lineMemory'),
+          tr()('tui.help.lineDisable'),
+          tr()('tui.help.lineServerLocal'),
+          tr()('tui.help.lineOpenCopy'),
+          tr()('tui.help.lineTabScroll'),
+          tr()('tui.help.lineLang'),
+          tr()('tui.help.lineEsc'),
           '',
-          '职责分工：',
-          '  本控制台专注于本机客户端插件、配置文件与本地记忆迁移；',
-          '  记忆整理、访问密钥签发与托管凭据管理请按 [o] 在网页端操作。',
+          tr()('tui.help.sectionScope'),
+          tr()('tui.help.scopeLine1'),
+          tr()('tui.help.scopeLine2'),
           '',
-          '按任意键关闭说明',
+          tr()('tui.help.closeHint'),
         ],
       }
       state.modal = modal
@@ -1718,7 +1947,7 @@ export async function runTui({
     const cleanUrl = plain(verificationUrl)
     const modal: TuiModal = {
       kind: 'device-auth',
-      title: '浏览器授权',
+      title: tr()('tui.deviceAuth.title'),
       userCode: cleanCode,
       verificationUrl: cleanUrl,
       remainingSec: expiresIn,
@@ -1728,7 +1957,7 @@ export async function runTui({
     state.modal = modal
     paint()
     if (browser) open(cleanUrl)
-    void deps.copy(cleanCode, { out, env }).then((res) => {
+    void deps.copy(cleanCode, { out, env: activeEnv }).then((res) => {
       if (res.ok && state.modal === modal) {
         modal.codeCopied = true
         paint()
@@ -1753,7 +1982,7 @@ export async function runTui({
         return
       }
       if (str === 'c' || str === 'C') {
-        void deps.copy(cleanUrl, { out, env }).then((res) => {
+        void deps.copy(cleanUrl, { out, env: activeEnv }).then((res) => {
           if (res.ok && !closed && state.modal === modal) {
             modal.linkCopied = true
             paint()
@@ -1811,8 +2040,8 @@ export async function runTui({
         return
       }
       if ((str === 'y' || str === 'Y') && modal.code) {
-        void deps.copy(modal.code, { out, env }).then((res) => {
-          if (res.ok) setToast('ok', '已复制初始化码')
+        void deps.copy(modal.code, { out, env: activeEnv }).then((res) => {
+          if (res.ok) setToast('ok', tr()('tui.action.copiedSetupCode'))
         })
       }
     }
@@ -1841,21 +2070,38 @@ export async function runTui({
     if (!rows.length) return
 
     const plan = rows.map((row) => {
-      const memory = row.memory === 'none' ? '' : '，停用自带的长期记忆'
+      const memory = row.memory === 'none' ? '' : tr()('tui.wizard.planDisableMemory')
       const conflicts = row.conflicts?.filter((c) => c.removable) ?? []
-      const clean = conflicts.length ? `，先清理 ${conflictToolsText(conflicts)}` : ''
-      const moved = row.otherServer && row.url ? `；原来接到 ${shownUrl(row.url)}` : ''
-      return `${PLATFORMS[row.id].name}：签发访问密钥，写入配置${memory}${clean}${moved}`
+      const clean = conflicts.length
+        ? tr()('tui.wizard.planCleanConflicts', {
+            tools: conflictToolsText(conflicts, activeLocale),
+          })
+        : ''
+      const moved =
+        row.otherServer && row.url
+          ? tr()('tui.wizard.planMovedFrom', { url: shownUrl(row.url) })
+          : ''
+      return tr()('tui.connect.planClientLine', {
+        name: PLATFORMS[row.id].name,
+        memory,
+        clean,
+        moved,
+      })
     })
 
     const ok = await openConfirmModal({
-      title: reauth ? '重新授权计划' : '接入计划',
-      lines: [`服务器 ${shownUrl(state.url)}`, ...plan, '', '浏览器里确认一次，访问密钥不显示'],
-      question: '开始执行？',
+      title: reauth ? tr()('tui.connect.reauthTitle') : tr()('tui.connect.planTitle'),
+      lines: [
+        tr()('tui.wizard.planServerLine', { url: shownUrl(state.url) }),
+        ...plan,
+        '',
+        tr()('tui.wizard.planBrowserNote'),
+      ],
+      question: tr()('tui.connect.confirmQuestion'),
     })
     if (!ok) return
 
-    state.busyLabel = '正在接入…'
+    state.busyLabel = tr()('tui.connect.busy')
     paint()
     try {
       const logBuf = bufferOut()
@@ -1867,9 +2113,17 @@ export async function runTui({
           readyIds.push(row.id)
           continue
         }
-        const cleanRes = await deps.removeConflicts(conflicts, { env, cwd, out: logBuf })
+        const cleanRes = await deps.removeConflicts(conflicts, {
+          env: activeEnv,
+          cwd,
+          out: logBuf,
+        })
         if (cleanRes.some((r) => !r.ok)) {
-          preFailed.push({ id: row.id, status: 'failed', reason: '清理冲突没有全部成功' })
+          preFailed.push({
+            id: row.id,
+            status: 'failed',
+            reason: tr()('tui.wizard.cleanPartialFail'),
+          })
         } else {
           readyIds.push(row.id)
         }
@@ -1878,56 +2132,66 @@ export async function runTui({
       const results = readyIds.length
         ? await deps.connectPlatforms(
             { url: state.url, ids: readyIds },
-            { env, out: logBuf, cwd, authPrompt: tuiAuthPrompt },
+            { env: activeEnv, out: logBuf, cwd, authPrompt: tuiAuthPrompt },
           )
         : []
       const allResults = [...preFailed, ...results]
       const done = allResults.filter((item) => item.status === 'connected').map((item) => item.id)
 
       if (!done.length) {
-        const msgLines = resultsText(allResults).split('\n').filter(Boolean)
+        const msgLines = resultsText(allResults, activeLocale).split('\n').filter(Boolean)
         for (const id of ids) {
-          state.resultsById[id] = { title: '接入未完成', lines: msgLines }
+          state.resultsById[id] = { title: tr()('tui.connect.incompleteTitle'), lines: msgLines }
           delete state.pendingById[id]
         }
-        setToast('warn', '没有完成任何客户端接入')
+        setToast('warn', tr()('tui.connect.noneCompleted'))
         await refreshAll()
         return
       }
 
       for (const id of done) {
         delete state.pendingById[id]
-        state.busyLabel = `正在为 ${PLATFORMS[id].name} 安装插件并验证握手…`
+        state.busyLabel = tr()('tui.connect.installingBusy', { name: PLATFORMS[id].name })
         paint()
         const lines: string[] = []
-        const installRes = await deps.installPlugin(id, { env, cwd })
+        const installRes = await deps.installPlugin(id, { env: activeEnv, cwd })
         lines.push(
           `${installRes.status === 'failed' ? '✗' : installRes.status === 'manual' ? '!' : '✓'} ${installRes.message}`,
         )
         if (installRes.status === 'manual') {
           if (installRes.commands?.length) {
-            lines.push('', '请手动运行：', ...installRes.commands.map((cmd) => `  ${cmd}`))
+            lines.push(
+              '',
+              tr()('tui.connect.manualRunHeader'),
+              ...installRes.commands.map((cmd) => `  ${cmd}`),
+            )
             if (installRes.after) lines.push('', installRes.after)
           } else {
-            const steps = await deps.pluginSteps([id], { env, cwd, url: state.url })
+            const steps = await deps.pluginSteps([id], { env: activeEnv, cwd, url: state.url })
             if (steps) lines.push('', ...steps.split('\n'))
           }
         }
-        const cfg = await PLATFORMS[id].readConfig?.(env).catch(() => null)
+        const cfg = await PLATFORMS[id].readConfig?.(activeEnv).catch(() => null)
         if (cfg) {
-          const handshake = await deps.verifyConnectionHandshake(id, cfg, { env })
-          lines.push(...formatHandshakeLines(handshake))
+          const handshake = await deps.verifyConnectionHandshake(id, cfg, { env: activeEnv })
+          lines.push(...formatHandshakeLines(handshake, activeLocale))
         }
-        state.resultsById[id] = { title: '接入与连通性', lines }
+        state.resultsById[id] = { title: tr()('tui.connect.connectivityTitle'), lines }
       }
       for (const res of allResults.filter((r) => r.status !== 'connected')) {
         state.resultsById[res.id] = {
-          title: '接入结果',
-          lines: resultsText([res]).split('\n').filter(Boolean),
+          title: tr()('tui.connect.resultTitle'),
+          lines: resultsText([res], activeLocale).split('\n').filter(Boolean),
         }
       }
-      await deps.rememberServerUrl(state.url, env).catch(() => {})
-      setToast('ok', `已接入 ${done.map((id) => PLATFORMS[id].name).join('、')}`)
+      await deps.rememberServerUrl(state.url, activeEnv).catch(() => {})
+      const sep = tr()('common.listSeparator')
+      setToast(
+        'ok',
+        tr()('tui.connect.connectedToast', {
+          names: done.map((id) => PLATFORMS[id].name).join(sep),
+        }),
+      )
       await refreshAll()
     } finally {
       state.busyLabel = null
@@ -1943,14 +2207,22 @@ export async function runTui({
   ): Promise<'server' | 'local' | 'skip' | 'quit'> =>
     new Promise((resolve) => {
       const options: Array<{ value: 'server' | 'local' | 'skip'; label: string; hint?: string }> = [
-        { value: 'server', label: '填写已有服务地址', hint: '已有远端或本机服务' },
-        { value: 'local', label: '在本机启动 Kioku', hint: '用 Docker Compose 部署' },
-        { value: 'skip', label: '暂不配置，先查看面板' },
+        {
+          value: 'server',
+          label: tr()('tui.onboarding.optServer'),
+          hint: tr()('tui.onboarding.optServerHint'),
+        },
+        {
+          value: 'local',
+          label: tr()('tui.onboarding.optLocal'),
+          hint: tr()('tui.onboarding.optLocalHint'),
+        },
+        { value: 'skip', label: tr()('tui.onboarding.optSkip') },
       ]
       const modal: Extract<TuiModal, { kind: 'onboarding' }> = {
         kind: 'onboarding',
-        title: '首次使用 Kioku',
-        prompt: promptOverride ?? '尚未设置服务地址，请先指定服务端后再接入本机客户端：',
+        title: tr()('tui.onboarding.title'),
+        prompt: promptOverride ?? tr()('tui.onboarding.defaultPrompt'),
         hint: state.serverEnvHint ?? null,
         options,
         cursor: 0,
@@ -2010,26 +2282,55 @@ export async function runTui({
     }
   }
 
+  const runLanguageSwitch = async () => {
+    const picked = await openLanguageModal()
+    if (!picked) return
+    await deps.writeLocalePreference(picked, baseEnv)
+    const nextLocale: Locale = picked === 'auto' ? detectLocale(baseEnv, { flag: 'auto' }) : picked
+    setLocale(nextLocale)
+    activeLocale = nextLocale
+    state.locale = nextLocale
+    activeEnv = { ...baseEnv, KIOKU_LANG: nextLocale }
+    state.serverEnvHint = state.url ? null : serverEnvHint(activeEnv, activeLocale)
+    state.resultsById = {}
+    state.globalLog = null
+    const nextTr = tFor(nextLocale)
+    const displayName =
+      picked === 'auto'
+        ? nextTr('tui.languageAutoName', { name: LOCALE_NATIVE_NAMES[nextLocale] })
+        : LOCALE_NATIVE_NAMES[nextLocale]
+    setToast('ok', nextTr('tui.languageUpdated', { name: displayName }))
+    await refreshAll()
+  }
+
+  const actionLanguage = () => doAction(runLanguageSwitch)
+
   const runServerSetup = async () => {
     onboardingPrompted = true
     const entered = await openTextModal({
-      title: '设置服务地址',
-      prompt: 'Kioku 的服务地址',
+      title: tr()('tui.server.modalTitle'),
+      prompt: tr()('tui.wizard.serverPrompt'),
       placeholder: 'https://kioku.example.com',
       initialValue: state.url ?? '',
-      validate: (text) => serverUrlProblem((text ?? '').trim().replace(/\/+$/, '')) ?? undefined,
+      validate: (text) =>
+        serverUrlProblem((text ?? '').trim().replace(/\/+$/, ''), activeLocale) ?? undefined,
     })
     if (entered === null) return
     const url = entered.trim().replace(/\/+$/, '')
-    state.busyLabel = `正在检查 ${shownUrl(url)}…`
+    state.busyLabel = tr()('tui.server.checking', { url: shownUrl(url) })
     paint()
-    const health = await deps.serverHealth(url)
+    const health = await deps.serverHealth(url, activeLocale)
     state.busyLabel = null
     if (!health.reachable) {
       const keep = await openConfirmModal({
-        title: '服务器暂时无法连接',
-        lines: [`地址：${shownUrl(url)}`, `原因：${health.problem ?? '未知错误'}`],
-        question: '仍然保留这个服务地址？',
+        title: tr()('tui.server.unreachableTitle'),
+        lines: [
+          tr()('tui.server.urlLine', { url: shownUrl(url) }),
+          tr()('tui.server.reasonLine', {
+            reason: health.problem ?? tr()('tui.topBar.unknownError'),
+          }),
+        ],
+        question: tr()('tui.server.keepQuestion'),
         initialValue: false,
         danger: true,
       })
@@ -2040,18 +2341,18 @@ export async function runTui({
     state.resultsById = {}
     state.pendingById = {}
     state.globalLog = null
-    await deps.rememberServerUrl(url, env).catch(() => {})
+    await deps.rememberServerUrl(url, activeEnv).catch(() => {})
     await refreshAll()
     const hasInstalledCandidate = connectCandidates({
       server: state.server,
       platforms: state.platforms,
     }).some((row) => effectivePresence(row) === 'installed')
     if (state.server?.needsSetup) {
-      setToast('ok', `已切换到 ${shownUrl(url)}，请按 [o] 打开网页初始化管理员`)
+      setToast('ok', tr()('tui.server.switchedNeedsSetup', { url: shownUrl(url) }))
     } else if (isServerReady(state.server) && hasInstalledCandidate) {
-      setToast('ok', `已切换到 ${shownUrl(url)}，按 [Enter] 接入当前客户端或按 [a] 批量接入`)
+      setToast('ok', tr()('tui.server.switchedReady', { url: shownUrl(url) }))
     } else {
-      setToast('ok', `已切换到 ${shownUrl(url)}`)
+      setToast('ok', tr()('tui.server.switched', { url: shownUrl(url) }))
     }
   }
 
@@ -2077,23 +2378,31 @@ export async function runTui({
     doAction(() => runOnboardingInternal(promptOverride))
 
   const formatPlanLines = (plan: MigrationPlan): string[] => {
+    const sep = tr()('common.listSeparator')
     const outLines = [
-      `目标服务器：${shownUrl(plan.url)}`,
-      `待迁移 ${plan.items.length} 个客户端：${plan.items.map((item) => item.name).join('、')}`,
+      tr()('tui.wizard.migrateTargetServer', { url: shownUrl(plan.url) }),
+      tr()('tui.wizard.migrateSummary', {
+        count: plan.items.length,
+        names: plan.items.map((item) => item.name).join(sep),
+      }),
       '',
     ]
     for (const item of plan.items) {
       const steps: string[] = []
-      if (item.removeLegacySource) steps.push('卸载旧插件来源')
-      if (item.clearCache) steps.push('清理工具清单缓存')
-      if (item.pluginAction === 'reinstall') steps.push('重新安装新版插件')
-      else if (item.pluginAction === 'upgrade') steps.push('更新新版插件')
-      if (item.reauth) steps.push('浏览器批量重新授权')
+      if (item.removeLegacySource) steps.push(tr()('tui.wizard.migrateStepRemoveLegacy'))
+      if (item.clearCache) steps.push(tr()('tui.wizard.migrateStepClearCache'))
+      if (item.pluginAction === 'reinstall') steps.push(tr()('tui.wizard.migrateStepReinstall'))
+      else if (item.pluginAction === 'upgrade') steps.push(tr()('tui.wizard.migrateStepUpgrade'))
+      if (item.reauth) steps.push(tr()('tui.wizard.migrateStepReauth'))
       if (item.findings.manualInstallDir) {
-        steps.push(`手动替换目录 ${plain(item.findings.manualInstallDir)}`)
+        steps.push(
+          tr()('tui.wizard.migrateStepManualDir', { dir: plain(item.findings.manualInstallDir) }),
+        )
       }
-      outLines.push(`${item.name}：${item.reasons.join(' · ')}`)
-      outLines.push(`  步骤：${steps.join(' → ')}`)
+      outLines.push(
+        tr()('tui.wizard.migrateItemLine', { name: item.name, reasons: item.reasons.join(' · ') }),
+      )
+      outLines.push(tr()('tui.wizard.migrateStepsLine', { steps: steps.join(' → ') }))
     }
     return outLines
   }
@@ -2123,36 +2432,36 @@ export async function runTui({
 
   const migrateLegacyInternal = async (targetIds?: string[]) => {
     if (!state.url || !isServerReady(state.server)) {
-      setToast('warn', '请先确保服务端已连接并完成迁移与初始化')
+      setToast('warn', tr()('tui.migrate.needServer'))
       return
     }
-    state.busyLabel = '正在生成旧版迁移计划…'
+    state.busyLabel = tr()('tui.migrate.planningBusy')
     paint()
     const plan = await deps.planMigration(state.url, {
       ...(targetIds?.length ? { platforms: targetIds } : {}),
-      env,
+      env: activeEnv,
       cwd,
     })
     state.busyLabel = null
     if (!plan.items.length) {
-      setToast('info', '本机已接入客户端均已是最新，无需迁移')
+      setToast('info', tr()('tui.wizard.migrateUpToDate'))
       paint()
       return
     }
     const ok = await openConfirmModal({
-      title: '旧版客户端迁移计划',
+      title: tr()('tui.migrate.modalTitle'),
       lines: formatPlanLines(plan),
-      question: '确认执行以上迁移？',
+      question: tr()('tui.migrate.confirmQuestion'),
     })
     if (!ok) return
 
-    state.busyLabel = '正在迁移旧版客户端…'
+    state.busyLabel = tr()('tui.migrate.runningBusy')
     paint()
     const buf = bufferOut()
     const code = await deps.migrateCommand(
       [...plan.items.map((item) => item.id), '--server-url', state.url, '-y'],
       {
-        env,
+        env: activeEnv,
         cwd,
         out: buf,
         open: deps.open,
@@ -2161,11 +2470,11 @@ export async function runTui({
     )
     const lines = stripPlanBoxLines(buf.text())
     for (const item of plan.items) {
-      state.resultsById[item.id] = { title: '旧版迁移结果', lines }
+      state.resultsById[item.id] = { title: tr()('tui.migrate.resultTitle'), lines }
     }
     setToast(
       code === 0 ? 'ok' : 'warn',
-      code === 0 ? '旧版客户端迁移完成' : '部分客户端迁移未完成，请看详情面板',
+      code === 0 ? tr()('tui.migrate.doneToast') : tr()('tui.migrate.partialToast'),
     )
     await refreshAll()
   }
@@ -2173,27 +2482,27 @@ export async function runTui({
   const actionEnter = () =>
     doAction(async () => {
       if (!initialScanDone) {
-        setToast('info', '正在读取配置，请稍候')
+        setToast('info', tr()('tui.action.scanningWait'))
         return
       }
       const row = selectedRowOf(state)
       if (!state.url || !state.server) {
         if (!row || row.connection === 'none' || row.connection === 'manual') {
           await runOnboardingInternal(
-            row ? `尚未设置服务地址，配置服务端后即可接入 ${row.name}：` : undefined,
+            row ? tr()('tui.onboarding.promptForClient', { name: row.name }) : undefined,
           )
           return
         }
-        setToast('warn', '请先按 [s] 设置服务地址，或按 [l] 在本机启动 Kioku')
+        setToast('warn', tr()('tui.action.setServerFirst'))
         return
       }
       if (!row) return
       if (state.server.checking) {
-        setToast('info', '正在连接服务器，请稍候')
+        setToast('info', tr()('tui.action.connectingWait'))
         return
       }
       if (!state.server.reachable) {
-        setToast('warn', '服务器当前无法连接，可按 [s] 更换地址或 [l] 检查本机容器')
+        setToast('warn', tr()('tui.action.serverUnreachable'))
         return
       }
       if (state.server.problem) {
@@ -2201,7 +2510,7 @@ export async function runTui({
         return
       }
       if (state.server.needsSetup) {
-        setToast('warn', '服务端尚未初始化管理员，请按 [o] 打开网页完成初始化')
+        setToast('warn', tr()('tui.action.needsSetup'))
         return
       }
       if (row.connection === 'invalid') {
@@ -2212,12 +2521,12 @@ export async function runTui({
         if (row.plugin === false) {
           await actionPluginInternal(row)
         } else {
-          setToast('info', `${row.name} 已接入；可按 [d] 诊断或 [p] 更新插件`)
+          setToast('info', tr()('tui.action.alreadyConnected', { name: row.name }))
         }
         return
       }
       if (!PLATFORMS[row.id].setup) {
-        setToast('info', `${row.name} 需在对应插件设置中填写访问密钥`)
+        setToast('info', tr()('tui.action.manualSetupNeeded', { name: row.name }))
         return
       }
       await connectIds([row.id])
@@ -2226,34 +2535,43 @@ export async function runTui({
   const actionBatchConnect = () =>
     doAction(async () => {
       if (!isServerReady(state.server)) {
-        setToast('warn', '请先确保服务端已连接并完成初始化')
+        setToast('warn', tr()('tui.action.needServerReady'))
         return
       }
       const panelState: PanelState = { server: state.server, platforms: state.platforms }
       const candidates = connectCandidates(panelState)
       if (!candidates.length) {
-        setToast('info', '没有待接入的客户端')
+        setToast('info', tr()('tui.action.noConnectCandidates'))
         return
       }
       const picked = await openMultiselectModal({
-        title: '批量接入客户端',
-        prompt: '选择要接入的客户端（浏览器内一次确认）：',
+        title: tr()('tui.action.batchTitle'),
+        prompt: tr()('tui.action.batchPrompt'),
         options: candidates.map((row) => {
           const presence = effectivePresence(row)
           const surfaces = row.surfaces ?? []
           let hint: string | undefined
           if (presence === 'installed') {
             if (surfaces.length > 1) {
-              hint = formatPlatformSurfaces(row) ?? undefined
+              hint = formatPlatformSurfaces(row, activeLocale) ?? undefined
             } else if (row.installKind === 'ide' || surfaces[0] === 'ide') {
-              hint = row.cmdSource === 'embedded' ? '编辑器扩展（内置 CLI）' : '编辑器扩展'
+              hint =
+                row.cmdSource === 'embedded'
+                  ? tr()('tui.action.hintIdeEmbedded')
+                  : tr()('tui.action.hintIde')
             } else if (row.installKind === 'desktop' || surfaces[0] === 'desktop') {
-              hint = row.cmdSource === 'embedded' ? '桌面端（内置 CLI）' : '桌面端'
+              hint =
+                row.cmdSource === 'embedded'
+                  ? tr()('tui.action.hintDesktopEmbedded')
+                  : tr()('tui.action.hintDesktop')
             } else if (row.detectedByEnv && !surfaces.length) {
-              hint = '当前会话'
+              hint = tr()('tui.action.hintCurrentSession')
             }
           } else {
-            hint = presence === 'config-only' ? '仅发现配置，未找到程序' : '本机未检出'
+            hint =
+              presence === 'config-only'
+                ? tr()('tui.wizard.hintConfigOnly')
+                : tr()('tui.action.hintNotDetected')
           }
           return {
             value: row.id,
@@ -2273,28 +2591,30 @@ export async function runTui({
     const upgrade = row.plugin === true
     if (upgrade) {
       const ok = await openConfirmModal({
-        title: `更新 ${row.name} 插件`,
-        lines: ['将执行插件更新流程并刷新本地 MCP 工具清单缓存。'],
-        question: '确认执行？',
+        title: tr()('tui.plugin.upgradeTitle', { name: row.name }),
+        lines: [tr()('tui.plugin.upgradeLine')],
+        question: tr()('tui.plugin.confirmQuestion'),
       })
       if (!ok) return
     }
-    state.busyLabel = `正在${upgrade ? '更新' : '安装'} ${row.name} 插件…`
+    state.busyLabel = upgrade
+      ? tr()('tui.plugin.upgradingBusy', { name: row.name })
+      : tr()('tui.plugin.installingBusy', { name: row.name })
     paint()
-    const res = await deps.installPlugin(row.id, { env, cwd, upgrade })
+    const res = await deps.installPlugin(row.id, { env: activeEnv, cwd, upgrade })
     const lines: string[] = [
       `${res.status === 'failed' ? '✗' : res.status === 'manual' ? '!' : '✓'} ${res.message}`,
     ]
     if (res.commands?.length && res.status === 'manual') {
-      lines.push('', '请手动运行：', ...res.commands.map((cmd) => `  ${cmd}`))
+      lines.push('', tr()('tui.connect.manualRunHeader'), ...res.commands.map((cmd) => `  ${cmd}`))
       if (res.after) lines.push('', res.after)
     }
-    const cfg = await PLATFORMS[row.id].readConfig?.(env).catch(() => null)
+    const cfg = await PLATFORMS[row.id].readConfig?.(activeEnv).catch(() => null)
     if (cfg) {
-      const handshake = await deps.verifyConnectionHandshake(row.id, cfg, { env })
-      lines.push(...formatHandshakeLines(handshake))
+      const handshake = await deps.verifyConnectionHandshake(row.id, cfg, { env: activeEnv })
+      lines.push(...formatHandshakeLines(handshake, activeLocale))
     }
-    state.resultsById[row.id] = { title: '插件与连通性', lines }
+    state.resultsById[row.id] = { title: tr()('tui.wizard.pluginConnectivityTitle'), lines }
     await refreshAll()
     setToast(
       res.status === 'failed' ? 'error' : res.status === 'manual' ? 'warn' : 'ok',
@@ -2313,20 +2633,26 @@ export async function runTui({
     doAction(async () => {
       const row = selectedRowOf(state)
       if (!all && !row) return
-      state.busyLabel = all ? '正在巡检全部客户端…' : `正在诊断 ${row!.name}…`
+      state.busyLabel = all
+        ? tr()('tui.doctor.busyAll')
+        : tr()('tui.doctor.busyOne', { name: row!.name })
       paint()
       const buf = bufferOut()
-      const exitCode = await deps.doctor([all ? '--all' : row!.id], { env, out: buf, cwd })
+      const exitCode = await deps.doctor([all ? '--all' : row!.id], {
+        env: activeEnv,
+        out: buf,
+        cwd,
+      })
       state.busyLabel = null
       const lines = buf.text().split('\n')
       setToast(
         exitCode === 0 ? 'ok' : 'warn',
-        exitCode === 0 ? '诊断通过' : '诊断发现需要注意的项目',
+        exitCode === 0 ? tr()('tui.doctor.passedToast') : tr()('tui.doctor.issuesToast'),
       )
       if (all) {
-        await openReportModal('全量诊断报告（doctor --all）', lines)
+        await openReportModal(tr()('tui.doctor.reportAllTitle'), lines)
       } else if (row) {
-        state.resultsById[row.id] = { title: '诊断报告（doctor）', lines }
+        state.resultsById[row.id] = { title: tr()('tui.doctor.reportOneTitle'), lines }
         state.detailScroll = 0
       }
     })
@@ -2337,83 +2663,92 @@ export async function runTui({
       if (!row) return
       const platform = PLATFORMS[row.id]
       if (!platform.source) {
-        setToast('info', `${row.name} 没有可迁移的本地记忆来源`)
+        setToast('info', tr()('tui.import.noSource', { name: row.name }))
         return
       }
       if (!isServerReady(state.server)) {
-        setToast('warn', '请先确保服务端已连接并可用')
+        setToast('warn', tr()('tui.import.needServer'))
         return
       }
       if (row.otherServer) {
+        setToast('warn', tr()('tui.import.otherServer', { name: row.name }))
+        return
+      }
+      let config: TargetConfig | null = platform.readConfig
+        ? await platform.readConfig(activeEnv)
+        : null
+      if (config && state.url && config.url !== state.url) {
         setToast(
           'warn',
-          `${row.name} 当前接到另一台服务器，请先按 [s] 切换地址或按 [Enter] 重新接入`,
+          tr()('tui.import.otherServerUrl', { name: row.name, url: shownUrl(config.url) }),
         )
         return
       }
-      let config: TargetConfig | null = platform.readConfig ? await platform.readConfig(env) : null
-      if (config && state.url && config.url !== state.url) {
-        setToast('warn', `${row.name} 已配置到 ${shownUrl(config.url)}，请先切换地址或重新接入`)
-        return
-      }
       if (!config) {
-        config = await deps.loadConfig(env).catch(() => null)
+        config = await deps.loadConfig(activeEnv).catch(() => null)
         if ((!config || (state.url && config.url !== state.url)) && state.url) {
           const secret = await openTextModal({
-            title: `填写 ${row.name} 访问密钥`,
-            prompt: `${row.name} 用的访问密钥`,
+            title: tr()('tui.import.keyModalTitle', { name: row.name }),
+            prompt: tr()('tui.wizard.platformKeyPrompt', { name: row.name }),
             secret: true,
-            validate: (text) => keyFormatError((text ?? '').trim()) ?? undefined,
+            validate: (text) => keyFormatError((text ?? '').trim(), activeLocale) ?? undefined,
           })
           if (secret === null) return
           config = { url: state.url, key: secret.trim() }
         }
       }
-      if (!config) throw new KiokuFailure(`尚未给 ${row.name} 配过访问密钥：请先接入`)
+      if (!config) throw new KiokuFailure(tr()('tui.import.keyMissing', { name: row.name }))
 
-      state.busyLabel = `正在比对 ${row.name} 的本地记忆…`
+      state.busyLabel = tr()('tui.import.comparingBusy', { name: row.name })
       paint()
       const planBuf = bufferOut()
-      const plan = await deps.planImport(config, { from: platform.source }, { env, out: planBuf })
+      const plan = await deps.planImport(
+        config,
+        { from: platform.source },
+        { env: activeEnv, out: planBuf },
+      )
       state.busyLabel = null
 
       if (plan.empty) {
         state.pendingById[row.id] = { pending: 0 }
-        state.resultsById[row.id] = { title: '本地迁移比对', lines: ['没有可迁移的本地记忆'] }
-        setToast('info', '没有可迁移的本地记忆')
+        state.resultsById[row.id] = {
+          title: tr()('tui.import.compareTitle'),
+          lines: [tr()('tui.import.empty')],
+        }
+        setToast('info', tr()('tui.import.empty'))
         await refreshAll()
         return
       }
       state.pendingById[row.id] = pendingOf(plan)
       const planLines = planBuf.text().split('\n').filter(Boolean)
-      state.resultsById[row.id] = { title: '本地迁移计划', lines: planLines }
+      state.resultsById[row.id] = { title: tr()('tui.import.planTitle'), lines: planLines }
 
       if (!plan.todo.length) {
-        setToast('ok', '本地记忆均已与服务端同步，无需写入')
+        setToast('ok', tr()('tui.import.alreadySynced'))
         await refreshAll()
         return
       }
       const ok = await openConfirmModal({
-        title: `迁移 ${row.name} 本地记忆`,
+        title: tr()('tui.import.confirmTitle', { name: row.name }),
         lines: planLines,
-        question: `写入这 ${plan.todo.length} 条记忆？`,
+        question: tr()('tui.import.confirmQuestion', { count: plan.todo.length }),
       })
       if (!ok) {
         await refreshAll()
         return
       }
-      state.busyLabel = `正在写入 ${plan.todo.length} 条记忆…`
+      state.busyLabel = tr()('tui.import.writingBusy', { count: plan.todo.length })
       paint()
       const writeBuf = bufferOut()
       const code = await deps.writeImport(config, plan, { out: writeBuf })
       delete state.pendingById[row.id]
       state.resultsById[row.id] = {
-        title: '迁移结果',
+        title: tr()('tui.import.resultTitle'),
         lines: writeBuf.text().split('\n').filter(Boolean),
       }
       setToast(
         code === 0 ? 'ok' : 'warn',
-        code === 0 ? '本地记忆迁移完成' : '部分记忆未写入，请看详情面板',
+        code === 0 ? tr()('tui.import.doneToast') : tr()('tui.import.partialToast'),
       )
       await refreshAll()
     })
@@ -2425,7 +2760,7 @@ export async function runTui({
       const row = selectedRowOf(state)
       const conflicted = state.platforms.filter((p) => p.conflicts?.some((c) => c.removable))
       if (!conflicted.length) {
-        setToast('info', '未检测到可自动清理的冲突工具')
+        setToast('info', tr()('tui.clean.noneFound'))
         return
       }
       let targetIds: string[]
@@ -2435,12 +2770,15 @@ export async function runTui({
         targetIds = [conflicted[0].id]
       } else {
         const picked = await openMultiselectModal({
-          title: '选择要清理冲突的客户端',
-          prompt: '以下客户端存在可自动卸载的冲突记忆工具：',
+          title: tr()('tui.clean.selectTitle'),
+          prompt: tr()('tui.clean.selectPrompt'),
           options: conflicted.map((p) => ({
             value: p.id,
             label: p.name,
-            hint: conflictToolsText(p.conflicts!.filter((c) => c.removable)),
+            hint: conflictToolsText(
+              p.conflicts!.filter((c) => c.removable),
+              activeLocale,
+            ),
           })),
           initialValues: conflicted.map((p) => p.id),
         })
@@ -2451,27 +2789,27 @@ export async function runTui({
         .filter((p) => targetIds.includes(p.id))
         .flatMap((p) => p.conflicts!.filter((c) => c.removable))
       const ok = await openConfirmModal({
-        title: '清理冲突记忆工具',
-        lines: formatConflicts(items, PLATFORMS),
-        question: `清理这 ${items.length} 项冲突？`,
+        title: tr()('tui.clean.confirmTitle'),
+        lines: formatConflicts(items, PLATFORMS, activeLocale),
+        question: tr()('tui.wizard.cleanConfirm', { count: items.length }),
         danger: true,
       })
       if (!ok) return
 
-      state.busyLabel = '正在清理冲突…'
+      state.busyLabel = tr()('tui.clean.busy')
       paint()
       const buf = bufferOut()
-      const res = await deps.removeConflicts(items, { env, cwd, out: buf })
+      const res = await deps.removeConflicts(items, { env: activeEnv, cwd, out: buf })
       const failed = res.some((r) => !r.ok)
       for (const id of targetIds) {
         state.resultsById[id] = {
-          title: '冲突清理结果',
+          title: tr()('tui.clean.resultTitle'),
           lines: buf.text().split('\n').filter(Boolean),
         }
       }
       setToast(
         failed ? 'error' : 'ok',
-        failed ? '部分冲突未清理成功' : '冲突已清理，重启对应客户端后生效',
+        failed ? tr()('tui.clean.partialFailToast') : tr()('tui.clean.doneToast'),
       )
       await refreshAll()
     })
@@ -2480,31 +2818,37 @@ export async function runTui({
     doAction(async () => {
       const row = selectedRowOf(state)
       if (!canDisableClaudeMemory(row)) {
-        setToast('info', '当前无需单独停用 Claude Code 自动记忆')
+        setToast('info', tr()('tui.claudeMemory.notNeeded'))
         return
       }
       const preview = bufferOut()
       await deps.setup(['claude-code', '--dry-run'], {
-        env,
+        env: activeEnv,
         out: preview,
         cwd,
         login: null,
         skipConflicts: true,
       })
-      const planText = preview.text().replace(/\n?没有写入（--dry-run）$/, '')
+      const planText = preview.text().replace(/\n?[^\n]*[（(]--dry-run[）)]$/, '')
       const ok = await openConfirmModal({
-        title: '停用 Claude Code 自动记忆',
+        title: tr()('tui.claudeMemory.confirmTitle'),
         lines: planText.split('\n'),
-        question: '确认写入设置？',
+        question: tr()('tui.claudeMemory.confirmQuestion'),
       })
       if (!ok) return
       const runBuf = bufferOut()
-      await deps.setup(['claude-code'], { env, out: runBuf, cwd, login: null, skipConflicts: true })
+      await deps.setup(['claude-code'], {
+        env: activeEnv,
+        out: runBuf,
+        cwd,
+        login: null,
+        skipConflicts: true,
+      })
       state.resultsById['claude-code'] = {
-        title: '自动记忆设置',
+        title: tr()('tui.claudeMemory.resultTitle'),
         lines: runBuf.text().split('\n').filter(Boolean),
       }
-      setToast('ok', '已停用 Claude Code 自带自动记忆')
+      setToast('ok', tr()('tui.claudeMemory.doneToast'))
       await refreshAll()
     })
 
@@ -2512,12 +2856,12 @@ export async function runTui({
     doAction(async () => {
       const row = selectedRowOf(state)
       if (!row || !canDisable(row)) {
-        setToast('info', '当前选中客户端尚未接入，无需断开')
+        setToast('info', tr()('tui.disable.notConnected'))
         return
       }
       const preview = bufferOut()
       await deps.setup([row.id, '--undo', '--dry-run'], {
-        env,
+        env: activeEnv,
         out: preview,
         cwd,
         login: null,
@@ -2526,58 +2870,58 @@ export async function runTui({
       })
       const lines = preview
         .text()
-        .replace(/\n?没有写入（--dry-run）$/, '')
+        .replace(/\n?[^\n]*[（(]--dry-run[）)]$/, '')
         .split('\n')
       if (row.id === 'agy') {
-        lines.push('同时清理托管安装的 Antigravity 插件目录（非托管目录保留不动）')
+        lines.push(tr()('tui.disable.agyExtraLine'))
       }
       const ok = await openConfirmModal({
-        title: `断开 ${row.name}`,
+        title: tr()('tui.disable.confirmTitle', { name: row.name }),
         lines,
         question:
           row.memory === 'none'
-            ? `确认断开 ${row.name}？`
-            : `确认断开 ${row.name} 并恢复自带记忆？`,
-        yesLabel: '断开',
+            ? tr()('tui.disable.confirmNoMemory', { name: row.name })
+            : tr()('tui.disable.confirmWithMemory', { name: row.name }),
+        yesLabel: tr()('tui.disable.yesLabel'),
         danger: true,
       })
       if (!ok) return
 
-      state.busyLabel = `正在断开 ${row.name}…`
+      state.busyLabel = tr()('tui.disable.busy', { name: row.name })
       paint()
       const runBuf = bufferOut()
       await deps.setup([row.id, '--undo'], {
-        env,
+        env: activeEnv,
         out: runBuf,
         cwd,
         login: null,
         skipConflicts: true,
         hints: false,
       })
-      if (row.id === 'agy' && (await deps.removeManagedAgyPlugin({ env }))) {
-        runBuf.write('✓ 已移除托管安装的 Antigravity 插件目录\n')
+      if (row.id === 'agy' && (await deps.removeManagedAgyPlugin({ env: activeEnv }))) {
+        runBuf.write(`${tr()('tui.disable.agyRemovedLine')}\n`)
       }
       delete state.pendingById[row.id]
       state.resultsById[row.id] = {
-        title: '已断开接入',
+        title: tr()('tui.disable.resultTitle'),
         lines: runBuf.text().split('\n').filter(Boolean),
       }
       await refreshAll()
-      setToast('ok', `已断开 ${row.name}`)
+      setToast('ok', tr()('tui.disable.doneToast', { name: row.name }))
     })
 
   const awaitLocalSetup = async (dir: string, code: string | null): Promise<boolean> => {
     const lines = code
       ? [
-          `已在浏览器打开 ${LOCAL_URL}，或手动打开后输入上面的初始化码建立第一个管理员。`,
-          '（若找不到初始化码，可按 Esc 后运行 kioku local logs 查看）',
+          tr()('tui.local.setupOpenedWithCode', { url: LOCAL_URL }),
+          tr()('tui.local.setupCodeFallbackHint'),
         ]
-      : [`已在浏览器打开 ${LOCAL_URL}。初始化码可查看：kioku local logs --dir ${dir}`]
+      : [tr()('tui.local.setupOpenedNoCode', { url: LOCAL_URL, dir })]
     deps.open(LOCAL_URL)
     return runProgress(
       {
-        title: '等待管理员初始化',
-        message: `等待在 ${LOCAL_URL} 建好管理员…`,
+        title: tr()('tui.local.setupWaitTitle'),
+        message: tr()('tui.local.setupWaitMsg', { url: LOCAL_URL }),
         lines,
         code,
         openUrl: LOCAL_URL,
@@ -2620,29 +2964,29 @@ export async function runTui({
       state.resultsById = {}
       state.pendingById = {}
       state.globalLog = null
-      await deps.rememberServerUrl(LOCAL_URL, env).catch(() => {})
-      setToast('ok', `本机 ${LOCAL_PORT} 端口已有 Kioku 运行，已切换地址`)
+      await deps.rememberServerUrl(LOCAL_URL, activeEnv).catch(() => {})
+      setToast('ok', tr()('tui.local.alreadyRunningToast', { port: LOCAL_PORT }))
       await refreshAll()
       return
     }
-    if (!(await local.hasCompose(env))) {
-      throw new KiokuFailure('未找到 docker compose：请安装 Docker（含 compose 插件）后重试')
+    if (!(await local.hasCompose(activeEnv))) {
+      throw new KiokuFailure(tr()('tui.wizard.noCompose'))
     }
     const rawDir = await openTextModal({
-      title: '本机启动 Kioku（Docker）',
-      prompt: '部署目录',
-      initialValue: defaultLocalDir(env),
-      validate: (text) => ((text ?? '').trim() ? undefined : '目录不能为空'),
+      title: tr()('tui.local.deployTitle'),
+      prompt: tr()('tui.local.deployDirPrompt'),
+      initialValue: defaultLocalDir(activeEnv),
+      validate: (text) => ((text ?? '').trim() ? undefined : tr()('tui.wizard.dirRequired')),
     })
     if (rawDir === null) return
-    const dir = expandDir(rawDir.trim(), env)
-    const existing = await local.composeState(dir, env)
+    const dir = expandDir(rawDir.trim(), activeEnv)
+    const existing = await local.composeState(dir, activeEnv)
     let code: string | null
 
     try {
       if (existing === 'running') {
         const up = await runProgress(
-          { title: '本机 Kioku 容器', message: '等待容器健康检查通过…' },
+          { title: tr()('tui.local.containerTitle'), message: tr()('tui.local.waitHealthyMsg') },
           async ({ signal }) => {
             const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
               timeoutMs: 180_000,
@@ -2653,23 +2997,21 @@ export async function runTui({
           },
         )
         if (!up) {
-          throw new KiokuFailure(
-            `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
-          )
+          throw new KiokuFailure(tr()('tui.local.notReadyError', { dir }))
         }
         code = await local.setupCodeIn(dir)
       } else if (existing === 'stopped') {
         const ok = await openConfirmModal({
-          title: '启动本机 Kioku',
-          lines: [`目录：${dir}`, '该目录已有配置，将执行 docker compose up -d。'],
-          question: '立即启动？',
+          title: tr()('tui.local.startTitle'),
+          lines: [tr()('tui.local.dirLine', { dir }), tr()('tui.local.existingConfigLine')],
+          question: tr()('tui.local.startNowQuestion'),
         })
         if (!ok) return
         const up = await runProgress(
-          { title: '启动本机 Kioku', message: '正在运行 docker compose up -d…' },
+          { title: tr()('tui.local.startTitle'), message: tr()('tui.local.composeUpMsg') },
           async ({ signal, update }) => {
-            await raceAbort(local.composeUp(dir, env), signal)
-            update('等待 Kioku 就绪…')
+            await raceAbort(local.composeUp(dir, activeEnv), signal)
+            update(tr()('tui.local.waitReadyMsg'))
             const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
               timeoutMs: 180_000,
               signal,
@@ -2679,30 +3021,31 @@ export async function runTui({
           },
         )
         if (!up) {
-          throw new KiokuFailure(
-            `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
-          )
+          throw new KiokuFailure(tr()('tui.local.notReadyError', { dir }))
         }
         code = await local.setupCodeIn(dir)
       } else {
         if (await local.portBusy(LOCAL_PORT)) {
-          throw new KiokuFailure(
-            `端口 ${LOCAL_PORT} 已被其他进程占用：请先停止对应进程，或修改 compose.yaml 端口后手动启动`,
-          )
+          throw new KiokuFailure(tr()('tui.local.portBusyError', { port: LOCAL_PORT }))
         }
-        state.busyLabel = '正在获取最新版本信息…'
+        state.busyLabel = tr()('tui.local.fetchingReleaseBusy')
         paint()
         const release = await local.latestRelease()
         state.busyLabel = null
+        const versionNote = release.release
+          ? tr()('tui.local.versionLatestNote')
+          : tr()('tui.local.versionFallbackNote', {
+              problem: release.problem ?? tr()('common.unknown'),
+            })
         const ok = await openConfirmModal({
-          title: '准备本机 Kioku 部署',
+          title: tr()('tui.local.prepareTitle'),
           lines: [
-            `目录：${dir}`,
-            `版本：${release.imageTag}${release.release ? '（最新正式版）' : `（未取到正式版：${release.problem}，退回 edge）`}`,
-            `下载 ${release.ref} 的 compose.yaml 与 .env.example（已有文件不覆盖）`,
-            `生成随机密钥写入 .env，端口仅绑定 127.0.0.1:${LOCAL_PORT}`,
+            tr()('tui.local.dirLine', { dir }),
+            tr()('tui.local.versionLine', { tag: release.imageTag, note: versionNote }),
+            tr()('tui.local.downloadLine', { ref: release.ref }),
+            tr()('tui.local.secretsLine', { port: LOCAL_PORT }),
           ],
-          question: '开始准备并启动？',
+          question: tr()('tui.local.prepareQuestion'),
         })
         if (!ok) return
 
@@ -2712,43 +3055,46 @@ export async function runTui({
         } catch (err) {
           if (err instanceof KiokuFailure) {
             const downloadLines = manualDownload(dir, release.ref).split('\n')
+            const downloadTitle = tr()('tui.local.manualDownloadTitle')
             const selected = selectedRowOf(state)
             if (selected) {
-              state.resultsById[selected.id] = { title: '手动下载部署文件', lines: downloadLines }
+              state.resultsById[selected.id] = { title: downloadTitle, lines: downloadLines }
             } else {
-              state.globalLog = { title: '手动下载部署文件', lines: downloadLines }
+              state.globalLog = { title: downloadTitle, lines: downloadLines }
             }
-            await openReportModal('手动下载部署文件', downloadLines)
+            await openReportModal(downloadTitle, downloadLines)
           }
           throw err
         }
         code = prepared.env.setupCode
         if (prepared.env.written) {
           const masterKeyLines = [
-            `! 主密钥保存在 ${prepared.env.file} 的 KIOKU_MASTER_KEY`,
-            '  请另外备份该密钥，并与数据库备份分开放；丢失将无法解开托管凭据与模型接口密钥。',
+            tr()('tui.local.masterKeyLine1', { file: prepared.env.file }),
+            tr()('tui.local.masterKeyLine2'),
           ]
+          const noticeRecord: ClientLogRecord = {
+            title: tr()('tui.local.deployNoticeTitle'),
+            lines: masterKeyLines,
+            isMasterKeyNotice: true,
+          }
           const selected = selectedRowOf(state)
           if (selected) {
-            state.resultsById[selected.id] = {
-              title: '本机 Kioku 部署提示',
-              lines: masterKeyLines,
-            }
+            state.resultsById[selected.id] = noticeRecord
           } else {
-            state.globalLog = { title: '本机 Kioku 部署提示', lines: masterKeyLines }
+            state.globalLog = noticeRecord
           }
         }
         const up = await runProgress(
           {
-            title: '启动本机 Kioku',
-            message: '正在执行 docker compose up -d（首次拉取镜像可能需要几分钟）…',
+            title: tr()('tui.local.startTitle'),
+            message: tr()('tui.local.composeUpFirstMsg'),
             lines: prepared.env.written
-              ? [`主密钥保存在 ${prepared.env.file}（KIOKU_MASTER_KEY），请另外备份。`]
-              : [`已沿用现有的 ${prepared.env.file}`],
+              ? [tr()('tui.local.masterKeyProgressLine', { file: prepared.env.file })]
+              : [tr()('tui.local.envReusedProgressLine', { file: prepared.env.file })],
           },
           async ({ signal, update }) => {
-            await raceAbort(local.composeUp(dir, env), signal)
-            update('等待 Kioku 健康检查通过…')
+            await raceAbort(local.composeUp(dir, activeEnv), signal)
+            update(tr()('tui.local.healthCheckMsg'))
             const ready = await local.waitUntil(() => local.healthy(LOCAL_URL), {
               timeoutMs: 180_000,
               signal,
@@ -2758,14 +3104,12 @@ export async function runTui({
           },
         )
         if (!up) {
-          throw new KiokuFailure(
-            `Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir ${dir} 查看日志`,
-          )
+          throw new KiokuFailure(tr()('tui.local.notReadyError', { dir }))
         }
       }
     } catch (err) {
       if (err instanceof LocalWaitCancelled) {
-        setToast('info', '已中止等待本机 Kioku 就绪')
+        setToast('info', tr()('tui.local.waitCancelledToast'))
         return
       }
       throw err
@@ -2775,27 +3119,26 @@ export async function runTui({
     state.serverEnvHint = null
     state.resultsById = {}
     state.pendingById = {}
-    await deps.rememberServerUrl(LOCAL_URL, env).catch(() => {})
+    await deps.rememberServerUrl(LOCAL_URL, activeEnv).catch(() => {})
     let readyToConnect = await local.setupDone(LOCAL_URL)
     if (!readyToConnect) {
       readyToConnect = await awaitLocalSetup(dir, code)
     }
     await refreshAll()
-    const masterNotice =
-      state.globalLog?.title === '本机 Kioku 部署提示'
-        ? state.globalLog
-        : (() => {
-            const selected = selectedRowOf(state)
-            const rec = selected ? state.resultsById[selected.id] : undefined
-            return rec?.title === '本机 Kioku 部署提示' ? rec : undefined
-          })()
+    const masterNotice = state.globalLog?.isMasterKeyNotice
+      ? state.globalLog
+      : (() => {
+          const selected = selectedRowOf(state)
+          const rec = selected ? state.resultsById[selected.id] : undefined
+          return rec?.isMasterKeyNotice ? rec : undefined
+        })()
     if (masterNotice) {
       await openReportModal(masterNotice.title, masterNotice.lines)
     }
     if (readyToConnect) {
-      setToast('ok', '本机 Kioku 已就绪，可按 [a] 批量接入客户端')
+      setToast('ok', tr()('tui.local.readyToast'))
     } else {
-      setToast('warn', '已退出等待初始化；完成管理员创建后按 [r] 刷新')
+      setToast('warn', tr()('tui.local.setupExitedToast'))
     }
   }
 
@@ -2839,7 +3182,7 @@ export async function runTui({
     }
     if (str === 'q' || str === 'Q') {
       if (busy) {
-        setToast('warn', '正在执行操作，请等待完成（按 Ctrl-C 可强制退出）')
+        setToast('warn', tr()('tui.action.busyQuitWarn'))
         return
       }
       done(0)
@@ -2881,13 +3224,13 @@ export async function runTui({
       return
     }
     if (str === '[' || key.name === 'pageup') {
-      const cap = detailMaxScroll(state, viewport.cols, viewport.rows, theme)
+      const cap = detailMaxScroll(state, viewport.cols, viewport.rows, theme, activeLocale)
       state.detailScroll = Math.max(0, Math.min(state.detailScroll, cap) - 4)
       paint()
       return
     }
     if (str === ']' || key.name === 'pagedown') {
-      const cap = detailMaxScroll(state, viewport.cols, viewport.rows, theme)
+      const cap = detailMaxScroll(state, viewport.cols, viewport.rows, theme, activeLocale)
       state.detailScroll = Math.min(cap, state.detailScroll + 4)
       paint()
       return
@@ -2940,8 +3283,12 @@ export async function runTui({
       void actionLocal()
       return
     }
+    if (str === 'L') {
+      void actionLanguage()
+      return
+    }
     if (str === 'o') {
-      if (!state.url) setToast('warn', '请先按 [s] 设置服务地址')
+      if (!state.url) setToast('warn', tr()('tui.action.openNeedServer'))
       else {
         const row = selectedRowOf(state)
         const target =
@@ -2949,7 +3296,7 @@ export async function runTui({
             ? `${shownUrl(state.url)}/settings/keys`
             : shownUrl(state.url)
         deps.open(target)
-        setToast('ok', `已在浏览器打开 ${target}`)
+        setToast('ok', tr()('tui.action.openedBrowser', { url: target }))
       }
       return
     }
@@ -2958,19 +3305,22 @@ export async function runTui({
       const cmds = manualInstallCommands(row)
       const text = cmds.length ? cmds.join(' && ') : state.url
       if (!text) {
-        setToast('info', '当前没有可复制的命令或地址')
+        setToast('info', tr()('tui.action.nothingToCopy'))
         return
       }
-      void deps.copy(text, { out, env }).then((res) => {
+      void deps.copy(text, { out, env: activeEnv }).then((res) => {
         if (res.ok)
-          setToast('ok', cmds.length ? '已复制安装命令到剪贴板' : '已复制服务地址到剪贴板')
-        else setToast('warn', '未能写入系统剪贴板，请直接用鼠标框选复制')
+          setToast(
+            'ok',
+            cmds.length ? tr()('tui.action.copiedCommands') : tr()('tui.action.copiedServerUrl'),
+          )
+        else setToast('warn', tr()('tui.action.copyFailed'))
       })
       return
     }
     if (str === 'r') {
       void doAction(async () => {
-        setToast('info', '正在重新扫描…')
+        setToast('info', tr()('tui.action.refreshing'))
         await refreshAll()
         state.toast = null
       })

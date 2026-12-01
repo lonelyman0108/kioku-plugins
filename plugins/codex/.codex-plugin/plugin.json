@@ -1,7 +1,7 @@
 {
   "name": "kioku",
   "version": "0.1.0",
-  "description": "Kioku 长期记忆：会话开始时注入启动加载的内容，每轮注入召回候选，每轮回复后写会话摘要",
+  "description": "Kioku long-term memory: injects boot context on session start, recalls relevant memories on each prompt, and records session summaries after each turn",
   "author": { "name": "Kioku" },
   "homepage": "https://github.com/lonelyman0108/kioku",
   "repository": "https://github.com/lonelyman0108/kioku-plugins",
@@ -10,8 +10,8 @@
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "Kioku",
-    "shortDescription": "自托管的长期记忆",
-    "longDescription": "会话开始时注入 Kioku 启动加载的内容，每轮注入召回候选，每轮回复后把这一轮交给 Kioku 写会话摘要。地址、访问密钥与读写记忆的 MCP 工具由 kioku setup codex 配好。",
+    "shortDescription": "Self-hosted long-term memory",
+    "longDescription": "Injects Kioku boot context on session start, recalls relevant memories on each prompt, and submits turns to Kioku for session summaries. Server URL, access key, and MCP memory tools are configured via kioku setup codex.",
     "developerName": "Kioku",
     "category": "Productivity",
     "websiteURL": "https://github.com/lonelyman0108/kioku"

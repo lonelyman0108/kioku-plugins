@@ -454,4 +454,50 @@ describe('入口', () => {
       'agent/turn-stopping',
     ])
   })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言日志并附带 Accept-Language 请求头', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        notConfigured: 'Kioku 尚未配置服务地址和访问密钥',
+        failedTurn: 'Kioku 这次没有生效（HTTP 500），稍后的输入会再试',
+      },
+      {
+        lang: 'zh-TW',
+        notConfigured: 'Kioku 尚未設定服務位址與存取金鑰',
+        failedTurn: 'Kioku 這次未生效（HTTP 500），稍後的輸入會再試',
+      },
+      {
+        lang: 'en',
+        notConfigured: 'Kioku is not configured with a server URL and API key',
+        failedTurn: 'Kioku failed for this turn (HTTP 500); will retry on a later prompt',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      warnings = []
+      env = {
+        KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+        KIOKU_DEVICE_KEY: 'dsh-dev',
+        KIOKU_LANG: item.lang,
+      }
+      profile({ serverUrl: base, apiKey: KEY })
+      reply = contexts
+      const kioku = start()
+      const agent = agentOf()
+      await kioku.preStep(step(agent, [userMessage('hello')]), enter([]))
+      expect(requests[0].headers['accept-language']).toBe(item.lang)
+
+      reply = () => ({ status: 500 })
+      await kioku.preStep(step(agent, [userMessage('fail')]), enter([]))
+      expect(warnings).toContain(item.failedTurn)
+
+      warnings = []
+      rmSync(join(dir, 'kioku', 'dsh.json'))
+      const unconfigured = start()
+      await unconfigured.preStep(step(agent, [userMessage('missing')]), enter([]))
+      expect(warnings[0]).toContain(item.notConfigured)
+    }
+  })
 })

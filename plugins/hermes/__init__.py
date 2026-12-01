@@ -11,6 +11,7 @@ from typing import Any
 
 from agent.memory_provider import MemoryProvider
 
+from .i18n import detect_locale, t
 from .kioku_bridge import KiokuClient, KiokuSession, is_trivial, key_problem, server_url_problem
 
 # 这两样是新版本的 Hermes 才有的，发布版里没有：有就用，没有时退回自己的判断与普通的线程
@@ -22,9 +23,6 @@ try:
     from agent.memory_provider import spawn_context_thread
 except ImportError:
     spawn_context_thread = None
-
-
-_SETUP_HINT = "运行 hermes memory setup 选 kioku 并填好服务地址与访问密钥"
 
 
 def _secret(name: str) -> str:
@@ -56,23 +54,32 @@ class KiokuMemoryProvider(MemoryProvider):
         return not self.unavailable_reason()
 
     def unavailable_reason(self) -> str:
-        problem = server_url_problem(_secret("KIOKU_SERVER_URL")) or key_problem(
-            _secret("KIOKU_API_KEY")
+        loc = detect_locale()
+        problem = server_url_problem(_secret("KIOKU_SERVER_URL"), locale=loc) or key_problem(
+            _secret("KIOKU_API_KEY"), locale=loc
         )
-        return f"{problem}：{_SETUP_HINT}" if problem else ""
+        if not problem:
+            return ""
+        return t(
+            "provider.unavailableReason",
+            locale=loc,
+            problem=problem,
+            hint=t("provider.setupHint", locale=loc),
+        )
 
     def get_config_schema(self) -> list[dict[str, Any]]:
         # 两项都放在 .env 里（都带 env_var），所以不用 save_config
+        loc = detect_locale()
         return [
             {
                 "key": "server_url",
-                "description": "Kioku 的服务地址，例如 https://kioku.example.com（不带 /v1）",
+                "description": t("provider.config.serverUrlDescription", locale=loc),
                 "required": True,
                 "env_var": "KIOKU_SERVER_URL",
             },
             {
                 "key": "api_key",
-                "description": "访问密钥：在 Kioku 管理界面「设置 → 终端与密钥」为 hermes 签发",
+                "description": t("provider.config.apiKeyDescription", locale=loc),
                 "secret": True,
                 "required": True,
                 "env_var": "KIOKU_API_KEY",

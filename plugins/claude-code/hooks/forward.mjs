@@ -8,6 +8,7 @@
 import { open } from 'node:fs/promises'
 
 import { failureText, KiokuFailure } from '../lib/http.mjs'
+import { detectLocale, tCore } from '../lib/i18n.mjs'
 import { readProfile, serverUrlProblem } from '../lib/profile.mjs'
 import {
   assertKeyFormat,
@@ -101,26 +102,28 @@ function userText(entry) {
 }
 
 // 配置写错时，会话开始给模型一段提示，让它告诉用户去处理；不带访问密钥
-const LOGIN_HINT =
-  '运行 kioku login claude-code（没有 kioku 命令时用 npx @kioku-memory/cli login claude-code）'
-
-function noticeOf(err) {
-  if (err.kind === 'key') {
-    return `Kioku 插件的访问密钥格式不对，长期记忆不可用：${LOGIN_HINT}或在 /plugin 里为 kioku 重新填写访问密钥。`
-  }
-  if (err.kind === 'partial' || err.kind === 'profile') {
-    return `Kioku 插件的配置无法使用，长期记忆不可用：${err.message}。${LOGIN_HINT}或在 /plugin 里修改。`
-  }
-  return `Kioku 插件的服务地址无法使用，长期记忆不可用：${err.message}，${LOGIN_HINT}或在 /plugin 里为 kioku 修改。`
+function loginHint(locale) {
+  return tCore('plugin.loginHint', { platform: 'claude-code' }, locale)
 }
 
-async function resolveConfig(env) {
+function noticeOf(err, locale) {
+  const hint = loginHint(locale)
+  if (err.kind === 'key') {
+    return tCore('plugin.claude.keyFormatNotice', { hint }, locale)
+  }
+  if (err.kind === 'partial' || err.kind === 'profile') {
+    return tCore('plugin.claude.configNotice', { reason: err.message, hint }, locale)
+  }
+  return tCore('plugin.claude.urlNotice', { reason: err.message, hint }, locale)
+}
+
+async function resolveConfig(env, locale) {
   let base = normalizeBase(env.CLAUDE_PLUGIN_OPTION_SERVER_URL)
   let key = (env.CLAUDE_PLUGIN_OPTION_API_KEY ?? '').trim()
   if (!base && !key) {
     let profile
     try {
-      profile = await readProfile('claude-code', env)
+      profile = await readProfile('claude-code', env, locale)
     } catch (err) {
       throw err instanceof KiokuFailure ? new Misconfigured(err.message, 'profile') : err
     }
@@ -129,38 +132,32 @@ async function resolveConfig(env) {
       key = profile.key
     }
   } else if (!base || !key) {
-    throw new Misconfigured(
-      '只在 /plugin 里填写了服务地址或访问密钥中的一项，两项须同时填写或留空',
-      'partial',
-    )
+    throw new Misconfigured(tCore('plugin.claude.partialConfig', undefined, locale), 'partial')
   }
   return { base, key }
 }
 
-async function main(event) {
+async function main(event, locale) {
   const timeout = TIMEOUTS[event]
-  if (!timeout) throw new KiokuFailure(`未知事件 ${event}`)
+  if (!timeout) throw new KiokuFailure(tCore('plugin.unknownEvent', { event }, locale))
   let input = {}
   try {
     input = JSON.parse((await readStdin()) || '{}')
   } catch {
     // 输入不是 JSON 时按空输入处理：会话开始照常注入，提交的提示语为空则不召回
   }
-  const { base, key } = await resolveConfig(process.env)
+  const { base, key } = await resolveConfig(process.env, locale)
 
   if (!base || !key) {
     // 只在会话开始时提示一次，让模型告诉用户插件尚未配置
     if (event === 'session.start') {
-      writeContext(
-        event,
-        `Kioku 插件尚未配置服务地址和访问密钥，长期记忆不可用：${LOGIN_HINT}或在 /plugin 里为 kioku 填写配置。`,
-      )
+      writeContext(event, tCore('plugin.notConfiguredClaude', { hint: loginHint(locale) }, locale))
     }
     return
   }
-  const urlProblem = serverUrlProblem(base)
+  const urlProblem = serverUrlProblem(base, locale)
   if (urlProblem) throw new Misconfigured(urlProblem, 'url')
-  assertKeyFormat(key)
+  assertKeyFormat(key, locale)
 
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd()
   const project = projectOf(cwd)
@@ -182,7 +179,7 @@ async function main(event) {
     if (!turn) return
     body.user = clip(turn.user, MAX_PROMPT)
     body.reply = clip(turn.reply, MAX_REPLY)
-    await postEvent(base, key, body, timeout)
+    await postEvent(base, key, body, timeout, undefined, locale)
     return
   }
   if (event === 'prompt.submit') {
@@ -191,16 +188,19 @@ async function main(event) {
     body.prompt = clip(prompt, MAX_PROMPT)
   }
 
-  const res = await postEvent(base, key, body, timeout)
+  const res = await postEvent(base, key, body, timeout, undefined, locale)
   const { hostOutput } = await res.json()
   writeContext(event, contextOf(hostOutput))
 }
 
 const event = process.argv[2]
-main(event).catch((err) => {
+const locale = detectLocale(process.env)
+main(event, locale).catch((err) => {
   if (event === 'session.start' && err instanceof Misconfigured) {
-    writeContext(event, noticeOf(err))
+    writeContext(event, noticeOf(err, locale))
   }
   // 标准错误只出现在 Claude Code 的调试输出里，不进上下文；插件自己写的原因原样给出，别的只给类别
-  process.stderr.write(`Kioku ${event ?? ''} 未生效：${failureText(err)}\n`)
+  process.stderr.write(
+    `${tCore('plugin.hookInactive', { event: event ?? '', reason: failureText(err, locale) }, locale)}\n`,
+  )
 })

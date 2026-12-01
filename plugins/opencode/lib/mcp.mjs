@@ -13,6 +13,7 @@ import {
   redirectError,
   rejectionOf,
 } from './http.mjs'
+import { acceptLanguageHeader, getLocale, normalizeLocale, tCore } from './i18n.mjs'
 import { profileDir, profileFile } from './profile.mjs'
 import { plain } from './text.mjs'
 
@@ -44,7 +45,15 @@ function payloadOf(text, contentType) {
 }
 
 // 一次 JSON-RPC 调用，返回 result。连不上、超时、取消、跳转、访问密钥无效、响应不对、服务端报错都以 KiokuFailure 抛出
-export async function mcpCall({ url, key }, method, params, timeout, signal) {
+export async function mcpCall(
+  { url, key, locale: targetLocale = undefined },
+  method,
+  params,
+  timeout,
+  signal = undefined,
+  locale = undefined,
+) {
+  const loc = normalizeLocale(locale ?? targetLocale) ?? getLocale()
   let res
   let text
   try {
@@ -54,6 +63,7 @@ export async function mcpCall({ url, key }, method, params, timeout, signal) {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
         authorization: `Bearer ${key}`,
+        ...acceptLanguageHeader(loc),
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       // 不跟着跳转走：访问密钥只发给配置的地址
@@ -64,27 +74,33 @@ export async function mcpCall({ url, key }, method, params, timeout, signal) {
     })
     text = await res.text()
   } catch (err) {
-    if (signal?.aborted) throw new KiokuFailure('已取消')
-    throw new KiokuFailure(fetchFailure(err, timeout))
+    if (signal?.aborted) throw new KiokuFailure(tCore('core.http.cancelled', undefined, loc))
+    throw new KiokuFailure(fetchFailure(err, timeout, loc))
   }
   if (isRedirect(res.status)) {
-    throw new KiokuFailure(redirectError(res.status, res.headers.get('location'), url))
+    throw new KiokuFailure(redirectError(res.status, res.headers.get('location'), url, loc))
   }
   // 401 与数据库不可用的 503 带着错误码，优先用这边的清晰提示
-  const rejected = res.ok ? null : rejectionOf(res.status, jsonOrNull(text))
+  const rejected = res.ok ? null : rejectionOf(res.status, jsonOrNull(text), loc)
   if (rejected) throw rejected
-  if (!res.ok) throw new KiokuFailure(`Kioku 返回 HTTP ${res.status}`)
+  if (!res.ok) throw new KiokuFailure(tCore('core.http.httpStatus', { status: res.status }, loc))
   let data
   try {
     data = JSON.parse(payloadOf(text, res.headers.get('content-type') ?? ''))
   } catch {
     data = null
   }
-  if (data === null || typeof data !== 'object') throw new KiokuFailure('Kioku 的响应格式不对')
+  if (data === null || typeof data !== 'object') {
+    throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, loc))
+  }
   if (data.error) {
     // 服务端写的原因压成一行再给
     const reason = plain(data.error.message)
-    throw new KiokuFailure(reason ? `Kioku 没有接受这次调用：${reason}` : 'Kioku 没有接受这次调用')
+    throw new KiokuFailure(
+      reason
+        ? tCore('core.mcp.rejectedWithReason', { reason }, loc)
+        : tCore('core.mcp.rejected', undefined, loc),
+    )
   }
   return data.result
 }
@@ -105,18 +121,25 @@ export function toolsOf(result) {
     .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
 }
 
-export async function listTools(target, signal) {
-  return toolsOf(await mcpCall(target, 'tools/list', {}, TOOLS_TIMEOUT, signal))
+export async function listTools(target, signal = undefined, locale = undefined) {
+  return toolsOf(await mcpCall(target, 'tools/list', {}, TOOLS_TIMEOUT, signal, locale))
 }
 
 // 调用一个工具，返回 { text, isError }：结果里的文字块连成一段
-export async function callTool(target, name, args, signal) {
+export async function callTool(
+  target,
+  name,
+  args = undefined,
+  signal = undefined,
+  locale = undefined,
+) {
   const result = await mcpCall(
     target,
     'tools/call',
     { name, arguments: args ?? {} },
     TOOL_CALL_TIMEOUT,
     signal,
+    locale,
   )
   const blocks = Array.isArray(result?.content) ? result.content : []
   const text = blocks

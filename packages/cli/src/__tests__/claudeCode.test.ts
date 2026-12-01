@@ -160,7 +160,66 @@ describe('Claude Code 统一授权', () => {
 
   it('bin/kioku 可直接执行并输出用法', async () => {
     expect(existsSync(cliBin)).toBe(true)
-    const { stdout } = await execFileAsync(process.execPath, [cliBin, '--help'], { env })
+    const { stdout } = await execFileAsync(process.execPath, [cliBin, '--help'], {
+      env: { ...env, KIOKU_LANG: 'zh-CN' },
+    })
     expect(stdout).toContain('用法：kioku <子命令>')
+  })
+
+  it('setup / doctor / undo 支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    const cases = [
+      {
+        locale: 'zh-CN',
+        setupDone: 'Claude Code 已配好，新开会话生效。',
+        disabledDoc: 'Claude Code 的自动记忆（auto memory）已停用（用户设置）',
+        undoEnabled: 'Claude Code 的自动记忆（auto memory）已启用，新开会话生效',
+      },
+      {
+        locale: 'zh-TW',
+        setupDone: 'Claude Code 已設定完成，開啟新工作階段生效。',
+        disabledDoc: 'Claude Code 的自動記憶（auto memory）已停用（使用者設定）',
+        undoEnabled: 'Claude Code 的自動記憶（auto memory）已啟用，開啟新工作階段生效',
+      },
+      {
+        locale: 'en',
+        setupDone: 'Claude Code configured; takes effect in new sessions.',
+        disabledDoc: 'Claude Code auto memory is disabled (user settings)',
+        undoEnabled: 'Claude Code auto memory enabled; takes effect in new sessions',
+      },
+    ] as const
+
+    for (const item of cases) {
+      const locEnv = { ...env, KIOKU_LANG: item.locale }
+      let setupText = ''
+      expect(
+        await setup(['claude-code', '--server-url', base], {
+          env: locEnv,
+          cwd: dir,
+          readKey: async () => KEY,
+          login: null,
+          out: { write: (chunk) => (setupText += String(chunk)) },
+        }),
+      ).toBe(0)
+      expect(setupText).toContain(item.setupDone)
+      expect(setupText).not.toContain(KEY)
+
+      let docText = ''
+      await doctor(['claude-code'], {
+        env: locEnv,
+        cwd: dir,
+        out: { write: (chunk) => (docText += String(chunk)) },
+      })
+      expect(docText).toContain(item.disabledDoc)
+
+      let undoText = ''
+      expect(
+        await setup(['claude-code', '--undo'], {
+          env: locEnv,
+          cwd: dir,
+          out: { write: (chunk) => (undoText += String(chunk)) },
+        }),
+      ).toBe(0)
+      expect(undoText).toContain(item.undoEnabled)
+    }
   })
 })

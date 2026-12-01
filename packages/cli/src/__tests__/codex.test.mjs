@@ -516,4 +516,42 @@ describe('kioku doctor codex', () => {
     const undoRes = await run(setup, ['codex', '--undo'])
     expect(undoRes.text).toContain(`"${embedded}" plugin remove kioku@kioku`)
   })
+
+  it('setup / doctor / undo 支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    const cases = [
+      {
+        locale: 'zh-CN',
+        setupDone: 'Codex 已配好',
+        mcpOk: 'Codex 里配了 Kioku 的 MCP 服务',
+        undoHint: '插件要另外卸载：',
+      },
+      {
+        locale: 'zh-TW',
+        setupDone: 'Codex 已設定完成',
+        mcpOk: 'Codex 已設定 Kioku 的 MCP 服務',
+        undoHint: '外掛須另外解除安裝：',
+      },
+      {
+        locale: 'en',
+        setupDone: 'Codex configured',
+        mcpOk: 'Kioku MCP server is configured in Codex',
+        undoHint: 'Uninstall the plugin separately:',
+      },
+    ]
+
+    for (const item of cases) {
+      env = { ...env, KIOKU_LANG: item.locale }
+      const s = await run(setup, ['codex', '--server-url', base])
+      expect(s.code).toBe(0)
+      expect(s.text).toContain(item.setupDone)
+      expect(s.text).not.toContain(KEY)
+
+      const d = await run(doctor, ['codex'])
+      expect(d.text).toContain(item.mcpOk)
+
+      const u = await run(setup, ['codex', '--undo'])
+      expect(u.code).toBe(0)
+      expect(u.text).toContain(item.undoHint)
+    }
+  })
 })

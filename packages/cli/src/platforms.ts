@@ -20,6 +20,7 @@ import {
   setupHermes,
   statusHermes,
 } from './hermes.ts'
+import { getLocale, t, tFor, type Locale } from './i18n/index.ts'
 import { inspectOpenclaw, openclawHome, setupOpenclaw, statusOpenclaw } from './openclaw.ts'
 import {
   inspectOpenCode,
@@ -29,7 +30,7 @@ import {
   statusOpenCode,
 } from './opencode.ts'
 import { inspectPi, piHome, setupPi, statusPi } from './pi.ts'
-import type { Env, PlatformDescriptor } from './types.ts'
+import type { Env, InstallGuide, PlatformDescriptor } from './types.ts'
 import { inspectZcode, setupZcode, statusZcode, zcodeHome } from './zcode.ts'
 
 const claudeCode: PlatformDescriptor = {
@@ -39,10 +40,9 @@ const claudeCode: PlatformDescriptor = {
   home: claudeHome,
   status: statusClaudeCode,
   install: {
-    where: '在 Claude Code 会话（终端 / IDE 扩展 / 桌面端 Code 标签页）里',
+    where: t('common.platforms.claudeCode.where', undefined, 'zh-CN'),
     commands: ['/plugin install kioku --marketplace lonelyman0108/kioku-plugins'],
-    after:
-      '地址与访问密钥已写入 ~/.config/kioku/claude-code.json（也可在 /plugin 里另填），新开会话生效',
+    after: t('common.platforms.claudeCode.after', undefined, 'zh-CN'),
   },
   source: 'claude-code',
   detect: (env: Env) => env.CLAUDECODE === '1',
@@ -63,8 +63,7 @@ const codex: PlatformDescriptor = {
       'codex plugin marketplace add lonelyman0108/kioku-plugins',
       'codex plugin add kioku@kioku',
     ],
-    after:
-      '打开 Codex，在 /hooks（桌面端在 Settings > Hooks）里信任 kioku 的三个钩子，新开会话生效',
+    after: t('common.platforms.codex.after', undefined, 'zh-CN'),
   },
   detect: (env: Env) => Boolean(env.CODEX_THREAD_ID),
   readConfig: (env: Env) => readProfile('codex', env),
@@ -81,7 +80,7 @@ const pi: PlatformDescriptor = {
   status: statusPi,
   install: {
     commands: ['pi install git:github.com/lonelyman0108/kioku-plugins'],
-    after: '新开 pi 会话（或 /reload）生效',
+    after: t('common.platforms.pi.after', undefined, 'zh-CN'),
   },
   detect: () => false,
   readConfig: (env: Env) => readProfile('pi', env),
@@ -97,7 +96,7 @@ const hermes: PlatformDescriptor = {
   status: statusHermes,
   install: {
     commands: ['hermes plugins install lonelyman0108/kioku-plugins/plugins/hermes --enable'],
-    after: '新开 Hermes 会话生效',
+    after: t('common.platforms.hermes.after', undefined, 'zh-CN'),
   },
   source: 'hermes',
   detect: () => false,
@@ -115,7 +114,7 @@ const openclaw: PlatformDescriptor = {
   status: statusOpenclaw,
   install: {
     commands: ['openclaw plugins install npm:@kioku-memory/openclaw', 'openclaw gateway restart'],
-    after: '重启网关之后生效',
+    after: t('common.platforms.openclaw.after', undefined, 'zh-CN'),
   },
   source: 'openclaw',
   detect: () => false,
@@ -132,8 +131,7 @@ const dsh: PlatformDescriptor = {
   status: statusDsh,
   install: {
     commands: ['dsh plugin --profile <profile> add github:lonelyman0108/kioku-plugins'],
-    after:
-      '<profile> 换成要用的 profile（桌面端用 desktop，CLI 用 web、tui 等各装一次），重启 dsh 生效',
+    after: t('common.platforms.dsh.after', undefined, 'zh-CN'),
   },
   detect: () => false,
   readConfig: (env: Env) => readProfile('dsh', env),
@@ -149,8 +147,7 @@ const opencode: PlatformDescriptor = {
   status: statusOpenCode,
   install: {
     commands: ['opencode'],
-    after:
-      '确认 opencode.json 的 plugin 已包含 @kioku-memory/plugin-opencode（kioku setup opencode 会写入），新开会话生效',
+    after: t('common.platforms.opencode.after', undefined, 'zh-CN'),
   },
   detect: (env: Env) => Boolean(env.OPENCODE),
   readConfig: (env: Env) => readProfile('opencode', env),
@@ -170,7 +167,7 @@ const gemini: PlatformDescriptor = {
       'git clone https://github.com/lonelyman0108/kioku-plugins',
       'gemini extensions link kioku-plugins/plugins/gemini',
     ],
-    after: '重启 Gemini CLI 生效（MCP 与停用 save_memory 已由 kioku setup gemini 配好）',
+    after: t('common.platforms.gemini.after', undefined, 'zh-CN'),
   },
   detect: (env: Env) => Boolean(env.GEMINI_CLI),
   readConfig: (env: Env) => readProfile('gemini', env),
@@ -196,7 +193,7 @@ const agy: PlatformDescriptor = {
             'git clone https://github.com/lonelyman0108/kioku-plugins',
             'mkdir -p ~/.gemini/config/plugins && cp -r kioku-plugins/plugins/agy ~/.gemini/config/plugins/kioku',
           ],
-    after: '新开会话生效（MCP 服务已由 kioku setup agy 写进 mcp_config.json）',
+    after: t('common.platforms.agy.after', undefined, 'zh-CN'),
   },
   detect: (env: Env) => Boolean(env.ANTIGRAVITY_AGENT || env.AGY_SESSION_ID),
   readConfig: (env: Env) => readProfile('agy', env),
@@ -218,7 +215,7 @@ const zcode: PlatformDescriptor = {
       'zcode plugins install kioku@kioku',
       'zcode plugins enable kioku@kioku',
     ],
-    after: '重启 ZCode 或新开会话生效（MCP 桥接已随插件内置，地址与访问密钥保存在本机配置）',
+    after: t('common.platforms.zcode.after', undefined, 'zh-CN'),
   },
   detect: (env: Env) => Boolean(env.ZCODE_SESSION_ID || env.ZCODE_PLUGIN_ROOT),
   readConfig: (env: Env) => readProfile('zcode', env),
@@ -239,8 +236,52 @@ export const PLATFORMS: Record<string, PlatformDescriptor> = {
   zcode,
 }
 
-export function platformNames(): string {
-  return Object.keys(PLATFORMS).join('、')
+const INSTALL_GUIDE_KEYS: Record<
+  string,
+  {
+    where?: 'common.platforms.claudeCode.where'
+    after:
+      | 'common.platforms.claudeCode.after'
+      | 'common.platforms.codex.after'
+      | 'common.platforms.pi.after'
+      | 'common.platforms.hermes.after'
+      | 'common.platforms.openclaw.after'
+      | 'common.platforms.dsh.after'
+      | 'common.platforms.opencode.after'
+      | 'common.platforms.gemini.after'
+      | 'common.platforms.agy.after'
+      | 'common.platforms.zcode.after'
+  }
+> = {
+  'claude-code': {
+    where: 'common.platforms.claudeCode.where',
+    after: 'common.platforms.claudeCode.after',
+  },
+  codex: { after: 'common.platforms.codex.after' },
+  pi: { after: 'common.platforms.pi.after' },
+  hermes: { after: 'common.platforms.hermes.after' },
+  openclaw: { after: 'common.platforms.openclaw.after' },
+  dsh: { after: 'common.platforms.dsh.after' },
+  opencode: { after: 'common.platforms.opencode.after' },
+  gemini: { after: 'common.platforms.gemini.after' },
+  agy: { after: 'common.platforms.agy.after' },
+  zcode: { after: 'common.platforms.zcode.after' },
+}
+
+export function getPlatformInstallGuide(id: string, locale: Locale = getLocale()): InstallGuide {
+  const base = PLATFORMS[id].install
+  const keys = INSTALL_GUIDE_KEYS[id]
+  if (!keys) return base
+  const tr = tFor(locale)
+  return {
+    ...(keys.where ? { where: tr(keys.where) } : {}),
+    commands: [...base.commands],
+    after: tr(keys.after),
+  }
+}
+
+export function platformNames(locale: Locale = getLocale()): string {
+  return Object.keys(PLATFORMS).join(tFor(locale)('common.listSeparator'))
 }
 
 // 不写平台时按环境变量认；认不出为 null

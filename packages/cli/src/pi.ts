@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
 import { userHomeOf } from './detection.ts'
 import { type JsonSettings, readSettings, readText } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -28,29 +29,34 @@ function installed(settings: JsonSettings | undefined): boolean {
 
 export async function setupPi(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out } = io
+  const t = tFor(resolveCliLocale(env))
   const profile = profileFile('pi', env)
   if (options.undo) {
-    if (options.dryRun) out.write(`${profile}：删掉\n没有写入（--dry-run）\n`)
-    else if (await removeProfile('pi', env)) out.write(`已删掉 ${profile}\n`)
-    else out.write(`${profile} 本来就没有\n`)
-    out.write(`扩展要另外卸载：pi remove ${SOURCE}\n`)
+    if (options.dryRun) {
+      out.write(
+        `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
+      )
+    } else if (await removeProfile('pi', env)) {
+      out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+    } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
+    out.write(`${t('adapters.pi.undoUninstallHint', { source: SOURCE })}\n`)
     return 0
   }
   const { url, key, saved } = await resolveTarget({ id: 'pi', name: 'pi' }, options, io)
   const same = Boolean(saved && saved.url === url && saved.key === key)
-  if (same) out.write(`${profile} 不用改\n`)
-  else out.write(`${profile}：写入服务地址与访问密钥（只给本人读写）\n`)
+  if (same) out.write(`${t('adapters.common.fileNoChange', { file: profile })}\n`)
+  else out.write(`${t('adapters.common.profileWrite', { profile })}\n`)
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
   if (!same) await writeProfile('pi', { url, key }, env)
   const { settings } = await readSettings(join(piHome(env), 'settings.json')).catch(() => ({
     settings: undefined,
   }))
-  out.write('pi 已配好，新开会话（或 /reload）生效。\n')
+  out.write(`${t('adapters.pi.setupDone')}\n`)
   if (!installed(settings) && io.hints !== false) {
-    out.write(`接下来装上扩展：pi install ${SOURCE}\n`)
+    out.write(`${t('adapters.pi.installExtensionHint', { source: SOURCE })}\n`)
   }
   return 0
 }
@@ -71,8 +77,9 @@ export async function inspectPi(
   { env, cwd }: { env: Env; cwd: string },
   { ok, warn }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const profile = await readProfile('pi', env).catch(() => null)
-  if (!profile) warn('没有 kioku setup pi 写下的地址与访问密钥，扩展不会生效：运行 kioku setup pi')
+  if (!profile) warn(t('adapters.pi.inspect.missingProfile'))
 
   // 用户级的与当前项目的设置都看：扩展可以只装在项目里，项目的 mcp.json 也盖过扩展注册的服务
   const home = piHome(env)
@@ -81,17 +88,22 @@ export async function inspectPi(
   const local = await readSettings(join(project, 'settings.json')).catch(() => ({
     settings: undefined,
   }))
-  if (installed(user.settings) || installed(local.settings)) ok('pi 里装了 kioku 的扩展')
-  else warn(`pi 里没有装 kioku 的扩展：pi install ${SOURCE}`)
+  if (installed(user.settings) || installed(local.settings))
+    ok(t('adapters.pi.inspect.extensionOk'))
+  else warn(t('adapters.pi.inspect.extensionMissing', { source: SOURCE }))
 
   const shadowing: string[] = []
   for (const file of [join(home, 'mcp.json'), join(project, 'mcp.json')]) {
     if (await namesKioku(file)) shadowing.push(file)
   }
   if (shadowing.length) {
-    warn(`${shadowing.join('、')} 里有一个叫 kioku 的 MCP 服务，它会盖过扩展注册的那个：去掉它`)
-  } else ok('MCP 服务由扩展在会话开始时注册')
-  ok('pi 没有自带的长期记忆要停用')
+    warn(
+      t('adapters.pi.inspect.mcpShadowing', {
+        files: shadowing.join(t('adapters.common.listSeparator')),
+      }),
+    )
+  } else ok(t('adapters.pi.inspect.mcpRegistered'))
+  ok(t('adapters.pi.inspect.noBuiltinMemory'))
 }
 
 // 给向导的面板：扩展装没装（用户级或当前项目里），pi 没有自带的长期记忆

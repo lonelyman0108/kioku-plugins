@@ -372,4 +372,43 @@ describe('kioku doctor openclaw', () => {
     const installedByPath = await run(doctor, ['openclaw'])
     expect(installedByPath.text).toContain('✓ OpenClaw 里装了 kioku 的插件')
   })
+
+  it('setup / doctor / undo 支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    const cases = [
+      {
+        locale: 'zh-CN',
+        setupDone: 'OpenClaw 已配好',
+        docOk: 'OpenClaw 的记忆槽位选的是 kioku',
+        undoHint: '插件要另外卸载：openclaw plugins uninstall kioku',
+      },
+      {
+        locale: 'zh-TW',
+        setupDone: 'OpenClaw 已設定完成',
+        docOk: 'OpenClaw 的記憶槽位選擇的是 kioku',
+        undoHint: '外掛須另外解除安裝：openclaw plugins uninstall kioku',
+      },
+      {
+        locale: 'en',
+        setupDone: 'OpenClaw configured',
+        docOk: 'OpenClaw memory slot is set to kioku',
+        undoHint: 'Uninstall the plugin separately: openclaw plugins uninstall kioku',
+      },
+    ]
+
+    for (const item of cases) {
+      env = { ...env, KIOKU_LANG: item.locale }
+      const s = await run(setup, ['openclaw', '--server-url', base])
+      expect(s.code).toBe(0)
+      expect(s.text).toContain(item.setupDone)
+      expect(s.text).not.toContain(KEY)
+
+      const d = await run(doctor, ['openclaw'])
+      expect(d.code).toBe(0)
+      expect(d.text).toContain(item.docOk)
+
+      const u = await run(setup, ['openclaw', '--undo'])
+      expect(u.code).toBe(0)
+      expect(u.text).toContain(item.undoHint)
+    }
+  })
 })

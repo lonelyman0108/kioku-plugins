@@ -48,6 +48,12 @@ function run(event, input, options = {}) {
   }
   delete env.CLAUDE_PLUGIN_OPTION_SERVER_URL
   delete env.CLAUDE_PLUGIN_OPTION_API_KEY
+  delete env.KIOKU_LANG
+  delete env.KIOKU_LOCALE
+  delete env.LC_ALL
+  delete env.LC_MESSAGES
+  delete env.LANG
+  if (options.lang) env.KIOKU_LANG = options.lang
   if (options.configured !== false) {
     env.CLAUDE_PLUGIN_OPTION_SERVER_URL = options.url ?? `${base}/`
     env.CLAUDE_PLUGIN_OPTION_API_KEY = options.key ?? 'kioku_test_key'
@@ -415,5 +421,40 @@ describe('Claude Code 钩子转发', () => {
         cleanup()
       }
     })
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言提示、错误日志与 Accept-Language 请求头', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        notConfigured: 'Kioku 插件尚未配置服务地址和访问密钥',
+        badKeyStderr: 'Kioku session.start 未生效：访问密钥的格式不对',
+      },
+      {
+        lang: 'zh-TW',
+        notConfigured: 'Kioku 外掛尚未設定服務位址與存取金鑰',
+        badKeyStderr: 'Kioku session.start 未生效：存取金鑰的格式不對',
+      },
+      {
+        lang: 'en',
+        notConfigured: 'Kioku plugin is not configured with a server URL and API key',
+        badKeyStderr: 'Kioku session.start inactive: Invalid API key format',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      const missing = await run('session.start', {}, { configured: false, lang: item.lang })
+      expect(JSON.parse(missing.stdout).hookSpecificOutput.additionalContext).toContain(
+        item.notConfigured,
+      )
+
+      const badKey = await run('session.start', {}, { key: 'bad key', lang: item.lang })
+      expect(badKey.stderr).toContain(item.badKeyStderr)
+      expect(badKey.stdout + badKey.stderr).not.toContain('bad key')
+
+      await run('session.start', { session_id: 's-lang' }, { lang: item.lang })
+      expect(requests[0].headers['accept-language']).toBe(item.lang)
+    }
   })
 })

@@ -1,7 +1,7 @@
 {
   "id": "kioku",
   "name": "Kioku",
-  "description": "Kioku 长期记忆：启动加载、每轮召回、会话摘要与记忆工具",
+  "description": "Kioku long-term memory: boot context, per-turn recall, session summaries, and memory tools",
   "kind": "memory",
   "contracts": {
     "tools": [

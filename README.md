@@ -3,8 +3,12 @@
 <h1 align="center">kioku-plugins</h1>
 
 <p align="center">
-<b>一处记忆，各处想起。</b><br>
-<a href="https://github.com/lonelyman0108/kioku">Kioku</a> 的客户端插件与 <code>kioku</code> 命令行
+<b>Remember once, recall everywhere.</b><br>
+Client plugins and the <code>kioku</code> CLI for <a href="https://github.com/lonelyman0108/kioku">Kioku</a>
+</p>
+
+<p align="center">
+English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a>
 </p>
 
 <p align="center">
@@ -13,107 +17,132 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2A2B26?style=flat-square" alt="Apache-2.0"></a>
 </p>
 
-## 一条命令接入
+## One-Command Setup
 
 ```bash
 npx @kioku-memory/cli
 ```
 
-在终端里不带参数运行打开全屏客户端管理控制台（左客户端列表 + 右接入/权限/诊断详情，单键发起批量接入、插件安装、诊断与本地迁移；`TERM=dumb` 自动回退到流式向导）：先扫描本机已安装客户端并异步校验服务端连接，几个平台一起接入时浏览器里只确认一次，确认后自动写入配置、停用自带长期记忆、尝试自动安装对应插件并执行 `whoami` + MCP 工具清单握手验证，本地记忆可顺带迁入。尚未部署服务端时可直接在本机用 Docker 启动一套实例（`kioku local up`），记忆编辑、托管凭据与访问密钥管理可在控制台内按 `o` 打开网页管理界面。需要 Node 20.12 以上（命令行内置界面完全零外部依赖）。
+Running `kioku` with no arguments in a terminal opens the full-screen interactive client console (client list on the left, connection/permissions/diagnostics details on the right, with single-key actions for batch onboarding, plugin installation, diagnostics, local memory migration, and `L` to switch language; falls back automatically to a linear wizard when `TERM=dumb`). It scans installed AI clients on the machine, asynchronously checks the Kioku server, authorizes multiple clients with a single browser confirmation, writes local configs, disables built-in long-term memory, attempts automatic plugin installation, runs a `whoami` + MCP tool-list handshake, and offers to import existing local memories. If no server is deployed yet, launch a local Docker instance directly (`kioku local up`), and press `o` inside the console to open the Kioku web console for memory editing, managed credentials, and access keys. Requires Node.js 20.12 or later (zero external runtime dependencies).
 
-只接特定平台、或非交互使用：
+Connect specific clients or run non-interactively:
 
 ```bash
 npx @kioku-memory/cli connect claude-code codex --server-url https://kioku.example.com
 npx @kioku-memory/cli login codex --server-url https://kioku.example.com
-KIOKU_API_KEY_CODEX=… KIOKU_API_KEY_PI=… npx @kioku-memory/cli install --platforms codex,pi --server-url https://kioku.example.com -y
+KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --platforms codex,pi --server-url https://kioku.example.com -y
 ```
 
-`connect` 与 `login` 覆盖全部客户端：`claude-code`、`codex`、`gemini`、`agy`、`opencode`、`pi`、`hermes`、`openclaw`、`dsh`、`zcode`。其中 Claude Code 支持在终端通过 `kioku connect claude-code` 自动写入 `~/.config/kioku/claude-code.json`，也可直接在 `/plugin` 选项中填写（`/plugin` 选项优先，留空时钩子与 `mcp-stdio.mjs` 自动回退读取本机配置文件）。
+`connect` and `login` support all 10 clients: `claude-code`, `codex`, `gemini`, `agy`, `opencode`, `pi`, `hermes`, `openclaw`, `dsh`, and `zcode`. For Claude Code, `kioku connect claude-code` writes `~/.config/kioku/claude-code.json` automatically; values configured in `/plugin` take precedence, and hooks plus `mcp-stdio.mjs` fall back to the local config file when `/plugin` fields are left blank.
 
-## 平台
+## Supported Platforms
 
-| 平台 | 形态 | 启动加载 | 每轮召回 | 会话摘要 | 记忆工具 |
+| Platform | Integration | Boot Context | Per-Turn Recall | Session Summaries | Memory Tools |
 |---|---|:-:|:-:|:-:|:-:|
-| [Claude Code](plugins/claude-code/README.md) | 插件市场 | ● | ● | ● | MCP |
-| [Codex](plugins/codex/README.md) | 插件市场 | ● | ● | ● | MCP |
-| [Gemini CLI](plugins/gemini/README.md) | 扩展 | ● | ● | ● | MCP |
-| [Antigravity](plugins/agy/README.md) | 插件 | ● | ● | ● | MCP |
-| [OpenCode](plugins/opencode/README.md) | npm 插件 | ● | ● | ● | MCP |
-| [pi](plugins/pi/README.md) | 扩展 | ● | ● | ● | MCP |
-| [Hermes](plugins/hermes/README.md) | 记忆提供方 | ● | ● | ● | ● |
-| [OpenClaw](plugins/openclaw/README.md) | 记忆槽位 | ● | ● | ● | ● |
-| [DeepSeek Harness](plugins/dsh/README.md) | 生命周期插件 | ● | ● | ● | MCP |
-| [ZCode](plugins/zcode/README.md) | 插件市场 | ● | ● | ● | MCP |
+| [Claude Code](plugins/claude-code/README.md) | Plugin marketplace | ● | ● | ● | MCP |
+| [Codex](plugins/codex/README.md) | Plugin marketplace | ● | ● | ● | MCP |
+| [Gemini CLI](plugins/gemini/README.md) | Extension | ● | ● | ● | MCP |
+| [Antigravity](plugins/agy/README.md) | Plugin | ● | ● | ● | MCP |
+| [OpenCode](plugins/opencode/README.md) | npm plugin | ● | ● | ● | MCP |
+| [pi](plugins/pi/README.md) | Extension | ● | ● | ● | MCP |
+| [Hermes](plugins/hermes/README.md) | Memory provider | ● | ● | ● | ● |
+| [OpenClaw](plugins/openclaw/README.md) | Memory slot | ● | ● | ● | ● |
+| [DeepSeek Harness](plugins/dsh/README.md) | Lifecycle plugin | ● | ● | ● | MCP |
+| [ZCode](plugins/zcode/README.md) | Plugin marketplace | ● | ● | ● | MCP |
 
-Hermes 与 OpenClaw 只在本机入口的会话里生效。各插件的配置见各自的 README。
+Hermes and OpenClaw activate only on local entry points. See each plugin's README for platform-specific setup and behavior.
 
 <details>
-<summary>各平台的安装步骤</summary>
+<summary>Per-platform installation steps</summary>
 
-- **Claude Code**：`/plugin install kioku --marketplace lonelyman0108/kioku-plugins`，在 `/plugin` 里填地址与访问密钥。之前从 kioku 仓库添加过插件市场的，先 `/plugin marketplace remove kioku` 再添加本仓库。
-- **Codex**：`kioku login codex` → `codex plugin marketplace add lonelyman0108/kioku-plugins` → `codex plugin add kioku@kioku` → 在 `/hooks` 里信任钩子。
-- **Gemini CLI**：`kioku login gemini` → `git clone https://github.com/lonelyman0108/kioku-plugins` → `gemini extensions link kioku-plugins/plugins/gemini` → 重启 Gemini CLI。
-- **Antigravity**：`kioku login agy` → `git clone https://github.com/lonelyman0108/kioku-plugins` → `mkdir -p ~/.gemini/config/plugins && cp -r kioku-plugins/plugins/agy ~/.gemini/config/plugins/kioku` → 新开会话。
-- **OpenCode**：`kioku login opencode` → 打开 `opencode`，确认 `~/.config/opencode/opencode.json` 的 `plugin` 里已有 `@kioku-memory/plugin-opencode`。
-- **pi**：`kioku login pi` → `pi install git:github.com/lonelyman0108/kioku-plugins`。
-- **Hermes**：`kioku login hermes` → `hermes plugins install lonelyman0108/kioku-plugins/plugins/hermes --enable`。
-- **OpenClaw**：`kioku login openclaw` → `openclaw plugins install npm:@kioku-memory/openclaw` → 重启网关。
-- **DeepSeek Harness**：`kioku login dsh` → `dsh plugin --profile <profile> add github:lonelyman0108/kioku-plugins` → 重启 dsh。
-- **ZCode**：`kioku connect zcode`（或手动 `kioku login zcode` → `zcode plugins marketplace add <插件目录>` → `zcode plugins install kioku@kioku` → `zcode plugins enable kioku@kioku`）。
+- **Claude Code**: `/plugin install kioku --marketplace lonelyman0108/kioku-plugins`, then configure the server URL and access key in `/plugin` (or run `kioku connect claude-code`). If the marketplace was previously added from the main `kioku` repository, run `/plugin marketplace remove kioku` first.
+- **Codex**: `kioku login codex` → `codex plugin marketplace add lonelyman0108/kioku-plugins` → `codex plugin add kioku@kioku` → trust the hooks in `/hooks`.
+- **Gemini CLI**: `kioku login gemini` → `git clone https://github.com/lonelyman0108/kioku-plugins` → `gemini extensions link kioku-plugins/plugins/gemini` → restart Gemini CLI.
+- **Antigravity**: `kioku login agy` → `git clone https://github.com/lonelyman0108/kioku-plugins` → `mkdir -p ~/.gemini/config/plugins && cp -r kioku-plugins/plugins/agy ~/.gemini/config/plugins/kioku` → start a new session.
+- **OpenCode**: `kioku login opencode` → open `opencode` and verify `@kioku-memory/plugin-opencode` is listed in `plugin` inside `~/.config/opencode/opencode.json`.
+- **pi**: `kioku login pi` → `pi install git:github.com/lonelyman0108/kioku-plugins`.
+- **Hermes**: `kioku login hermes` → `hermes plugins install lonelyman0108/kioku-plugins/plugins/hermes --enable`.
+- **OpenClaw**: `kioku login openclaw` → `openclaw plugins install npm:@kioku-memory/openclaw` → restart the gateway.
+- **DeepSeek Harness**: `kioku login dsh` → `dsh plugin --profile <profile> add github:lonelyman0108/kioku-plugins` → restart `dsh`.
+- **ZCode**: `kioku connect zcode` (or manually: `kioku login zcode` → `zcode plugins marketplace add <plugin-dir>` → `zcode plugins install kioku@kioku` → `zcode plugins enable kioku@kioku`).
 
-`kioku` 即 `npx @kioku-memory/cli`，也可以 `npm install -g @kioku-memory/cli`。不想走浏览器授权时用 `kioku setup <平台>` 手动填访问密钥。
+`kioku` refers to `npx @kioku-memory/cli`, or install globally with `npm install -g @kioku-memory/cli`. To configure an access key manually without browser authorization, use `kioku setup <platform>`.
 
 </details>
 
-## 命令行
+## CLI Commands
 
-| 子命令 | 作用 |
+| Command | Description |
 |---|---|
-| `kioku`（不带参数） | 交互式控制台：扫描现状、一键接入、诊断检查与本地迁移 |
-| `kioku status [--json]` | 只读查看服务端状态与本机各客户端接入概况 |
-| `kioku connect [平台…]` | 一站式接入：浏览器授权、停用自带记忆、自动装插件与 MCP 握手验证 |
-| `kioku disconnect <平台>` | 断开接入、恢复自带记忆并安全清理托管安装的插件 |
-| `kioku upgrade [平台…]` | 更新已安装插件并刷新本机 MCP 工具清单缓存 |
-| `kioku migrate [平台…]` | 识别并迁移旧插件市场来源、过旧插件、旧工具清单缓存与失效访问密钥 |
-| `kioku doctor [平台] [--all] [--json]` | 诊断服务地址、访问密钥权限与各客户端配置 |
-| `kioku boot` | 预览启动加载内容（当前终端透镜对应的常驻记忆与近期会话摘要） |
-| `kioku search <查询>` | 日常记忆检索（混合检索召回候选，交互终端可展开详情） |
-| `kioku get <短ID或标题>` | 按短 ID（`m-xxxxxx`）或精确标题读取单条记忆正文、场景标签、双链与凭据引用状态 |
-| `kioku ls [分组维度]` | 按项目（`project`）、环境（`env`）、场域（`realm`）、客户端（`runtime`）、主题（`topic`）或类型（`kind`）分组浏览可见记忆 |
-| `kioku add [标题]` | 写入新记忆（支持 `--env`、`--realm`、`--project`、`--runtime`、`--topic`、`--pinned`、`--disclosure`、`--valid-to` 与管道输入） |
-| `kioku edit <短ID或标题>` | 交互或流式修改现有记忆标题、正文、场景标签、常驻状态或有效期 |
-| `kioku delete <短ID或标题>` | 软删除现有记忆至回收站（别名 `kioku rm`） |
-| `kioku local [up\|down\|status\|logs]` | 使用 Docker Compose 管理本机 Kioku 服务 |
-| `kioku open` | 在默认浏览器中打开 Kioku 管理界面 |
-| `kioku login <平台>` | 浏览器授权签发访问密钥并写好本机配置 |
-| `kioku setup <平台>` | 停用平台自带长期记忆，手动填写服务地址与访问密钥 |
-| `kioku install --platforms <平台,…>` | 几个平台一起接入，访问密钥从环境变量读（给脚本用） |
-| `kioku clean [平台]` | 检测并卸载冲突的记忆工具（Lore 及常见记忆 MCP） |
-| `kioku import --from <来源>` | 把平台本地的长期记忆迁进 Kioku |
-| `kioku run -e 变量=<标识>[#<字段>] -- <命令>` | 取凭据的值放进环境变量交给命令，agent 无法读取明文 |
+| `kioku` (no arguments) | Interactive full-screen console: inspect clients, batch connect, run diagnostics, switch language (`L`), and import local memories |
+| `kioku status [--json]` | Read-only overview of Kioku server health and local client connections |
+| `kioku connect [platforms...]` | One-stop onboarding: browser authorization, disable built-in memory, install plugin, and verify MCP handshake |
+| `kioku disconnect <platform>` | Disconnect a client, restore built-in memory, and safely remove managed plugin files |
+| `kioku upgrade [platforms...]` | Upgrade installed plugins and refresh local MCP tool-list caches |
+| `kioku migrate [platforms...]` | Detect and migrate legacy plugin marketplaces, outdated plugins, stale tool caches, and invalid access keys |
+| `kioku doctor [platform] [--all] [--json]` | Diagnose server URL, access key permissions, client configs, and conflicting tools |
+| `kioku boot` | Preview startup boot context (pinned memories and recent session summaries for the active lens) |
+| `kioku search <query>` | Search memories with hybrid recall (expand details interactively or output `--json`) |
+| `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, including scene tags, links, and credential references |
+| `kioku ls [group-by]` | Browse visible memories grouped by `topic`, `project`, `env`, `realm`, `runtime`, or `kind` |
+| `kioku add [title]` | Create a memory (`--env`, `--realm`, `--project`, `--runtime`, `--topic`, `--pinned`, `--disclosure`, `--valid-to`, and stdin pipe) |
+| `kioku edit <id-or-title>` | Update a memory's title, body, scene tags, pinned state, or expiration |
+| `kioku delete <id-or-title>` | Soft-delete a memory to the trash (alias: `kioku rm`) |
+| `kioku cred ls` | List visible managed credentials, field schemas, and allowed realms (metadata only, no secret values) |
+| `kioku cred set <slug>` | Create or partially update an encrypted managed credential (5 templates, multi-field, stdin pipe, or interactive prompts) |
+| `kioku run -e VAR=<slug>[#<field>] -- <cmd>` | Resolve credentials into environment variables for a command without exposing plaintext to the agent |
+| `kioku lang [en\|zh-CN\|zh-TW\|auto]` | View or persist the display language for the CLI and plugins |
+| `kioku local [up\|down\|status\|logs]` | Manage a local Kioku instance with Docker Compose |
+| `kioku open` | Open the Kioku web console in the default browser |
+| `kioku login <platform>` | Issue an access key via browser authorization and write local client config |
+| `kioku setup <platform>` | Disable built-in long-term memory and configure server URL and access key manually |
+| `kioku install --platforms <list>` | Batch-configure multiple clients using environment variables (for scripts) |
+| `kioku clean [platform]` | Detect and remove conflicting memory tools (Lore and common memory MCP servers) |
+| `kioku import --from <source>` | Import existing local long-term memories from supported clients into Kioku |
 
-完整说明见 [命令行](packages/cli/README.md)。Claude Code 插件自带凭据取值与生命周期脚本；日常与全功能命令行推荐 `npx @kioku-memory/cli` 或全局安装 `@kioku-memory/cli`。
+Full CLI reference: [packages/cli/README.md](packages/cli/README.md). Plugin bundles such as Claude Code ship a minimal `packages/core` runtime for hooks and `kioku run`; install or run `@kioku-memory/cli` for the full interactive console and management commands.
 
-## 从旧版升级
+## Language & Internationalization
 
-- 新版 Kioku 采用单人扁平模型（接口代际 `api: 3`）与 9 个 MCP 工具（`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。已有旧库数据或 Lore 备份可在管理界面「设置 → 账号与数据」按两步引导导入。
-- 服务端升级完成后，在终端运行 `npx @kioku-memory/cli migrate`（或在交互控制台按 `M`）：自动清理旧插件市场来源与包含已移除工具的旧工具清单缓存、更新插件、在浏览器内批量重新授权并用 `kioku doctor` 验证。
-- 若服务端接口代际旧于当前命令行，新版命令行会明确提示先升级服务端。
+The `kioku` CLI, interactive TUI, and all client plugins (Node.js and Python Hermes) support **English (`en`)**, **Simplified Chinese (`zh-CN`)**, and **Traditional Chinese (`zh-TW`)**, and forward `Accept-Language` to the Kioku server so server-side responses match the active language.
 
-## 设计取向
+```bash
+kioku lang en                 # Persist English in ~/.config/kioku/config.json
+kioku lang zh-CN              # Persist Simplified Chinese
+kioku lang zh-TW              # Persist Traditional Chinese
+kioku lang auto               # Follow the system locale automatically
+kioku --lang en status        # Override language for a single invocation
+KIOKU_LANG=zh-TW kioku doctor # Override via environment variable
+```
 
-插件只转发，不含记忆逻辑与提示词：召回怎么排、启动加载放什么、使用指引怎么写，都以 Kioku 为准，升级服务端就生效。
+Inside the interactive console (`kioku`), press `L` to open the language switcher and save the preference immediately.
 
-## 开发
+Resolution order (highest priority first):
+
+1. `--lang <locale>` / `--locale <locale>` CLI flag
+2. `KIOKU_LANG` / `KIOKU_LOCALE` environment variable
+3. Saved `locale` preference in `~/.config/kioku/config.json` (respecting `KIOKU_CONFIG_DIR` / `XDG_CONFIG_HOME`)
+4. System environment (`LC_ALL`, `LC_MESSAGES`, `LANG`, or OS locale; defaults to `en` when unrecognized)
+
+## Upgrading from Earlier Versions
+
+- Current Kioku uses a single-user flat memory architecture (`api: 3`) with 9 MCP tools (`kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`). Legacy backups or Lore exports can be imported through the two-step workflow in the Kioku web console under **Settings → Account & Data**.
+- After upgrading the Kioku server, run `npx @kioku-memory/cli migrate` (or press `M` in the interactive console) to remove legacy plugin marketplace entries and stale tool-list caches, update plugins, re-authorize in the browser, and verify with `kioku doctor`.
+- If the server API generation is older than the CLI, `kioku` detects the mismatch and prompts to upgrade the server first.
+
+## Design Philosophy
+
+Plugins are thin forwarders with no local memory logic or hardcoded prompts. Recall ranking, boot compilation, and usage guidance live on the Kioku server, so upgrading the server updates behavior across every client without reinstalling plugins.
+
+## Development
 
 ```bash
 scripts/bootstrap.sh && pnpm install
-scripts/check.sh              # 门禁，与 CI 一致
+scripts/check.sh              # Gate checks (identical to CI)
 ```
 
-需要 Node 22、pnpm 与 uv。Hermes 记忆提供方在 `plugins/hermes` 目录里运行 `uv run pytest`。规范见 [CONTRIBUTING.md](CONTRIBUTING.md)、[AGENTS.md](AGENTS.md)，文档索引见 [docs/README.md](docs/README.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+Requires Node.js 22, pnpm, and uv. Run Python tests for the Hermes memory provider in `plugins/hermes` with `uv run pytest`. See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [docs/README.md](docs/README.md), and [CHANGELOG.md](CHANGELOG.md).
 
-## 许可证
+## License
 
-[Apache-2.0](LICENSE)，第三方声明见 [NOTICE](NOTICE)。
+[Apache-2.0](LICENSE). Third-party attributions are listed in [NOTICE](NOTICE).

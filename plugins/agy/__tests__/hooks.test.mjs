@@ -12,12 +12,14 @@ const KEY = 'kioku_test_key'
 let server
 let base
 let events = []
+let headersList = []
 beforeAll(async () => {
   server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
     events.push(body)
+    headersList.push(req.headers)
     res.writeHead(200, { 'content-type': 'application/json' })
     const text =
       body.event === 'session.start'
@@ -43,6 +45,7 @@ let dir
 let env
 beforeEach(() => {
   events = []
+  headersList = []
   dir = mkdtempSync(join(tmpdir(), 'kioku-agy-hook-'))
   env = { KIOKU_CONFIG_DIR: dir, PLUGIN_DATA: dir }
   writeFileSync(join(dir, 'agy.json'), JSON.stringify({ serverUrl: base, apiKey: KEY }))
@@ -160,5 +163,46 @@ describe('Antigravity Kioku 钩子', () => {
       user: '查网关端口',
       reply: '在 18920 端口。',
     })
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言提示、错误与 Accept-Language 请求头', async () => {
+    const emptyDir = mkdtempSync(join(tmpdir(), 'kioku-agy-lang-'))
+    try {
+      const cases = [
+        {
+          lang: 'zh-CN',
+          notConfigured: 'Kioku 插件尚未配置服务地址和访问密钥',
+          unknownEvent: '未知事件 bogus',
+        },
+        {
+          lang: 'zh-TW',
+          notConfigured: 'Kioku 外掛尚未設定服務位址與存取金鑰',
+          unknownEvent: '未知事件 bogus',
+        },
+        {
+          lang: 'en',
+          notConfigured: 'Kioku plugin is not configured with a server URL and API key',
+          unknownEvent: 'Unknown event bogus',
+        },
+      ]
+      for (const item of cases) {
+        headersList = []
+        await forwardAgyEvent('session.start', '{}', { ...env, KIOKU_LANG: item.lang })
+        expect(headersList[0]['accept-language']).toBe(item.lang)
+
+        const hint = await forwardAgyEvent('session.start', '{}', {
+          KIOKU_CONFIG_DIR: emptyDir,
+          PLUGIN_DATA: emptyDir,
+          KIOKU_LANG: item.lang,
+        })
+        expect(hint.injectSteps[0].systemMessage.systemMessage).toContain(item.notConfigured)
+
+        await expect(
+          forwardAgyEvent('bogus', '{}', { ...env, KIOKU_LANG: item.lang }),
+        ).rejects.toThrow(item.unknownEvent)
+      }
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true })
+    }
   })
 })

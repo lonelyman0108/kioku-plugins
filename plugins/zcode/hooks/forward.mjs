@@ -20,6 +20,7 @@ import {
 import { join } from 'node:path'
 
 import { failureText, KiokuFailure } from '../lib/http.mjs'
+import { detectLocale, tCore } from '../lib/i18n.mjs'
 import {
   clip,
   contextOf,
@@ -44,8 +45,10 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const PENDING_PREFIX = 'turn.'
 const PENDING_MAX_AGE = 24 * 60 * 60 * 1000
 const TRANSCRIPT_TAIL = 2 * 1024 * 1024
-const SETUP_HINT =
-  '运行 kioku login zcode 配置（没有 kioku 命令时用 npx @kioku-memory/cli login zcode）'
+
+function setupHint(locale) {
+  return tCore('plugin.loginHintConfigure', { platform: 'zcode' }, locale)
+}
 
 function pickString(value) {
   return typeof value === 'string' ? value.trim() : ''
@@ -251,13 +254,13 @@ function resolveEvent(argEvent, input) {
   return NATIVE_TO_EVENT[nativeName] ?? ''
 }
 
-function noticeOf(err) {
-  return `Kioku 插件的配置无法使用，长期记忆不可用：${err.message}。${SETUP_HINT}。`
+function noticeOf(err, locale) {
+  return tCore('plugin.misconfigured', { reason: err.message, hint: setupHint(locale) }, locale)
 }
 
 let resolvedEvent = process.argv[2] ?? ''
 
-async function main(argEvent) {
+async function main(argEvent, locale) {
   const env = process.env
   let input = {}
   try {
@@ -271,19 +274,19 @@ async function main(argEvent) {
   const event = resolveEvent(argEvent, input)
   resolvedEvent = event
   const timeout = TIMEOUTS[event]
-  if (!timeout) throw new KiokuFailure(`未知事件 ${event}`)
+  if (!timeout) throw new KiokuFailure(tCore('plugin.unknownEvent', { event }, locale))
 
   if (event !== 'turn.end') await sweepPending(env)
 
   let profile
   try {
-    profile = await readProfile('zcode', env)
+    profile = await readProfile('zcode', env, locale)
   } catch (err) {
     throw err instanceof KiokuFailure ? new Misconfigured(err.message, 'profile') : err
   }
   if (!profile) {
     if (event === 'session.start') {
-      writeContext(event, `Kioku 插件尚未配置服务地址和访问密钥，长期记忆不可用：${SETUP_HINT}。`)
+      writeContext(event, tCore('plugin.notConfigured', { hint: setupHint(locale) }, locale))
     }
     return
   }
@@ -317,7 +320,7 @@ async function main(argEvent) {
     if (Object.keys(project).length) body.project = project
     body.user = clip(user, MAX_PROMPT)
     body.reply = clip(reply, MAX_REPLY)
-    await postEvent(base, key, body, timeout)
+    await postEvent(base, key, body, timeout, undefined, locale)
     return
   }
 
@@ -329,7 +332,7 @@ async function main(argEvent) {
     await savePending(env, rawSessionId, turnId, body.prompt, detectedProject).catch(() => {})
   }
 
-  const res = await postEvent(base, key, body, timeout)
+  const res = await postEvent(base, key, body, timeout, undefined, locale)
   const { hostOutput } = await res.json()
   writeContext(event, contextOf(hostOutput))
 }
@@ -341,10 +344,13 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 const argEvent = process.argv[2]
-main(argEvent).catch((err) => {
+const locale = detectLocale(process.env)
+main(argEvent, locale).catch((err) => {
   const activeEvent = resolvedEvent || argEvent || ''
   if (activeEvent === 'session.start' && err instanceof Misconfigured) {
-    writeContext(activeEvent, noticeOf(err))
+    writeContext(activeEvent, noticeOf(err, locale))
   }
-  process.stderr.write(`Kioku ${activeEvent} 未生效：${failureText(err)}\n`)
+  process.stderr.write(
+    `${tCore('plugin.hookInactive', { event: activeEvent, reason: failureText(err, locale) }, locale)}\n`,
+  )
 })

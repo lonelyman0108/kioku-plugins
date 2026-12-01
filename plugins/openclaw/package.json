@@ -1,7 +1,7 @@
 {
   "name": "@kioku-memory/openclaw",
   "version": "0.6.1",
-  "description": "OpenClaw 的 Kioku 记忆插件：启动加载、每轮召回、会话摘要与记忆工具",
+  "description": "Kioku memory plugin for OpenClaw: boot context, per-turn recall, session summaries, and memory tools",
   "license": "Apache-2.0",
   "homepage": "https://github.com/lonelyman0108/kioku-plugins/tree/main/plugins/openclaw",
   "repository": {

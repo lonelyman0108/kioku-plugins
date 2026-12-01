@@ -9,10 +9,11 @@ import { join } from 'node:path'
 import {
   SUPPORTED_API,
   ServerMismatch,
-  UNAVAILABLE_TEXT,
+  callMcp,
   explained,
   generationProblem,
   probeServer,
+  unavailableText,
 } from '../api.ts'
 import {
   DATABASE_UNAVAILABLE_CODE,
@@ -24,10 +25,18 @@ import {
   fetchFailure,
   isRedirect,
   launch,
-  mcpCall,
   plain,
   redirectError,
 } from '../core.ts'
+import {
+  SUPPORTED_LOCALES,
+  acceptLanguageHeader,
+  getLocale,
+  resolveCliLocale,
+  t,
+  tFor,
+  type Locale,
+} from '../i18n/index.ts'
 import { isInteractiveTty, resolveIdentity } from '../identity.ts'
 import { isCancel, loadPrompts } from '../prompts.ts'
 import type { Env, Reader, TargetConfig, Writer } from '../types.ts'
@@ -40,32 +49,63 @@ const STDIN_MAX_BYTES = 256 * 1024
 const GROUP_BY_VALUES = ['topic', 'project', 'env', 'realm', 'runtime', 'kind'] as const
 export type BrowseGroupBy = (typeof GROUP_BY_VALUES)[number]
 
-const GROUP_BY_ALIASES: Record<string, BrowseGroupBy> = {
-  topic: 'topic',
-  主题: 'topic',
-  project: 'project',
-  项目: 'project',
-  env: 'env',
-  环境: 'env',
-  realm: 'realm',
-  场域: 'realm',
-  runtime: 'runtime',
-  客户端: 'runtime',
-  kind: 'kind',
-  类型: 'kind',
+function buildGroupByAliases(): Record<string, BrowseGroupBy> {
+  const aliases: Record<string, BrowseGroupBy> = {}
+  for (const dim of GROUP_BY_VALUES) {
+    aliases[dim] = dim
+    for (const loc of SUPPORTED_LOCALES) {
+      const localized = t(`commands.memory.dim.${dim}`, undefined, loc).trim()
+      if (localized) {
+        aliases[localized] = dim
+        aliases[localized.toLowerCase()] = dim
+      }
+    }
+  }
+  return aliases
 }
 
-const ENTRY_KIND_ALIASES: Record<string, 'entry' | 'episode'> = {
-  entry: 'entry',
-  正式记忆: 'entry',
-  episode: 'episode',
-  会话摘要: 'episode',
+function buildEntryKindAliases(): Record<string, 'entry' | 'episode'> {
+  const aliases: Record<string, 'entry' | 'episode'> = {
+    entry: 'entry',
+    episode: 'episode',
+  }
+  for (const loc of SUPPORTED_LOCALES) {
+    const entryText = t('commands.memory.kind.entry', undefined, loc).trim()
+    const epText = t('commands.memory.kind.episode', undefined, loc).trim()
+    const epAlt = t('commands.memory.kind.episodeAlt', undefined, loc).trim()
+    if (entryText) {
+      aliases[entryText] = 'entry'
+      aliases[entryText.toLowerCase()] = 'entry'
+    }
+    if (epText) {
+      aliases[epText] = 'episode'
+      aliases[epText.toLowerCase()] = 'episode'
+    }
+    if (epAlt) {
+      aliases[epAlt] = 'episode'
+      aliases[epAlt.toLowerCase()] = 'episode'
+    }
+  }
+  return aliases
 }
 
-const VIA_LABELS: Record<string, string> = {
-  semantic: '语义',
-  fulltext: '全文',
-  link: '双链',
+const GROUP_BY_ALIASES = buildGroupByAliases()
+const ENTRY_KIND_ALIASES = buildEntryKindAliases()
+
+function isClearToken(trimmed: string, includeNullAndNone = false): boolean {
+  if (trimmed === '' || trimmed === 'clear') return true
+  if (includeNullAndNone && (trimmed === 'null' || trimmed === 'none')) return true
+  return SUPPORTED_LOCALES.some(
+    (loc) => trimmed === t('commands.memory.clearKeyword', undefined, loc),
+  )
+}
+
+function viaLabel(via: string, locale: Locale): string {
+  const tr = tFor(locale)
+  if (via === 'semantic') return tr('commands.memory.via.semantic')
+  if (via === 'fulltext') return tr('commands.memory.via.fulltext')
+  if (via === 'link') return tr('commands.memory.via.link')
+  return plain(via)
 }
 
 const SCENE_SLUG_RE = /^[a-z0-9._\-\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{1,64}$/
@@ -229,34 +269,43 @@ function maskKeyText(raw: unknown, key: string): string {
   return plain(masked)
 }
 
-function validateTopicTag(raw: string): string {
+function validateTopicTag(raw: string, locale: Locale): string {
+  const tr = tFor(locale)
   const clean = raw.trim().toLowerCase()
-  if (!clean) throw new UsageError('--topic 后面要写主题标签')
+  if (!clean) throw new UsageError(tr('commands.memory.missingTopic'))
   if (
     /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]/u.test(clean) ||
     clean.length > 64 ||
     clean.includes('{{cred:')
   ) {
-    throw new UsageError(`主题标签格式不对：${raw.trim()}`)
+    throw new UsageError(tr('commands.memory.invalidTopic', { value: raw.trim() }))
   }
   return clean
 }
 
-function parseTopicInput(raw: string, into: string[], allowClear = false): void {
+function parseTopicInput(
+  raw: string,
+  into: string[],
+  allowClear = false,
+  locale: Locale = getLocale(),
+): void {
   const trimmed = raw.trim()
-  if (allowClear && (trimmed === '' || trimmed === 'clear' || trimmed === '清除')) return
+  if (allowClear && isClearToken(trimmed)) return
   for (const part of raw.split(',')) {
     if (!part.trim()) continue
-    const clean = validateTopicTag(part)
+    const clean = validateTopicTag(part, locale)
     if (!into.includes(clean)) into.push(clean)
   }
 }
 
-function validateSceneTag(raw: string, flagName: string): string {
+function validateSceneTag(raw: string, flagName: string, locale: Locale): string {
+  const tr = tFor(locale)
   const clean = raw.trim().toLowerCase()
-  if (!clean) throw new UsageError(`${flagName} 后面要写标签标识`)
+  if (!clean) throw new UsageError(tr('commands.memory.missingSceneTag', { flag: flagName }))
   if (!SCENE_SLUG_RE.test(clean) || clean.includes('{{cred:')) {
-    throw new UsageError(`${flagName} 标签格式不对：${raw.trim()}`)
+    throw new UsageError(
+      tr('commands.memory.invalidSceneTag', { flag: flagName, value: raw.trim() }),
+    )
   }
   return clean
 }
@@ -266,58 +315,87 @@ function parseSceneListInput(
   flagName: string,
   into: string[],
   allowClear = false,
+  locale: Locale = getLocale(),
 ): void {
+  const tr = tFor(locale)
   const trimmed = raw.trim()
-  if (allowClear && (trimmed === '' || trimmed === 'clear' || trimmed === '清除')) return
+  if (allowClear && isClearToken(trimmed)) return
   const parts = raw
     .split(',')
     .map((p) => p.trim())
     .filter(Boolean)
-  if (!parts.length) throw new UsageError(`${flagName} 后面要写标签标识`)
+  if (!parts.length) throw new UsageError(tr('commands.memory.missingSceneTag', { flag: flagName }))
   for (const part of parts) {
-    const clean = validateSceneTag(part, flagName)
+    const clean = validateSceneTag(part, flagName, locale)
     if (!into.includes(clean)) into.push(clean)
   }
 }
 
-function parseVersion(val: string): number {
-  if (!/^\d+$/.test(val)) throw new UsageError('--expected-version 须为整数')
+function parseVersion(val: string, locale: Locale): number {
+  const tr = tFor(locale)
+  if (!/^\d+$/.test(val)) throw new UsageError(tr('commands.memory.expectedVersionInt'))
   const num = Number(val)
   if (!Number.isInteger(num) || num < 1) {
-    throw new UsageError('--expected-version 须为正整数')
+    throw new UsageError(tr('commands.memory.expectedVersionPositive'))
   }
   return num
 }
 
-function parseValidTo(val: string, allowClear: true): string | null
-function parseValidTo(val: string, allowClear?: false): string
-function parseValidTo(val: string, allowClear = false): string | null {
+function parseValidTo(val: string, allowClear: true, locale?: Locale): string | null
+function parseValidTo(val: string, allowClear?: false, locale?: Locale): string
+function parseValidTo(
+  val: string,
+  allowClear = false,
+  locale: Locale = getLocale(),
+): string | null {
+  const tr = tFor(locale)
   const clean = val.trim()
-  if (
-    allowClear &&
-    (clean === '' || clean === 'null' || clean === 'none' || clean === 'clear' || clean === '清除')
-  ) {
+  if (allowClear && isClearToken(clean, true)) {
     return null
   }
   if (!VALID_TO_OFFSET_RE.test(clean) || Number.isNaN(Date.parse(clean))) {
-    throw new UsageError(
-      '--valid-to 须为带时区的 ISO 8601 时间（例如 2026-12-31T23:59:00+08:00 或 2026-12-31T15:59:00Z）',
-    )
+    throw new UsageError(tr('commands.memory.invalidValidTo'))
   }
   return clean
 }
 
-function formatSceneInline(item: {
-  projects?: string[]
-  envs?: string[]
-  realms?: string[]
-  runtimes?: string[]
-}): string {
+function formatSceneInline(
+  item: {
+    projects?: string[]
+    envs?: string[]
+    realms?: string[]
+    runtimes?: string[]
+  },
+  locale: Locale,
+): string {
+  const tr = tFor(locale)
   const parts: string[] = []
-  if (item.projects?.length) parts.push(`项目 ${item.projects.map((v) => plain(v)).join(',')}`)
-  if (item.envs?.length) parts.push(`环境 ${item.envs.map((v) => plain(v)).join(',')}`)
-  if (item.realms?.length) parts.push(`场域 ${item.realms.map((v) => plain(v)).join(',')}`)
-  if (item.runtimes?.length) parts.push(`客户端 ${item.runtimes.map((v) => plain(v)).join(',')}`)
+  if (item.projects?.length) {
+    parts.push(
+      tr('commands.memory.sceneInline.project', {
+        values: item.projects.map((v) => plain(v)).join(','),
+      }),
+    )
+  }
+  if (item.envs?.length) {
+    parts.push(
+      tr('commands.memory.sceneInline.env', { values: item.envs.map((v) => plain(v)).join(',') }),
+    )
+  }
+  if (item.realms?.length) {
+    parts.push(
+      tr('commands.memory.sceneInline.realm', {
+        values: item.realms.map((v) => plain(v)).join(','),
+      }),
+    )
+  }
+  if (item.runtimes?.length) {
+    parts.push(
+      tr('commands.memory.sceneInline.runtime', {
+        values: item.runtimes.map((v) => plain(v)).join(','),
+      }),
+    )
+  }
   return parts.join(' · ')
 }
 
@@ -325,13 +403,21 @@ export async function callMemoryTool<T = Record<string, unknown>>(
   config: TargetConfig,
   name: string,
   args: Record<string, unknown>,
+  locale: Locale = getLocale(),
 ): Promise<McpToolOutcome<T>> {
   let raw: unknown
   try {
-    raw = await mcpCall(config, 'tools/call', { name, arguments: args }, TOOL_CALL_TIMEOUT)
+    raw = await callMcp(
+      config,
+      'tools/call',
+      { name, arguments: args },
+      TOOL_CALL_TIMEOUT,
+      undefined,
+      locale,
+    )
   } catch (err) {
     if (err instanceof KeyRejected) throw err
-    if (err instanceof KiokuFailure) throw await explained(config.url, err)
+    if (err instanceof KiokuFailure) throw await explained(config.url, err, locale)
     throw err
   }
   const result = (raw && typeof raw === 'object' ? raw : {}) as {
@@ -365,14 +451,17 @@ export async function callMemoryTool<T = Record<string, unknown>>(
   return { text, structured, isError: true, errorStatus, errorCode, errorMessage }
 }
 
-function throwForToolError(outcome: McpToolOutcome<unknown>): never {
+function throwForToolError(outcome: McpToolOutcome<unknown>, locale: Locale): never {
+  const tr = tFor(locale)
   if (outcome.errorMessage) throw new KiokuFailure(outcome.errorMessage)
-  if (outcome.errorStatus === 401) throw new KeyRejected()
-  if (outcome.errorStatus === 403) throw new KiokuFailure('当前访问密钥无权执行此操作')
-  if (outcome.errorStatus === 404) throw new KiokuFailure('记忆不存在，或当前访问密钥无权读取')
-  if (outcome.errorStatus === 409) throw new KiokuFailure('版本已变更或发生冲突，请重新读取后再试')
+  if (outcome.errorStatus === 401) throw new KeyRejected(locale)
+  if (outcome.errorStatus === 403) throw new KiokuFailure(tr('commands.memory.errForbidden'))
+  if (outcome.errorStatus === 404) throw new KiokuFailure(tr('commands.memory.errNotFound'))
+  if (outcome.errorStatus === 409) throw new KiokuFailure(tr('commands.memory.errConflict'))
   throw new KiokuFailure(
-    outcome.errorStatus ? `Kioku 返回 HTTP ${outcome.errorStatus}` : '操作未能完成',
+    outcome.errorStatus
+      ? tr('commands.common.httpStatus', { status: outcome.errorStatus })
+      : tr('commands.memory.errFailed'),
   )
 }
 
@@ -380,9 +469,10 @@ async function requireMemoryTool<T = Record<string, unknown>>(
   config: TargetConfig,
   name: string,
   args: Record<string, unknown>,
+  locale: Locale,
 ): Promise<{ text: string; structured: T | null }> {
-  const outcome = await callMemoryTool<T>(config, name, args)
-  if (outcome.isError) throwForToolError(outcome)
+  const outcome = await callMemoryTool<T>(config, name, args, locale)
+  if (outcome.isError) throwForToolError(outcome, locale)
   return { text: outcome.text, structured: outcome.structured }
 }
 
@@ -391,6 +481,7 @@ async function memoryRequest(
   method: 'GET' | 'POST',
   path: string,
   body?: unknown,
+  locale: Locale = getLocale(),
 ): Promise<{ status: number; data: Record<string, unknown> | null }> {
   let res: Response
   let data: Record<string, unknown> | null = null
@@ -399,6 +490,7 @@ async function memoryRequest(
       method,
       headers: {
         authorization: `Bearer ${config.key}`,
+        ...acceptLanguageHeader(locale),
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -410,20 +502,22 @@ async function memoryRequest(
       data = (await res.json().catch(() => null)) as Record<string, unknown> | null
     }
   } catch (err) {
-    throw new KiokuFailure(fetchFailure(err, TIMEOUT))
+    throw new KiokuFailure(fetchFailure(err, TIMEOUT, locale))
   }
   if (isRedirect(res.status)) {
-    throw new KiokuFailure(redirectError(res.status, res.headers.get('location'), config.url))
+    throw new KiokuFailure(
+      redirectError(res.status, res.headers.get('location'), config.url, locale),
+    )
   }
-  if (res.status === 401) throw new KeyRejected()
+  if (res.status === 401) throw new KeyRejected(locale)
   if (res.status === 404 || res.status >= 500) {
-    const probe = await probeServer(config.url)
-    const problem = generationProblem(probe)
+    const probe = await probeServer(config.url, locale)
+    const problem = generationProblem(probe, locale)
     if (problem) throw new ServerMismatch(problem, probe)
-    if (probe.state === 'unavailable') throw new ServerMismatch(UNAVAILABLE_TEXT, probe)
+    if (probe.state === 'unavailable') throw new ServerMismatch(unavailableText(locale), probe)
   }
   if (res.status === 503 && errorCodeOf(data) === DATABASE_UNAVAILABLE_CODE) {
-    throw new ServerMismatch(UNAVAILABLE_TEXT, {
+    throw new ServerMismatch(unavailableText(locale), {
       generation: SUPPORTED_API,
       state: 'unavailable',
       version: null,
@@ -432,54 +526,81 @@ async function memoryRequest(
   return { status: res.status, data }
 }
 
-function throwForStatus(status: number, data: Record<string, unknown> | null, key: string): never {
+function throwForStatus(
+  status: number,
+  data: Record<string, unknown> | null,
+  key: string,
+  locale: Locale,
+): never {
+  const tr = tFor(locale)
   const detail = maskKeyText(data?.error, key)
-  if (status === 401) throw new KeyRejected()
-  if (status === 403) throw new KiokuFailure(detail || '当前访问密钥无权执行此操作')
-  if (status === 404) throw new KiokuFailure(detail || '记忆不存在，或当前访问密钥无权读取')
-  if (status === 409) throw new KiokuFailure(detail || '版本已变更或发生冲突，请重新读取后再试')
-  throw new KiokuFailure(detail || `Kioku 返回 HTTP ${status}`)
+  if (status === 401) throw new KeyRejected(locale)
+  if (status === 403) throw new KiokuFailure(detail || tr('commands.memory.errForbidden'))
+  if (status === 404) throw new KiokuFailure(detail || tr('commands.memory.errNotFound'))
+  if (status === 409) throw new KiokuFailure(detail || tr('commands.memory.errConflict'))
+  throw new KiokuFailure(detail || tr('commands.common.httpStatus', { status }))
 }
 
 function renderEntryCard(
   detail: EntryDetailData,
   out: { isTTY?: boolean; columns?: number },
   theme: CliTheme,
+  locale: Locale,
 ): string {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const width = boxWidthFor(out)
   const view = detail.entry
-  const pinnedPart = view.isPinned ? ' · 常驻' : ''
+  const pinnedPart = view.isPinned ? tr('commands.memory.card.pinnedPart') : ''
   const meta: string[] = [
-    `短 ID：${plain(view.shortId)} · 类型：${kindLabel(view.kind)}${pinnedPart} · 版本：v${view.version}`,
+    tr('commands.memory.card.metaLine', {
+      shortId: plain(view.shortId),
+      kind: kindLabel(view.kind, locale),
+      pinnedPart,
+      version: view.version,
+    }),
   ]
   if (Array.isArray(view.projects) && view.projects.length) {
-    meta.push(`项目：${view.projects.map((p) => plain(p)).join('、')}`)
+    meta.push(
+      tr('commands.memory.card.projects', { values: view.projects.map((p) => plain(p)).join(sep) }),
+    )
   }
   if (Array.isArray(view.envs) && view.envs.length) {
-    meta.push(`环境：${view.envs.map((e) => plain(e)).join('、')}`)
+    meta.push(tr('commands.memory.card.envs', { values: view.envs.map((e) => plain(e)).join(sep) }))
   }
   if (Array.isArray(view.realms) && view.realms.length) {
-    meta.push(`场域：${view.realms.map((r) => plain(r)).join('、')}`)
+    meta.push(
+      tr('commands.memory.card.realms', { values: view.realms.map((r) => plain(r)).join(sep) }),
+    )
   }
   if (Array.isArray(view.runtimes) && view.runtimes.length) {
-    meta.push(`客户端：${view.runtimes.map((r) => plain(r)).join('、')}`)
+    meta.push(
+      tr('commands.memory.card.runtimes', { values: view.runtimes.map((r) => plain(r)).join(sep) }),
+    )
   }
   if (Array.isArray(view.topics) && view.topics.length) {
-    meta.push(`主题：${view.topics.map((t) => plain(t)).join('、')}`)
+    meta.push(
+      tr('commands.memory.card.topics', { values: view.topics.map((tp) => plain(tp)).join(sep) }),
+    )
   }
-  if (view.disclosure) meta.push(`触发场景：${plain(view.disclosure)}`)
-  if (view.validTo) meta.push(`有效期：${plain(view.validTo)}`)
+  if (view.disclosure)
+    meta.push(tr('commands.memory.card.disclosure', { value: plain(view.disclosure) }))
+  if (view.validTo) meta.push(tr('commands.memory.card.validTo', { value: plain(view.validTo) }))
   if (view.createdAt || view.updatedAt) {
     const timeParts: string[] = []
-    if (view.createdAt) timeParts.push(`创建 ${plain(view.createdAt)}`)
-    if (view.updatedAt) timeParts.push(`更新 ${plain(view.updatedAt)}`)
+    if (view.createdAt) {
+      timeParts.push(tr('commands.memory.card.createdAt', { value: plain(view.createdAt) }))
+    }
+    if (view.updatedAt) {
+      timeParts.push(tr('commands.memory.card.updatedAt', { value: plain(view.updatedAt) }))
+    }
     meta.push(timeParts.join(' · '))
   }
 
   const bodyLines = wrapWidth(sanitizeBody(view.content), width - 4)
   const sections: Array<{ title?: string; lines: string[] }> = [
-    { title: '属性', lines: meta },
-    { title: '正文', lines: bodyLines.length ? bodyLines : [''] },
+    { title: tr('commands.memory.card.sectionProps'), lines: meta },
+    { title: tr('commands.memory.card.sectionBody'), lines: bodyLines.length ? bodyLines : [''] },
   ]
 
   const outbound = Array.isArray(detail.outboundLinks) ? detail.outboundLinks : []
@@ -489,16 +610,18 @@ function renderEntryCard(
     ...backlinks.map((link) => `← ${plain(link.shortId)}  ${plain(link.title)}`),
   ]
   if (allLinks.length) {
-    sections.push({ title: '双链', lines: allLinks })
+    sections.push({ title: tr('commands.memory.card.sectionLinks'), lines: allLinks })
   }
 
   const creds = Array.isArray(detail.credentialRefs) ? detail.credentialRefs : []
   if (creds.length) {
     sections.push({
-      title: '凭据引用',
+      title: tr('commands.memory.card.sectionCredRefs'),
       lines: creds.map((ref) => {
         const token = `{{cred:${plain(ref.slug)}${ref.field ? `#${plain(ref.field)}` : ''}}}`
-        const state = ref.available ? theme.ok('可用') : theme.warn('不可用')
+        const state = ref.available
+          ? theme.ok(tr('commands.memory.card.credAvailable'))
+          : theme.warn(tr('commands.memory.card.credUnavailable'))
         const label = ref.label ? `  ${theme.muted(plain(ref.label))}` : ''
         return `${token}  ${state}${label}`
       }),
@@ -506,29 +629,23 @@ function renderEntryCard(
   }
 
   return renderBox({
-    title: plain(view.title) || plain(view.shortId) || '未命名记忆',
+    title: plain(view.title) || plain(view.shortId) || tr('commands.memory.card.untitled'),
     width,
     theme,
     sections,
   })
 }
 
-export const SEARCH_USAGE = `用法：kioku search <查询> [--env <环境>] [--realm <场域>] [--project <项目>]
-                    [--runtime <客户端>] [--limit <条数>] [--platform <平台>] [--json]
+export function getSearchUsage(locale: Locale = getLocale()): string {
+  return t('commands.memory.search.usage', undefined, locale)
+}
 
-从 Kioku 召回与查询相关的记忆（综合语义、全文、场景亲和与双链）。交互式终端中可直接选择某条记忆展开详情。
+export const SEARCH_USAGE = getSearchUsage('zh-CN')
 
-  <查询>               要检索的关键词或问题
-  --env <环境>         按环境焦点调制排序（例如 mac、linux、win）
-  --realm <场域>       按场域焦点调制排序（例如 work、personal）
-  --project <项目>     按项目焦点调制排序
-  --runtime <客户端>   按客户端焦点调制排序
-  --limit <条数>       最多返回的条数（1 到 50，默认沿用服务端设置）
-  --platform <平台>    指定使用哪个已配置客户端的身份（默认自动识别）
-  --json               以 JSON 格式输出候选列表
-`
-
-export function parseSearchArgs(argv: string[]): {
+export function parseSearchArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   query?: string
   env?: string
   realm?: string
@@ -538,6 +655,7 @@ export function parseSearchArgs(argv: string[]): {
   platform?: string
   json: boolean
 } {
+  const tr = tFor(locale)
   const queryParts: string[] = []
   let envTag: string | undefined
   let realm: string | undefined
@@ -556,35 +674,35 @@ export function parseSearchArgs(argv: string[]): {
     if (!endOfFlags && arg === '--json') json = true
     else if (!endOfFlags && arg === '--env') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--env 后面要写环境标识')
-      envTag = validateSceneTag(val, '--env')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingEnv'))
+      envTag = validateSceneTag(val, '--env', locale)
     } else if (!endOfFlags && arg === '--realm') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--realm 后面要写场域标识')
-      realm = validateSceneTag(val, '--realm')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingRealm'))
+      realm = validateSceneTag(val, '--realm', locale)
     } else if (!endOfFlags && arg === '--project') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--project 后面要写项目标识')
-      project = validateSceneTag(val, '--project')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingProject'))
+      project = validateSceneTag(val, '--project', locale)
     } else if (!endOfFlags && arg === '--runtime') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--runtime 后面要写客户端标识')
-      runtime = validateSceneTag(val, '--runtime')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingRuntime'))
+      runtime = validateSceneTag(val, '--runtime', locale)
     } else if (!endOfFlags && arg === '--limit') {
       const raw = argv[++i]
-      if (!raw) throw new UsageError('--limit 后面要写条数')
-      if (!/^\d+$/.test(raw)) throw new UsageError('--limit 须为 1 到 50 之间的整数')
+      if (!raw) throw new UsageError(tr('commands.memory.search.missingLimit'))
+      if (!/^\d+$/.test(raw)) throw new UsageError(tr('commands.memory.search.invalidLimit'))
       const num = Number(raw)
       if (!Number.isInteger(num) || num < 1 || num > 50) {
-        throw new UsageError('--limit 须为 1 到 50 之间的整数')
+        throw new UsageError(tr('commands.memory.search.invalidLimit'))
       }
       limit = num
     } else if (!endOfFlags && arg === '--platform') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--platform 后面要写客户端名')
+      if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else {
       queryParts.push(arg)
     }
@@ -601,19 +719,22 @@ export async function searchCommand(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseSearchArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  const options = parseSearchArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
 
   let query = options.query
   const interactive = !options.json && isInteractiveTty(stdin, out)
   if (!query) {
-    if (!interactive) throw new UsageError('要指定检索内容，例如 kioku search 部署流程')
+    if (!interactive) throw new UsageError(tr('commands.memory.search.missingQueryExample'))
     const ui = await loadPrompts({ input: stdin, output: out, env })
-    if (!ui) throw new UsageError('要指定检索内容')
+    if (!ui) throw new UsageError(tr('commands.memory.search.missingQuery'))
     const entered = await ui.text({
-      message: '检索记忆',
-      placeholder: '输入关键词或问题',
-      validate: (v) => (v.trim() ? undefined : '检索内容不能为空'),
+      message: tr('commands.memory.search.promptMessage'),
+      placeholder: tr('commands.memory.search.promptPlaceholder'),
+      validate: (v) => (v.trim() ? undefined : tr('commands.memory.search.emptyQueryValidation')),
     })
     if (isCancel(entered)) return 0
     query = String(entered).trim()
@@ -633,8 +754,8 @@ export async function searchCommand(
   if (options.project) body.project = options.project
   if (options.runtime) body.runtime = options.runtime
 
-  const { status, data } = await memoryRequest(config, 'POST', '/v1/recall', body)
-  if (status !== 200) throwForStatus(status, data, config.key)
+  const { status, data } = await memoryRequest(config, 'POST', '/v1/recall', body, locale)
+  if (status !== 200) throwForStatus(status, data, config.key, locale)
 
   if (options.json) {
     out.write(`${JSON.stringify(data ?? { candidates: [] }, null, 2)}\n`)
@@ -648,10 +769,10 @@ export async function searchCommand(
 
   if (!candidates.length) {
     const emptyBox = renderBox({
-      title: `检索：${plain(query)}`,
+      title: tr('commands.memory.search.emptyBoxTitle', { query: plain(query) }),
       width,
       theme,
-      sections: [{ lines: [theme.muted('暂无匹配记忆')] }],
+      sections: [{ lines: [theme.muted(tr('commands.memory.search.noMatches'))] }],
     })
     out.write(`${emptyBox}\n`)
     return 0
@@ -660,28 +781,51 @@ export async function searchCommand(
   const lines: string[] = []
   candidates.forEach((c, idx) => {
     const scoreText = typeof c.score === 'number' ? c.score.toFixed(2) : '-'
-    const pinnedTag = c.isPinned ? ' · 常驻' : ''
+    const pinnedPart = c.isPinned ? tr('commands.memory.card.pinnedPart') : ''
     lines.push(
-      `${theme.bold(`${idx + 1}.`)} ${theme.bold(plain(c.title))}  ${theme.muted(`${kindLabel(c.kind)}${pinnedTag} · 相关度 ${scoreText}`)}`,
+      `${theme.bold(`${idx + 1}.`)} ${theme.bold(plain(c.title))}  ${theme.muted(
+        tr('commands.memory.search.metaScore', {
+          kind: kindLabel(c.kind, locale),
+          pinnedPart,
+          score: scoreText,
+        }),
+      )}`,
     )
-    if (c.disclosure) lines.push(`   ${theme.muted(`触发场景：${plain(c.disclosure)}`)}`)
-    const sceneText = formatSceneInline(c)
+    if (c.disclosure) {
+      lines.push(
+        `   ${theme.muted(tr('commands.memory.search.disclosureLine', { value: plain(c.disclosure) }))}`,
+      )
+    }
+    const sceneText = formatSceneInline(c, locale)
     const viaNote =
       Array.isArray(c.via) && c.via.length
-        ? ` · 命中 ${c.via.map((v) => VIA_LABELS[v] ?? plain(v)).join('/')}`
+        ? tr('commands.memory.search.viaNote', {
+            via: c.via.map((v) => viaLabel(v, locale)).join('/'),
+          })
         : ''
-    lines.push(`   ${theme.muted(`短 ID：${plain(c.shortId)}${viaNote}`)}`)
-    if (sceneText) lines.push(`   ${theme.muted(`场景：${sceneText}`)}`)
+    lines.push(
+      `   ${theme.muted(tr('commands.memory.search.shortIdLine', { shortId: plain(c.shortId), viaNote }))}`,
+    )
+    if (sceneText) {
+      lines.push(`   ${theme.muted(tr('commands.memory.search.sceneLine', { scene: sceneText }))}`)
+    }
     if (Array.isArray(c.cues) && c.cues.length) {
-      lines.push(`   ${theme.muted(`线索：${c.cues.map((x) => plain(x)).join('、')}`)}`)
+      lines.push(
+        `   ${theme.muted(tr('commands.memory.search.cuesLine', { cues: c.cues.map((x) => plain(x)).join(sep) }))}`,
+      )
     }
   })
 
   const box = renderBox({
-    title: `检索：${plain(query)}（${candidates.length} 条）`,
+    title: tr('commands.memory.search.boxTitle', { query: plain(query), count: candidates.length }),
     width,
     theme,
-    sections: [{ title: `候选记忆（${candidates.length}）`, lines }],
+    sections: [
+      {
+        title: tr('commands.memory.search.sectionCandidates', { count: candidates.length }),
+        lines,
+      },
+    ],
   })
   out.write(`${box}\n`)
 
@@ -692,20 +836,20 @@ export async function searchCommand(
 
   for (;;) {
     const pick = await ui.select<string>({
-      message: '选择一条记忆查看正文',
+      message: tr('commands.memory.search.selectPrompt'),
       options: [
         ...candidates.map((c) => ({
           value: c.shortId,
           label: plain(c.title),
-          hint: plain(`${kindLabel(c.kind)} · ${c.shortId}`),
+          hint: plain(`${kindLabel(c.kind, locale)} · ${c.shortId}`),
         })),
-        { value: '__exit__', label: '退出查看' },
+        { value: '__exit__', label: tr('commands.memory.search.exitView') },
       ],
     })
     if (isCancel(pick) || pick === '__exit__' || typeof pick !== 'string') break
-    const res = await requireMemoryTool<EntryDetailData>(config, 'kioku_get', { id: pick })
+    const res = await requireMemoryTool<EntryDetailData>(config, 'kioku_get', { id: pick }, locale)
     if (res.structured?.entry) {
-      out.write(`\n${renderEntryCard(res.structured, out, theme)}\n`)
+      out.write(`\n${renderEntryCard(res.structured, out, theme, locale)}\n`)
     } else {
       out.write(`\n${sanitizeBody(res.text)}\n`)
     }
@@ -713,20 +857,21 @@ export async function searchCommand(
   return 0
 }
 
-export const GET_USAGE = `用法：kioku get <短ID或标题> [--platform <平台>] [--json]
+export function getGetUsage(locale: Locale = getLocale()): string {
+  return t('commands.memory.get.usage', undefined, locale)
+}
 
-读取单条记忆的完整正文、属性、关联双链与凭据引用状态。
+export const GET_USAGE = getGetUsage('zh-CN')
 
-  <短ID或标题>         例如 m-234567 或记忆标题
-  --platform <平台>    指定使用哪个已配置客户端的身份
-  --json               以 JSON 格式输出记忆详情对象
-`
-
-export function parseGetArgs(argv: string[]): {
+export function parseGetArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   id: string
   platform?: string
   json: boolean
 } {
+  const tr = tFor(locale)
   let id: string | undefined
   let platform: string | undefined
   let json = false
@@ -740,17 +885,17 @@ export function parseGetArgs(argv: string[]): {
     if (!endOfFlags && arg === '--json') json = true
     else if (!endOfFlags && arg === '--platform') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--platform 后面要写客户端名')
+      if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else if (id !== undefined) {
-      throw new UsageError('每次只指定一个记忆短 ID 或标题')
+      throw new UsageError(tr('commands.memory.tooManyIds'))
     } else {
       id = arg
     }
   }
-  if (!id) throw new UsageError('要指定记忆短 ID 或标题，例如 m-234567')
+  if (!id) throw new UsageError(tr('commands.memory.missingId'))
   return { id, platform, json }
 }
 
@@ -762,12 +907,16 @@ export async function getCommand(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseGetArgs(argv)
+  const locale = resolveCliLocale(env)
+  const options = parseGetArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
 
-  const { text, structured } = await requireMemoryTool<EntryDetailData>(config, 'kioku_get', {
-    id: options.id,
-  })
+  const { text, structured } = await requireMemoryTool<EntryDetailData>(
+    config,
+    'kioku_get',
+    { id: options.id },
+    locale,
+  )
 
   if (options.json) {
     out.write(`${JSON.stringify(structured ?? { text }, null, 2)}\n`)
@@ -776,7 +925,7 @@ export async function getCommand(
 
   const theme = createTheme({ stream: out, env })
   if (structured?.entry) {
-    out.write(`${renderEntryCard(structured, out, theme)}\n`)
+    out.write(`${renderEntryCard(structured, out, theme, locale)}\n`)
   } else {
     const fallbackBox = renderBox({
       title: plain(options.id),
@@ -789,28 +938,16 @@ export async function getCommand(
   return 0
 }
 
-export const LS_USAGE = `用法：kioku ls [分组维度] [--group-by <维度>] [--kind <类型>] [--topic <主题>]
-                [--project <项目>] [--env <环境>] [--realm <场域>] [--runtime <客户端>]
-                [--pinned] [--query <关键词>] [--limit <条数>] [--platform <平台>] [--json]
+export function getLsUsage(locale: Locale = getLocale()): string {
+  return t('commands.memory.ls.usage', undefined, locale)
+}
 
-按维度分组浏览可见的记忆目录，默认按主题（topic）分组。
+export const LS_USAGE = getLsUsage('zh-CN')
 
-  [分组维度]         topic / project / env / realm / runtime / kind（也收中文名）
-  --group-by <维度>  指定分组维度（与位置参数二选一）
-  --kind <类型>      只看 正式记忆 / 会话摘要（entry / episode）
-  --topic <主题>     按主题标签过滤
-  --project <项目>   按项目标签过滤
-  --env <环境>       按环境标签过滤
-  --realm <场域>     按场域标签过滤
-  --runtime <客户端> 按客户端标签过滤
-  --pinned           只看常驻记忆
-  --query <关键词>   按标题或短 ID 关键词过滤
-  --limit <条数>     最多返回的记忆数（1 到 200）
-  --platform <平台>  指定使用哪个已配置客户端的身份
-  --json             以 JSON 格式输出分组结果
-`
-
-export function parseLsArgs(argv: string[]): {
+export function parseLsArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   groupBy: BrowseGroupBy
   kind?: 'entry' | 'episode'
   topic?: string
@@ -824,6 +961,8 @@ export function parseLsArgs(argv: string[]): {
   platform?: string
   json: boolean
 } {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   let groupBy: BrowseGroupBy | undefined
   let kind: 'entry' | 'episode' | undefined
   let topic: string | undefined
@@ -842,7 +981,9 @@ export function parseLsArgs(argv: string[]): {
     const normalized = raw.trim().toLowerCase()
     const mapped = GROUP_BY_ALIASES[normalized] ?? GROUP_BY_ALIASES[raw.trim()]
     if (!mapped) {
-      throw new UsageError(`不认识的分组维度 ${raw}，可选：${GROUP_BY_VALUES.join('、')}`)
+      throw new UsageError(
+        tr('commands.memory.ls.unknownGroupBy', { raw, choices: GROUP_BY_VALUES.join(sep) }),
+      )
     }
     return mapped
   }
@@ -857,55 +998,55 @@ export function parseLsArgs(argv: string[]): {
     else if (!endOfFlags && arg === '--pinned') pinnedOnly = true
     else if (!endOfFlags && arg === '--group-by') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--group-by 后面要写分组维度')
-      if (groupBy !== undefined) throw new UsageError('最多指定一个分组维度')
+      if (!val) throw new UsageError(tr('commands.memory.ls.missingGroupBy'))
+      if (groupBy !== undefined) throw new UsageError(tr('commands.memory.ls.tooManyGroupBy'))
       groupBy = parseGroupByValue(val)
     } else if (!endOfFlags && arg === '--kind') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--kind 后面要写类型')
+      if (!val) throw new UsageError(tr('commands.memory.ls.missingKind'))
       const mapped = ENTRY_KIND_ALIASES[val.trim().toLowerCase()] ?? ENTRY_KIND_ALIASES[val.trim()]
-      if (!mapped) throw new UsageError('--kind 只收 entry、episode（或 正式记忆、会话摘要）')
+      if (!mapped) throw new UsageError(tr('commands.memory.ls.invalidKind'))
       kind = mapped
     } else if (!endOfFlags && arg === '--topic') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--topic 后面要写主题标签')
-      topic = validateTopicTag(val)
+      if (!val) throw new UsageError(tr('commands.memory.missingTopic'))
+      topic = validateTopicTag(val, locale)
     } else if (!endOfFlags && arg === '--project') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--project 后面要写项目标识')
-      project = validateSceneTag(val, '--project')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingProject'))
+      project = validateSceneTag(val, '--project', locale)
     } else if (!endOfFlags && arg === '--env') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--env 后面要写环境标识')
-      envTag = validateSceneTag(val, '--env')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingEnv'))
+      envTag = validateSceneTag(val, '--env', locale)
     } else if (!endOfFlags && arg === '--realm') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--realm 后面要写场域标识')
-      realm = validateSceneTag(val, '--realm')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingRealm'))
+      realm = validateSceneTag(val, '--realm', locale)
     } else if (!endOfFlags && arg === '--runtime') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--runtime 后面要写客户端标识')
-      runtime = validateSceneTag(val, '--runtime')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingRuntime'))
+      runtime = validateSceneTag(val, '--runtime', locale)
     } else if (!endOfFlags && arg === '--query') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--query 后面要写关键词')
+      if (!val) throw new UsageError(tr('commands.memory.ls.missingQuery'))
       query = val
     } else if (!endOfFlags && arg === '--limit') {
       const val = argv[++i]
-      if (!val || !/^\d+$/.test(val)) throw new UsageError('--limit 须为 1 到 200 之间的整数')
+      if (!val || !/^\d+$/.test(val)) throw new UsageError(tr('commands.memory.ls.invalidLimit'))
       const num = Number(val)
       if (!Number.isInteger(num) || num < 1 || num > 200) {
-        throw new UsageError('--limit 须为 1 到 200 之间的整数')
+        throw new UsageError(tr('commands.memory.ls.invalidLimit'))
       }
       limit = num
     } else if (!endOfFlags && arg === '--platform') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--platform 后面要写客户端名')
+      if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else if (groupBy !== undefined) {
-      throw new UsageError('最多指定一个分组维度')
+      throw new UsageError(tr('commands.memory.ls.tooManyGroupBy'))
     } else {
       groupBy = parseGroupByValue(arg)
     }
@@ -926,12 +1067,17 @@ export function parseLsArgs(argv: string[]): {
   }
 }
 
-function formatBrowseItems(items: EntryBrowseItemData[], theme: CliTheme): string[] {
-  if (!items.length) return [theme.muted('暂无记忆')]
+function formatBrowseItems(
+  items: EntryBrowseItemData[],
+  theme: CliTheme,
+  locale: Locale,
+): string[] {
+  const tr = tFor(locale)
+  if (!items.length) return [theme.muted(tr('commands.memory.ls.noMemories'))]
   return items.map((item) => {
-    const tags = [theme.muted(kindLabel(item.kind))]
-    if (item.isPinned) tags.push(theme.bold('常驻'))
-    const sceneText = formatSceneInline(item)
+    const tags = [theme.muted(kindLabel(item.kind, locale))]
+    if (item.isPinned) tags.push(theme.bold(tr('commands.memory.pinned')))
+    const sceneText = formatSceneInline(item, locale)
     if (sceneText) tags.push(theme.muted(sceneText))
     return `${theme.bold(plain(item.title))}  ${tags.join(' · ')}  ${theme.muted(plain(item.shortId))}`
   })
@@ -945,7 +1091,9 @@ export async function lsCommand(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseLsArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseLsArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
   const theme = createTheme({ stream: out, env })
   const width = boxWidthFor(out)
@@ -967,6 +1115,7 @@ export async function lsCommand(
     config,
     'kioku_browse',
     toolArgs,
+    locale,
   )
 
   if (options.json) {
@@ -976,10 +1125,17 @@ export async function lsCommand(
 
   if (!structured || !Array.isArray(structured.groups)) {
     const fallbackBox = renderBox({
-      title: `记忆目录（按 ${options.groupBy} 分组）`,
+      title: tr('commands.memory.ls.boxTitleGrouped', { groupBy: options.groupBy }),
       width,
       theme,
-      sections: [{ lines: wrapWidth(sanitizeBody(text) || '暂无可见记忆', width - 4) }],
+      sections: [
+        {
+          lines: wrapWidth(
+            sanitizeBody(text) || tr('commands.memory.ls.noVisibleMemories'),
+            width - 4,
+          ),
+        },
+      ],
     })
     out.write(`${fallbackBox}\n`)
     return 0
@@ -988,10 +1144,10 @@ export async function lsCommand(
   const groups = structured.groups
   if (!groups.length) {
     const emptyBox = renderBox({
-      title: '记忆目录',
+      title: tr('commands.memory.ls.boxTitle'),
       width,
       theme,
-      sections: [{ lines: [theme.muted('暂无可见记忆')] }],
+      sections: [{ lines: [theme.muted(tr('commands.memory.ls.noVisibleMemories'))] }],
     })
     out.write(`${emptyBox}\n`)
     return 0
@@ -1000,23 +1156,23 @@ export async function lsCommand(
   const sections: Array<{ title?: string; lines: string[] }> = groups.map((group) => {
     const groupTitle =
       options.groupBy === 'kind' && (group.key === 'entry' || group.key === 'episode')
-        ? kindLabel(group.key)
+        ? kindLabel(group.key, locale)
         : plain(group.label)
     return {
       lines: [
-        theme.bold(`${groupTitle}（${group.count}）`),
-        ...formatBrowseItems(Array.isArray(group.items) ? group.items : [], theme),
+        theme.bold(tr('commands.memory.ls.groupHeader', { title: groupTitle, count: group.count })),
+        ...formatBrowseItems(Array.isArray(group.items) ? group.items : [], theme, locale),
       ],
     }
   })
   if (structured.truncated) {
     sections.push({
-      lines: [theme.muted('（结果已截断，可加 --project / --topic / --query 缩小范围）')],
+      lines: [theme.muted(tr('commands.memory.ls.truncated'))],
     })
   }
 
   const box = renderBox({
-    title: `记忆目录（按 ${options.groupBy} 分组）`,
+    title: tr('commands.memory.ls.boxTitleGrouped', { groupBy: options.groupBy }),
     width,
     theme,
     sections,
@@ -1025,28 +1181,16 @@ export async function lsCommand(
   return 0
 }
 
-export const ADD_USAGE = `用法：kioku add [标题] [--title <标题>] [--content <正文>] [--topic <标签>...]
-                [--env <环境>...] [--realm <场域>...] [--project <项目>...]
-                [--runtime <客户端>...] [--pinned] [--disclosure <说明>]
-                [--valid-to <时间>] [--platform <平台>] [--json]
+export function getAddUsage(locale: Locale = getLocale()): string {
+  return t('commands.memory.add.usage', undefined, locale)
+}
 
-写入一条新正式记忆（也可以经标准输入管道传入正文，或在交互式终端打开编辑器填写）。
+export const ADD_USAGE = getAddUsage('zh-CN')
 
-  [标题]               记忆标题（也可改用 --title；省略时取正文首个一级标题或短 ID）
-  --content <正文>     记忆正文；省略时读取管道标准输入或打开编辑器
-  --topic <标签>       主题标签（可重复传入或逗号分隔）
-  --env <环境>         适用环境或自定义主机标识，如 mac、linux、win、home-24（可重复或逗号分隔；多标签任一命中，单机隔离仅标主机标识）
-  --realm <场域>       适用场域标签，例如 work、personal（可重复或逗号分隔）
-  --project <项目>     适用项目标识（可重复或逗号分隔）
-  --runtime <客户端>   适用客户端标识（可重复或逗号分隔）
-  --pinned             设为常驻记忆（会话启动时自动加载）
-  --disclosure <说明>  触发场景：说明何时需要想起这条记忆
-  --valid-to <时间>    有效期（带时区 ISO 8601，例如 2026-12-31T23:59:00+08:00）
-  --platform <平台>    指定使用哪个已配置客户端的身份
-  --json               以 JSON 格式输出创建的记忆
-`
-
-export function parseAddArgs(argv: string[]): {
+export function parseAddArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   title?: string
   content?: string
   topics: string[]
@@ -1060,6 +1204,7 @@ export function parseAddArgs(argv: string[]): {
   platform?: string
   json: boolean
 } {
+  const tr = tFor(locale)
   let positionalTitle: string | undefined
   let flagTitle: string | undefined
   let content: string | undefined
@@ -1097,27 +1242,28 @@ export function parseAddArgs(argv: string[]): {
         arg === '--platform')
     ) {
       const val = argv[++i]
-      if (val === undefined) throw new UsageError(`${arg} 后面要写值`)
+      if (val === undefined)
+        throw new UsageError(tr('commands.memory.missingFlagValue', { flag: arg }))
       if (arg === '--title') flagTitle = val
       else if (arg === '--content') content = val
-      else if (arg === '--topic') parseTopicInput(val, topics)
-      else if (arg === '--env') parseSceneListInput(val, '--env', envs)
-      else if (arg === '--realm') parseSceneListInput(val, '--realm', realms)
-      else if (arg === '--project') parseSceneListInput(val, '--project', projects)
-      else if (arg === '--runtime') parseSceneListInput(val, '--runtime', runtimes)
+      else if (arg === '--topic') parseTopicInput(val, topics, false, locale)
+      else if (arg === '--env') parseSceneListInput(val, '--env', envs, false, locale)
+      else if (arg === '--realm') parseSceneListInput(val, '--realm', realms, false, locale)
+      else if (arg === '--project') parseSceneListInput(val, '--project', projects, false, locale)
+      else if (arg === '--runtime') parseSceneListInput(val, '--runtime', runtimes, false, locale)
       else if (arg === '--disclosure') disclosure = val
-      else if (arg === '--valid-to') validTo = parseValidTo(val)
+      else if (arg === '--valid-to') validTo = parseValidTo(val, false, locale)
       else platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else if (positionalTitle !== undefined) {
-      throw new UsageError('最多指定一个标题')
+      throw new UsageError(tr('commands.memory.add.tooManyTitles'))
     } else {
       positionalTitle = arg
     }
   }
   if (positionalTitle !== undefined && flagTitle !== undefined) {
-    throw new UsageError('不能同时传入位置标题和 --title')
+    throw new UsageError(tr('commands.memory.add.duplicateTitle'))
   }
   return {
     title: flagTitle ?? positionalTitle,
@@ -1135,14 +1281,15 @@ export function parseAddArgs(argv: string[]): {
   }
 }
 
-async function readPipedStdin(stdin: Reader): Promise<string> {
+async function readPipedStdin(stdin: Reader, locale: Locale): Promise<string> {
+  const tr = tFor(locale)
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of stdin) {
     const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
     total += buf.length
     if (total > STDIN_MAX_BYTES) {
-      throw new KiokuFailure(`标准输入超出 ${STDIN_MAX_BYTES / 1024} KB 限制`)
+      throw new KiokuFailure(tr('commands.memory.stdinTooLarge', { kb: STDIN_MAX_BYTES / 1024 }))
     }
     chunks.push(buf)
   }
@@ -1188,7 +1335,12 @@ export function parseEditorCommand(raw: string): string[] {
   return tokens
 }
 
-async function editInTempEditor(env: Env, initial = ''): Promise<string | null> {
+async function editInTempEditor(
+  env: Env,
+  initial = '',
+  locale: Locale = getLocale(),
+): Promise<string | null> {
+  const tr = tFor(locale)
   const editorRaw = (env.VISUAL || env.EDITOR || '').trim()
   if (!editorRaw) return null
   const parts = parseEditorCommand(editorRaw)
@@ -1198,10 +1350,11 @@ async function editInTempEditor(env: Env, initial = ''): Promise<string | null> 
   try {
     await writeFile(file, initial, { encoding: 'utf8', mode: 0o600 })
     const run = launch(parts[0], [...parts.slice(1), file], env)
-    if (!run) throw new KiokuFailure(`无法启动编辑器：${plain(parts[0])}`)
+    if (!run)
+      throw new KiokuFailure(tr('commands.memory.editorLaunchFailed', { editor: plain(parts[0]) }))
     const res = spawnSync(run.file, run.args, { stdio: 'inherit', env, ...run.options })
     if (res.error || res.status !== 0) {
-      throw new KiokuFailure('编辑器未正常退出，已取消操作')
+      throw new KiokuFailure(tr('commands.memory.editorNonZeroExit'))
     }
     return await readFile(file, 'utf8')
   } finally {
@@ -1217,7 +1370,9 @@ export async function addCommand(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseAddArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseAddArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
   const interactive = !options.json && isInteractiveTty(stdin, out)
 
@@ -1226,8 +1381,8 @@ export async function addCommand(
     const ui = await loadPrompts({ input: stdin, output: out, env })
     if (ui) {
       const entered = await ui.text({
-        message: '记忆标题（留空则自动生成）',
-        placeholder: '可留空，自动取正文一级标题或短 ID',
+        message: tr('commands.memory.add.promptTitle'),
+        placeholder: tr('commands.memory.add.promptTitlePlaceholder'),
       })
       if (isCancel(entered)) return 0
       title = String(entered).trim() || undefined
@@ -1237,21 +1392,22 @@ export async function addCommand(
   let content = options.content
   if (content === undefined) {
     if (!stdin.isTTY) {
-      content = await readPipedStdin(stdin)
+      content = await readPipedStdin(stdin, locale)
     } else if (interactive) {
-      const fromEditor = await editInTempEditor(env)
+      const fromEditor = await editInTempEditor(env, '', locale)
       if (fromEditor !== null) {
         if (!fromEditor.trim()) {
-          out.write('已取消写入\n')
+          out.write(`${tr('commands.memory.add.cancelled')}\n`)
           return 0
         }
         content = fromEditor
       } else {
         const ui = await loadPrompts({ input: stdin, output: out, env })
-        if (!ui) throw new UsageError('要用 --content 指定记忆正文')
+        if (!ui) throw new UsageError(tr('commands.memory.add.missingContentFlag'))
         const entered = await ui.text({
-          message: '记忆正文',
-          validate: (v) => (v.trim() ? undefined : '正文不能为空'),
+          message: tr('commands.memory.add.promptContent'),
+          validate: (v) =>
+            v.trim() ? undefined : tr('commands.memory.add.emptyContentValidation'),
         })
         if (isCancel(entered)) return 0
         content = String(entered)
@@ -1260,7 +1416,7 @@ export async function addCommand(
   }
 
   if (!content || !content.trim()) {
-    throw new UsageError('记忆正文不能为空（可用 --content 传入或经标准输入管道提供）')
+    throw new UsageError(tr('commands.memory.add.emptyContent'))
   }
 
   const toolArgs: Record<string, unknown> = {
@@ -1280,6 +1436,7 @@ export async function addCommand(
     config,
     'kioku_create',
     toolArgs,
+    locale,
   )
 
   if (options.json) {
@@ -1290,38 +1447,23 @@ export async function addCommand(
   const theme = createTheme({ stream: out, env })
   const created = structured?.entry
   const label = plain(created?.title ?? title ?? created?.shortId ?? '')
-  const idNote = created?.shortId ? `（${plain(created.shortId)}）` : ''
-  out.write(`${theme.ok('✓')} 已创建记忆  ${label}${idNote}\n`)
+  const msg = created?.shortId
+    ? tr('commands.memory.add.createdWithId', { label, shortId: plain(created.shortId) })
+    : tr('commands.memory.add.created', { label })
+  out.write(`${theme.ok('✓')} ${msg}\n`)
   return 0
 }
 
-export const EDIT_USAGE = `用法：kioku edit <短ID或标题> [--title <标题>] [--content <正文> | --stdin]
-                  [--topic <标签>...] [--env <环境>...] [--realm <场域>...]
-                  [--project <项目>...] [--runtime <客户端>...]
-                  [--pinned | --unpinned] [--disclosure <说明|clear>]
-                  [--valid-to <时间|clear>] [--expected-version <版本号>]
-                  [--platform <平台>] [--json]
+export function getEditUsage(locale: Locale = getLocale()): string {
+  return t('commands.memory.edit.usage', undefined, locale)
+}
 
-修改单条记忆的标题、正文、场景标签、常驻状态或有效期。
+export const EDIT_USAGE = getEditUsage('zh-CN')
 
-  <短ID或标题>            例如 m-234567 或记忆标题
-  --title <标题>          更新记忆标题
-  --content <正文>        更新记忆正文
-  --stdin                 从管道标准输入读取新正文
-  --topic <标签>          覆盖主题标签列表（可重复或逗号分隔，传 clear 清空）
-  --env <环境>            覆盖环境或自定义主机标识列表（如 mac、home-24；可重复或逗号分隔，传 clear 清空）
-  --realm <场域>          覆盖场域标签列表（可重复或逗号分隔，传 clear 清空）
-  --project <项目>        覆盖项目标签列表（可重复或逗号分隔，传 clear 清空）
-  --runtime <客户端>      覆盖客户端标签列表（可重复或逗号分隔，传 clear 清空）
-  --pinned / --unpinned   开启或取消常驻状态
-  --disclosure <说明>     更新触发场景说明，传入 clear 清空
-  --valid-to <时间>       更新有效期（ISO 8601），传入 clear 设为长期有效
-  --expected-version <号> 乐观锁版本号
-  --platform <平台>       指定使用哪个已配置客户端的身份
-  --json                  以 JSON 格式输出更新后的记忆
-`
-
-export function parseEditArgs(argv: string[]): {
+export function parseEditArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   id: string
   title?: string
   content?: string
@@ -1338,6 +1480,7 @@ export function parseEditArgs(argv: string[]): {
   platform?: string
   json: boolean
 } {
+  const tr = tFor(locale)
   let id: string | undefined
   let title: string | undefined
   let content: string | undefined
@@ -1364,10 +1507,10 @@ export function parseEditArgs(argv: string[]): {
     if (!endOfFlags && arg === '--json') json = true
     else if (!endOfFlags && arg === '--stdin') fromStdin = true
     else if (!endOfFlags && arg === '--pinned') {
-      if (isPinned === false) throw new UsageError('--pinned 与 --unpinned 不能同时传入')
+      if (isPinned === false) throw new UsageError(tr('commands.memory.edit.pinnedConflict'))
       isPinned = true
     } else if (!endOfFlags && arg === '--unpinned') {
-      if (isPinned === true) throw new UsageError('--pinned 与 --unpinned 不能同时传入')
+      if (isPinned === true) throw new UsageError(tr('commands.memory.edit.pinnedConflict'))
       isPinned = false
     } else if (
       !endOfFlags &&
@@ -1384,49 +1527,43 @@ export function parseEditArgs(argv: string[]): {
         arg === '--platform')
     ) {
       const val = argv[++i]
-      if (val === undefined) throw new UsageError(`${arg} 后面要写值`)
+      if (val === undefined)
+        throw new UsageError(tr('commands.memory.missingFlagValue', { flag: arg }))
       if (arg === '--title') title = val
       else if (arg === '--content') content = val
       else if (arg === '--topic') {
         topics ??= []
-        parseTopicInput(val, topics, true)
+        parseTopicInput(val, topics, true, locale)
       } else if (arg === '--env') {
         envs ??= []
-        parseSceneListInput(val, '--env', envs, true)
+        parseSceneListInput(val, '--env', envs, true, locale)
       } else if (arg === '--realm') {
         realms ??= []
-        parseSceneListInput(val, '--realm', realms, true)
+        parseSceneListInput(val, '--realm', realms, true, locale)
       } else if (arg === '--project') {
         projects ??= []
-        parseSceneListInput(val, '--project', projects, true)
+        parseSceneListInput(val, '--project', projects, true, locale)
       } else if (arg === '--runtime') {
         runtimes ??= []
-        parseSceneListInput(val, '--runtime', runtimes, true)
+        parseSceneListInput(val, '--runtime', runtimes, true, locale)
       } else if (arg === '--disclosure') {
         const clean = val.trim()
-        disclosure =
-          clean === '' ||
-          clean === 'clear' ||
-          clean === 'none' ||
-          clean === 'null' ||
-          clean === '清除'
-            ? null
-            : clean
-      } else if (arg === '--valid-to') validTo = parseValidTo(val, true)
-      else if (arg === '--expected-version') expectedVersion = parseVersion(val)
+        disclosure = isClearToken(clean, true) ? null : clean
+      } else if (arg === '--valid-to') validTo = parseValidTo(val, true, locale)
+      else if (arg === '--expected-version') expectedVersion = parseVersion(val, locale)
       else platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else if (id !== undefined) {
-      throw new UsageError('每次只指定一个记忆短 ID 或标题')
+      throw new UsageError(tr('commands.memory.tooManyIds'))
     } else {
       id = arg
     }
   }
 
-  if (!id) throw new UsageError('要指定记忆短 ID 或标题，例如 m-234567')
+  if (!id) throw new UsageError(tr('commands.memory.missingId'))
   if (content !== undefined && fromStdin) {
-    throw new UsageError('--content 与 --stdin 不能同时传入')
+    throw new UsageError(tr('commands.memory.edit.contentStdinConflict'))
   }
   return {
     id,
@@ -1455,14 +1592,16 @@ export async function editCommand(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseEditArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseEditArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
   const interactive = !options.json && isInteractiveTty(stdin, out)
 
   let content = options.content
   if (options.fromStdin) {
-    if (stdin.isTTY) throw new UsageError('--stdin 只能配合管道或重定向标准输入使用')
-    content = await readPipedStdin(stdin)
+    if (stdin.isTTY) throw new UsageError(tr('commands.memory.edit.stdinRequiresPipe'))
+    content = await readPipedStdin(stdin, locale)
   }
 
   const hasFields =
@@ -1478,10 +1617,10 @@ export async function editCommand(
     options.validTo !== undefined
 
   if (!hasFields && interactive) {
-    const fromEditor = await editInTempEditor(env)
+    const fromEditor = await editInTempEditor(env, '', locale)
     if (fromEditor !== null) {
       if (!fromEditor.trim()) {
-        out.write('已取消更新\n')
+        out.write(`${tr('commands.memory.edit.cancelled')}\n`)
         return 0
       }
       content = fromEditor
@@ -1515,13 +1654,14 @@ export async function editCommand(
     toolArgs.disclosure === undefined &&
     toolArgs.valid_to === undefined
   ) {
-    throw new UsageError('至少指定一项要修改的内容（如 --title、--content、--topic 等）')
+    throw new UsageError(tr('commands.memory.edit.noFields'))
   }
 
   const { text, structured } = await requireMemoryTool<EntryDetailData>(
     config,
     'kioku_update',
     toolArgs,
+    locale,
   )
 
   if (options.json) {
@@ -1533,31 +1673,34 @@ export async function editCommand(
   const updated = structured?.entry
   const label = plain(updated?.title ?? updated?.shortId ?? options.id)
   const verNote = typeof updated?.version === 'number' ? ` · v${updated.version}` : ''
-  const idNote = updated?.shortId ? `（${plain(updated.shortId)}${verNote}）` : ''
-  out.write(`${theme.ok('✓')} 已更新记忆  ${label}${idNote}\n`)
+  const msg = updated?.shortId
+    ? tr('commands.memory.edit.updatedWithId', {
+        label,
+        shortId: plain(updated.shortId),
+        verNote,
+      })
+    : tr('commands.memory.edit.updated', { label })
+  out.write(`${theme.ok('✓')} ${msg}\n`)
   return 0
 }
 
-export const DELETE_USAGE = `用法：kioku delete <短ID或标题> [--expected-version <版本号>]
-                    [--yes | -y] [--platform <平台>] [--json]
-别称：kioku rm
+export function getDeleteUsage(locale: Locale = getLocale()): string {
+  return t('commands.memory.delete.usage', undefined, locale)
+}
 
-软删除单条记忆（移入回收站，可在管理界面恢复）。
+export const DELETE_USAGE = getDeleteUsage('zh-CN')
 
-  <短ID或标题>            例如 m-234567 或记忆标题
-  --expected-version <号> 乐观锁版本号
-  --yes, -y               免交互确认（非终端且未传 --json 时必需）
-  --platform <平台>       指定使用哪个已配置客户端的身份
-  --json                  以 JSON 格式输出删除结果
-`
-
-export function parseDeleteArgs(argv: string[]): {
+export function parseDeleteArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   id: string
   expectedVersion?: number
   yes: boolean
   platform?: string
   json: boolean
 } {
+  const tr = tFor(locale)
   let id: string | undefined
   let expectedVersion: number | undefined
   let yes = false
@@ -1575,21 +1718,21 @@ export function parseDeleteArgs(argv: string[]): {
     else if (!endOfFlags && (arg === '--yes' || arg === '-y')) yes = true
     else if (!endOfFlags && arg === '--expected-version') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--expected-version 后面要写整数')
-      expectedVersion = parseVersion(val)
+      if (!val) throw new UsageError(tr('commands.memory.delete.missingExpectedVersion'))
+      expectedVersion = parseVersion(val, locale)
     } else if (!endOfFlags && arg === '--platform') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--platform 后面要写客户端名')
+      if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else if (id !== undefined) {
-      throw new UsageError('每次只指定一个记忆短 ID 或标题')
+      throw new UsageError(tr('commands.memory.tooManyIds'))
     } else {
       id = arg
     }
   }
-  if (!id) throw new UsageError('要指定记忆短 ID 或标题，例如 m-234567')
+  if (!id) throw new UsageError(tr('commands.memory.missingId'))
   return { id, expectedVersion, yes, platform, json }
 }
 
@@ -1601,22 +1744,24 @@ export async function deleteCommand(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseDeleteArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseDeleteArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
   const interactive = !options.json && isInteractiveTty(stdin, out)
 
   if (!options.yes && !options.json) {
     if (!interactive) {
-      throw new KiokuFailure('不在终端里运行时要加 --yes 才删除记忆')
+      throw new KiokuFailure(tr('commands.memory.delete.nonInteractiveRequiresYes'))
     }
     const ui = await loadPrompts({ input: stdin, output: out, env })
-    if (!ui) throw new KiokuFailure('无法打开确认提示：加 --yes 确认删除')
+    if (!ui) throw new KiokuFailure(tr('commands.memory.delete.noPromptsRequiresYes'))
     const ok = await ui.confirm({
-      message: `确认删除记忆 ${plain(options.id)}？`,
+      message: tr('commands.memory.delete.confirmPrompt', { id: plain(options.id) }),
       initialValue: false,
     })
     if (isCancel(ok) || ok !== true) {
-      out.write('已取消删除\n')
+      out.write(`${tr('commands.memory.delete.cancelled')}\n`)
       return 0
     }
   }
@@ -1629,6 +1774,7 @@ export async function deleteCommand(
     config,
     'kioku_delete',
     toolArgs,
+    locale,
   )
 
   if (options.json) {
@@ -1637,24 +1783,25 @@ export async function deleteCommand(
   }
 
   const theme = createTheme({ stream: out, env })
-  out.write(`${theme.ok('✓')} 已删除记忆  ${plain(options.id)}\n`)
+  out.write(`${theme.ok('✓')} ${tr('commands.memory.delete.deleted', { id: plain(options.id) })}\n`)
   return 0
 }
 
-export const BOOT_USAGE = `用法：kioku boot [--project <项目>] [--platform <平台>] [--json]
+export function getBootUsage(locale: Locale = getLocale()): string {
+  return t('commands.memory.boot.usage', undefined, locale)
+}
 
-预览会话启动时自动加载的常驻记忆与近期会话摘要。
+export const BOOT_USAGE = getBootUsage('zh-CN')
 
-  --project <项目>   按指定项目标识预览（省略时按默认透镜编译）
-  --platform <平台>  指定使用哪个已配置客户端的身份
-  --json             以 JSON 格式输出启动加载内容
-`
-
-export function parseBootArgs(argv: string[]): {
+export function parseBootArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   project?: string
   platform?: string
   json: boolean
 } {
+  const tr = tFor(locale)
   let project: string | undefined
   let platform: string | undefined
   let json = false
@@ -1668,16 +1815,16 @@ export function parseBootArgs(argv: string[]): {
     if (!endOfFlags && arg === '--json') json = true
     else if (!endOfFlags && arg === '--project') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--project 后面要写项目标识')
-      project = validateSceneTag(val, '--project')
+      if (!val) throw new UsageError(tr('commands.memory.search.missingProject'))
+      project = validateSceneTag(val, '--project', locale)
     } else if (!endOfFlags && arg === '--platform') {
       const val = argv[++i]
-      if (!val) throw new UsageError('--platform 后面要写客户端名')
+      if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else {
-      throw new UsageError(`多余的参数 ${arg}`)
+      throw new UsageError(tr('commands.memory.boot.extraArg', { arg }))
     }
   }
   return { project, platform, json }
@@ -1691,12 +1838,15 @@ export async function bootCommand(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseBootArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  const options = parseBootArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
 
   const query = options.project ? `?project=${encodeURIComponent(options.project)}` : ''
-  const { status, data } = await memoryRequest(config, 'GET', `/v1/boot${query}`)
-  if (status !== 200 || !data) throwForStatus(status, data, config.key)
+  const { status, data } = await memoryRequest(config, 'GET', `/v1/boot${query}`, undefined, locale)
+  if (status !== 200 || !data) throwForStatus(status, data, config.key, locale)
 
   if (options.json) {
     out.write(`${JSON.stringify(data, null, 2)}\n`)
@@ -1719,10 +1869,10 @@ export async function bootCommand(
 
   if (!entries.length && !episodes.length && !omittedItems.length && !omitted.length) {
     const emptyBox = renderBox({
-      title: '启动加载',
+      title: tr('commands.memory.boot.emptyBoxTitle'),
       width,
       theme,
-      sections: [{ lines: [theme.muted('暂无启动加载内容')] }],
+      sections: [{ lines: [theme.muted(tr('commands.memory.boot.emptyBody'))] }],
     })
     out.write(`${emptyBox}\n`)
     return 0
@@ -1735,27 +1885,34 @@ export async function bootCommand(
     entries.forEach((entry, idx) => {
       if (idx > 0) entryLines.push('')
       entryLines.push(
-        `${theme.bold(plain(entry.title))}  ${theme.muted(`${kindLabel(entry.kind)} · ${plain(entry.shortId)}`)}`,
+        `${theme.bold(plain(entry.title))}  ${theme.muted(`${kindLabel(entry.kind, locale)} · ${plain(entry.shortId)}`)}`,
       )
-      const scene = formatSceneInline(entry)
+      const scene = formatSceneInline(entry, locale)
       if (scene) {
         entryLines.push(
-          ...wrapWidth(`场景：${scene}`, indentWrapWidth).map((l) => `  ${theme.muted(l)}`),
+          ...wrapWidth(tr('commands.memory.search.sceneLine', { scene }), indentWrapWidth).map(
+            (l) => `  ${theme.muted(l)}`,
+          ),
         )
       }
       entryLines.push(...wrapWidth(sanitizeBody(entry.content), width - 4))
     })
-    sections.push({ title: `常驻记忆（${entries.length}）`, lines: entryLines })
+    sections.push({
+      title: tr('commands.memory.boot.sectionPinned', { count: entries.length }),
+      lines: entryLines,
+    })
   }
 
   if (catalogItems.length) {
     const catalogLines: string[] = []
     catalogItems.forEach((item) => {
       catalogLines.push(`${theme.bold(plain(item.title))}  ${theme.muted(plain(item.shortId))}`)
-      const scene = formatSceneInline(item)
+      const scene = formatSceneInline(item, locale)
       if (scene) {
         catalogLines.push(
-          ...wrapWidth(`场景：${scene}`, indentWrapWidth).map((l) => `  ${theme.muted(l)}`),
+          ...wrapWidth(tr('commands.memory.search.sceneLine', { scene }), indentWrapWidth).map(
+            (l) => `  ${theme.muted(l)}`,
+          ),
         )
       }
       const note = plain(stripAnsi(item.summary ?? '')) || plain(stripAnsi(item.disclosure ?? ''))
@@ -1763,7 +1920,10 @@ export async function bootCommand(
         catalogLines.push(...wrapWidth(note, indentWrapWidth).map((l) => `  ${theme.muted(l)}`))
       }
     })
-    sections.push({ title: `常驻目录（${catalogItems.length}）`, lines: catalogLines })
+    sections.push({
+      title: tr('commands.memory.boot.sectionCatalog', { count: catalogItems.length }),
+      lines: catalogLines,
+    })
   }
 
   if (episodes.length) {
@@ -1776,40 +1936,51 @@ export async function bootCommand(
       )
       episodeLines.push(...wrapWidth(sanitizeBody(episode.content), width - 4))
     })
-    sections.push({ title: `近期会话摘要（${episodes.length}）`, lines: episodeLines })
+    sections.push({
+      title: tr('commands.memory.boot.sectionEpisodes', { count: episodes.length }),
+      lines: episodeLines,
+    })
   }
 
   if (overflowItems.length) {
     const overflowLines: string[] = []
     overflowItems.forEach((item) => {
-      const reasonText = item.reason === 'oversized' ? '单条超限' : '预算外'
+      const reasonText =
+        item.reason === 'oversized'
+          ? tr('commands.memory.boot.reasonOversized')
+          : tr('commands.memory.boot.reasonBudget')
       overflowLines.push(
         `${plain(item.title)}  ${theme.muted(`${plain(item.shortId)} · ${reasonText}`)}`,
       )
-      const scene = formatSceneInline(item)
+      const scene = formatSceneInline(item, locale)
       if (scene) {
         overflowLines.push(
-          ...wrapWidth(`场景：${scene}`, indentWrapWidth).map((l) => `  ${theme.muted(l)}`),
+          ...wrapWidth(tr('commands.memory.search.sceneLine', { scene }), indentWrapWidth).map(
+            (l) => `  ${theme.muted(l)}`,
+          ),
         )
       }
     })
-    sections.push({ title: `字数预算外（${overflowItems.length}）`, lines: overflowLines })
+    sections.push({
+      title: tr('commands.memory.boot.sectionOverflow', { count: overflowItems.length }),
+      lines: overflowLines,
+    })
   } else if (!omittedItems.length && omitted.length) {
     sections.push({
-      title: `字数预算外（${omitted.length}）`,
-      lines: [theme.muted(omitted.map((id) => plain(id)).join('、'))],
+      title: tr('commands.memory.boot.sectionOverflow', { count: omitted.length }),
+      lines: [theme.muted(omitted.map((id) => plain(id)).join(sep))],
     })
   }
 
   const boxTitle = entries.length
-    ? `启动加载预览 · 常驻记忆（${entries.length}）`
+    ? tr('commands.memory.boot.titlePinned', { count: entries.length })
     : catalogItems.length
-      ? `启动加载预览 · 常驻目录（${catalogItems.length}）`
+      ? tr('commands.memory.boot.titleCatalog', { count: catalogItems.length })
       : episodes.length
-        ? `启动加载预览 · 近期会话摘要（${episodes.length}）`
+        ? tr('commands.memory.boot.titleEpisodes', { count: episodes.length })
         : overflowCount
-          ? `启动加载预览 · 字数预算外（${overflowCount}）`
-          : '启动加载预览'
+          ? tr('commands.memory.boot.titleOverflow', { count: overflowCount })
+          : tr('commands.memory.boot.titleDefault')
 
   const box = renderBox({
     title: boxTitle,

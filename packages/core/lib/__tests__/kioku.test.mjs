@@ -487,7 +487,7 @@ describe('kioku run', () => {
     mkdirSync(join(root, 'bin'), { recursive: true })
     mkdirSync(join(root, 'lib'))
     copyFileSync(bin, join(root, 'bin', 'kioku'))
-    for (const file of ['http.mjs', 'text.mjs']) {
+    for (const file of ['http.mjs', 'i18n.mjs', 'text.mjs']) {
       copyFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), join(root, 'lib', file))
     }
     writeFileSync(

@@ -51,6 +51,11 @@ function runBridgeProc(lines, envPatch = {}) {
   const env = { ...process.env, KIOKU_CONFIG_DIR: dir }
   delete env.CLAUDE_PLUGIN_OPTION_SERVER_URL
   delete env.CLAUDE_PLUGIN_OPTION_API_KEY
+  delete env.KIOKU_LANG
+  delete env.KIOKU_LOCALE
+  delete env.LC_ALL
+  delete env.LC_MESSAGES
+  delete env.LANG
   for (const [k, v] of Object.entries(envPatch)) {
     if (v === null) delete env[k]
     else env[k] = v
@@ -173,5 +178,43 @@ describe('Claude Code MCP stdio 桥接', () => {
       CLAUDE_PLUGIN_OPTION_API_KEY: secretKey,
     })
     expect(JSON.parse(dbDownRes.stdout.trim()).error.message).toContain('数据库暂时无法连接')
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言错误输出并附带 Accept-Language 请求头', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        missing: 'Kioku 尚未配置服务地址和访问密钥',
+        unauth: '访问密钥无效或已吊销',
+      },
+      {
+        lang: 'zh-TW',
+        missing: 'Kioku 尚未設定服務位址與存取金鑰',
+        unauth: '存取金鑰無效或已撤銷',
+      },
+      {
+        lang: 'en',
+        missing: 'Kioku is not configured with a server URL and API key',
+        unauth: 'API key is invalid or revoked',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      const missing = await runBridgeProc([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }], {
+        KIOKU_LANG: item.lang,
+      })
+      expect(JSON.parse(missing.stdout.trim()).error.message).toContain(item.missing)
+
+      reply = () => ({ status: 401, body: {} })
+      const unauth = await runBridgeProc([{ jsonrpc: '2.0', id: 2, method: 'tools/list' }], {
+        KIOKU_LANG: item.lang,
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: base,
+        CLAUDE_PLUGIN_OPTION_API_KEY: 'kioku_lang_key',
+      })
+      expect(requests[0].headers['accept-language']).toBe(item.lang)
+      expect(JSON.parse(unauth.stdout.trim()).error.message).toContain(item.unauth)
+      expect(unauth.stdout + unauth.stderr).not.toContain('kioku_lang_key')
+    }
   })
 })

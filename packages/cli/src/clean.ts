@@ -3,29 +3,35 @@
 
 import { CONFLICT_TOOLS, formatConflicts, removeConflicts, scanAllConflicts } from './conflicts.ts'
 import { KiokuFailure, UsageError } from './core.ts'
+import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { confirm } from './import.ts'
 import { platformNames, PLATFORMS } from './platforms.ts'
 import type { Env, Reader, Writer } from './types.ts'
 
 const CLEANABLE_TOOLS = Object.keys(CONFLICT_TOOLS).filter((id) => id !== 'unknown-memory')
 
-export const CLEAN_USAGE = `用法：kioku clean [平台] [--tool <工具>] [--dry-run] [-y|--yes]
+export function getCleanUsage(locale: Locale = getLocale()): string {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  return tr('common.clean.usage', {
+    platforms: platformNames(locale),
+    tools: CLEANABLE_TOOLS.join(sep),
+  })
+}
 
-检测并卸载与 Kioku 冲突的记忆工具（Lore 及常见记忆 MCP）。
-只清理目标平台上的接入配置或插件挂载，不删服务端数据目录。
+export const CLEAN_USAGE = getCleanUsage('zh-CN')
 
-  [平台]         ${platformNames()}；不写时扫描全部平台
-  --tool <工具>  只清理指定工具：${CLEANABLE_TOOLS.join('、')}
-  --dry-run      只列出发现的冲突，不修改文件
-  -y, --yes      不问，直接清理（不在终端里运行时要带上）
-`
-
-export function parseCleanArgs(argv: string[]): {
+export function parseCleanArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   platform: string | null
   tool: string | null
   dryRun: boolean
   yes: boolean
 } {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const options: { platform: string | null; tool: string | null; dryRun: boolean; yes: boolean } = {
     platform: null,
     tool: null,
@@ -38,18 +44,25 @@ export function parseCleanArgs(argv: string[]): {
     else if (arg === '-y' || arg === '--yes') options.yes = true
     else if (arg === '--tool') {
       const value = argv[++i]
-      if (!value) throw new UsageError('--tool 后面要写工具名')
+      if (!value) throw new UsageError(tr('common.clean.missingTool'))
       if (!CLEANABLE_TOOLS.includes(value)) {
-        throw new UsageError(`不认识的工具 ${value}，可以用的：${CLEANABLE_TOOLS.join('、')}`)
+        throw new UsageError(
+          tr('common.clean.unknownTool', { tool: value, tools: CLEANABLE_TOOLS.join(sep) }),
+        )
       }
       options.tool = value
     } else if (arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('common.clean.unknownOption', { arg }))
     } else if (options.platform !== null) {
-      throw new UsageError('最多写一个平台')
+      throw new UsageError(tr('common.clean.tooManyPlatforms'))
     } else {
       if (!Object.hasOwn(PLATFORMS, arg)) {
-        throw new UsageError(`不认识的平台 ${arg}，可以用的：${platformNames()}`)
+        throw new UsageError(
+          tr('common.clean.unknownPlatform', {
+            platform: arg,
+            platforms: platformNames(locale),
+          }),
+        )
       }
       options.platform = arg
     }
@@ -66,7 +79,9 @@ export async function clean(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer; cwd?: string; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseCleanArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseCleanArgs(argv, locale)
   const targetIds = options.platform ? [options.platform] : Object.keys(PLATFORMS)
   const all = await scanAllConflicts(targetIds, { env, cwd })
   const items = options.tool ? all.filter((item) => item.tool === options.tool) : all
@@ -74,32 +89,37 @@ export async function clean(
   if (!items.length) {
     out.write(
       options.platform
-        ? `${PLATFORMS[options.platform].name}：没有发现冲突的记忆工具\n`
-        : '没有发现冲突的记忆工具\n',
+        ? `${tr('common.clean.noneFoundPlatform', { name: PLATFORMS[options.platform].name })}\n`
+        : `${tr('common.clean.noneFoundAll')}\n`,
     )
     return 0
   }
 
-  out.write('发现以下冲突或疑似项：\n')
-  out.write(`${formatConflicts(items, PLATFORMS).join('\n')}\n`)
+  out.write(`${tr('common.clean.foundHeader')}\n`)
+  out.write(`${formatConflicts(items, PLATFORMS, locale).join('\n')}\n`)
 
   const removable = items.filter((item) => item.removable)
   const warnings = items.filter((item) => !item.removable)
   if (options.dryRun) {
-    out.write('没有改动（--dry-run）\n')
+    out.write(`${tr('common.clean.dryRunDone')}\n`)
     return 0
   }
   if (!removable.length) {
-    out.write('没有可自动卸载的项，请按上面的提示手动处理。\n')
+    out.write(`${tr('common.clean.noneRemovable')}\n`)
     return 0
   }
 
   if (!options.yes) {
     if (!stdin.isTTY) {
-      throw new KiokuFailure('不在终端里运行时要带 --yes 才清理；先用 --dry-run 看计划')
+      throw new KiokuFailure(tr('common.clean.nonTtyRequiresYes'))
     }
-    if (!(await confirm(`清理以上 ${removable.length} 项冲突？[y/N] `, { stdin, out }))) {
-      out.write('没有改动\n')
+    if (
+      !(await confirm(tr('common.clean.confirmPrompt', { count: removable.length }), {
+        stdin,
+        out,
+      }))
+    ) {
+      out.write(`${tr('common.clean.noChanges')}\n`)
       return 0
     }
   }
@@ -108,9 +128,9 @@ export async function clean(
   const results = await removeConflicts(removable, { env, cwd, out })
   const failed = results.some((r) => !r.ok)
   if (!failed) {
-    out.write('清理完成，重启对应平台后生效。\n')
+    out.write(`${tr('common.clean.done')}\n`)
     if (warnings.length) {
-      out.write(`另有 ${warnings.length} 项需按上方提示手动处理。\n`)
+      out.write(`${tr('common.clean.remainingWarnings', { count: warnings.length })}\n`)
     }
   }
   return failed ? 1 : 0

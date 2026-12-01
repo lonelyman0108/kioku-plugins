@@ -5,6 +5,7 @@
 import { emitKeypressEvents } from 'node:readline'
 
 import { plain } from '../core.ts'
+import { getLocale, resolveCliLocale, tFor, type Locale } from '../i18n/index.ts'
 import { applyKeys } from '../secret.ts'
 import type { Env, Reader, Writer } from '../types.ts'
 import { copyToClipboard, osc8Link } from './clipboard.ts'
@@ -12,6 +13,12 @@ import { createLineInput, lineInputValue, renderLineWindow, stepLineInput } from
 import { createScreen, registerRawRestore } from './screen.ts'
 import { createTheme, renderBox, type CliTheme } from './theme.ts'
 import { displayWidth, padEndWidth, truncateWidth, wrapWidth } from './width.ts'
+
+function localeOf(env?: Env, locale?: Locale): Locale {
+  if (locale) return locale
+  if (!env || env === process.env) return getLocale()
+  return resolveCliLocale(env)
+}
 
 export const CANCEL = Symbol('kioku:cancel')
 
@@ -260,8 +267,10 @@ export function createBuiltinPrompts(
   stdin: NodeJS.ReadStream = process.stdin,
   out: Writer & { isTTY?: boolean; columns?: number } = process.stdout,
   env: Env = process.env,
+  locale?: Locale,
 ): PromptsUi {
   const theme = createTheme({ stream: out, env })
+  const tr = () => tFor(localeOf(env, locale))
   const writeLines = (prefix: string, body: string) => {
     for (const line of body.split('\n')) {
       out.write(`${prefix}${line}\n`)
@@ -312,7 +321,7 @@ export function createBuiltinPrompts(
           const hint = opt.hint ? theme.muted(` (${opt.hint})`) : ''
           lines.push(`${theme.rule('│')}  ${mark} ${label}${hint}`)
         })
-        lines.push(`${theme.rule('│')}  ${theme.muted('↑/↓ 选择 · Enter 确认 · Esc 取消')}`)
+        lines.push(`${theme.rule('│')}  ${theme.muted(tr()('tui.prompts.selectHint'))}`)
         screen.render(lines.join('\n'))
       }
 
@@ -324,7 +333,7 @@ export function createBuiltinPrompts(
       try {
         return await withRawKeypress<T | symbol>(stdin, (str, key, done) => {
           if (isCancelKey(key)) {
-            screen.commit(`${theme.error('■')}  ${message}：已取消`)
+            screen.commit(`${theme.error('■')}  ${tr()('tui.prompts.cancelledLine', { message })}`)
             done(CANCEL)
             return
           }
@@ -368,9 +377,7 @@ export function createBuiltinPrompts(
           lines.push(`${theme.rule('│')}  ${ptr} ${box} ${label}${hint}`)
         })
         if (warning) lines.push(`${theme.rule('│')}  ${theme.error(`! ${warning}`)}`)
-        lines.push(
-          `${theme.rule('│')}  ${theme.muted('Space 切换 · a 全选 · Enter 确认 · Esc 取消')}`,
-        )
+        lines.push(`${theme.rule('│')}  ${theme.muted(tr()('tui.prompts.multiselectHint'))}`)
         screen.render(lines.join('\n'))
       }
 
@@ -382,7 +389,7 @@ export function createBuiltinPrompts(
       try {
         return await withRawKeypress<T[] | symbol>(stdin, (str, key, done) => {
           if (isCancelKey(key)) {
-            screen.commit(`${theme.error('■')}  ${message}：已取消`)
+            screen.commit(`${theme.error('■')}  ${tr()('tui.prompts.cancelledLine', { message })}`)
             done(CANCEL)
             return
           }
@@ -403,12 +410,13 @@ export function createBuiltinPrompts(
             render()
           } else if (key.name === 'return' || key.name === 'enter') {
             if (required && selected.size === 0) {
-              render('至少选一项')
+              render(tr()('tui.prompts.selectAtLeastOne'))
               return
             }
             const picked = options.filter((o) => selected.has(o.value))
+            const sep = tr()('common.listSeparator')
             screen.commit(
-              `${theme.ok('•')}  ${message} · ${picked.map((o) => o.label).join('、') || '无'}`,
+              `${theme.ok('•')}  ${message} · ${picked.map((o) => o.label).join(sep) || tr()('common.none')}`,
             )
             done(picked.map((o) => o.value))
           }
@@ -423,19 +431,21 @@ export function createBuiltinPrompts(
     async confirm({
       message,
       initialValue = true,
-      active = '是',
-      inactive = '否',
+      active,
+      inactive,
     }: ConfirmConfig): Promise<boolean | symbol> {
+      const yesLabel = active ?? tr()('common.yes')
+      const noLabel = inactive ?? tr()('common.no')
       let value = initialValue
       const screen = createScreen(out)
       screen.hideCursor()
       const render = () => {
         const yes = value
-          ? `${theme.ok('●')} ${theme.bold(active)}`
-          : `${theme.muted('○')} ${active}`
+          ? `${theme.ok('●')} ${theme.bold(yesLabel)}`
+          : `${theme.muted('○')} ${yesLabel}`
         const no = !value
-          ? `${theme.ok('●')} ${theme.bold(inactive)}`
-          : `${theme.muted('○')} ${inactive}`
+          ? `${theme.ok('●')} ${theme.bold(noLabel)}`
+          : `${theme.muted('○')} ${noLabel}`
         screen.render(
           `${theme.bold('▸')}  ${theme.bold(message)}\n${theme.rule('│')}  ${yes}  /  ${no}`,
         )
@@ -444,7 +454,7 @@ export function createBuiltinPrompts(
       try {
         return await withRawKeypress<boolean | symbol>(stdin, (str, key, done) => {
           if (isCancelKey(key)) {
-            screen.commit(`${theme.error('■')}  ${message}：已取消`)
+            screen.commit(`${theme.error('■')}  ${tr()('tui.prompts.cancelledLine', { message })}`)
             done(CANCEL)
             return
           }
@@ -452,13 +462,13 @@ export function createBuiltinPrompts(
             value = !value
             render()
           } else if (str === 'y' || str === 'Y') {
-            screen.commit(`${theme.ok('•')}  ${message} · ${active}`)
+            screen.commit(`${theme.ok('•')}  ${message} · ${yesLabel}`)
             done(true)
           } else if (str === 'n' || str === 'N') {
-            screen.commit(`${theme.ok('•')}  ${message} · ${inactive}`)
+            screen.commit(`${theme.ok('•')}  ${message} · ${noLabel}`)
             done(false)
           } else if (key.name === 'return' || key.name === 'enter') {
-            screen.commit(`${theme.ok('•')}  ${message} · ${value ? active : inactive}`)
+            screen.commit(`${theme.ok('•')}  ${message} · ${value ? yesLabel : noLabel}`)
             done(value)
           }
         })
@@ -472,13 +482,15 @@ export function createBuiltinPrompts(
       initialValue = '',
       validate,
     }: TextConfig): Promise<string | symbol> {
-      const hint = placeholder ? theme.muted(`（例如 ${placeholder}）`) : ''
+      const hint = placeholder
+        ? theme.muted(tr()('tui.prompts.placeholderHint', { placeholder }))
+        : ''
       const prefix = `${theme.rule('│')}  `
       for (;;) {
         out.write(`${theme.bold('▸')}  ${theme.bold(message)}${hint}\n${prefix}`)
         const answer = await readVisibleLine(stdin, out, initialValue, prefix)
         if (isCancel(answer)) {
-          out.write(`${theme.error('■')}  ${message}：已取消\n`)
+          out.write(`${theme.error('■')}  ${tr()('tui.prompts.cancelledLine', { message })}\n`)
           return CANCEL
         }
         const problem = validate?.(answer as string)
@@ -490,11 +502,11 @@ export function createBuiltinPrompts(
     async password({ message, validate }: PasswordConfig): Promise<string | symbol> {
       for (;;) {
         out.write(
-          `${theme.bold('▸')}  ${theme.bold(message)}${theme.muted('（不回显）')}\n${theme.rule('│')}  `,
+          `${theme.bold('▸')}  ${theme.bold(message)}${theme.muted(tr()('tui.prompts.hiddenInputHint'))}\n${theme.rule('│')}  `,
         )
         const answer = await readHiddenLine(stdin, out)
         if (isCancel(answer)) {
-          out.write(`${theme.error('■')}  ${message}：已取消\n`)
+          out.write(`${theme.error('■')}  ${tr()('tui.prompts.cancelledLine', { message })}\n`)
           return CANCEL
         }
         const problem = validate?.(answer as string)
@@ -567,6 +579,7 @@ export function renderDeviceAuthBox({
   linkCopied,
   out,
   env = process.env,
+  locale,
   theme = createTheme({ stream: out, env }),
 }: {
   userCode: string
@@ -576,18 +589,27 @@ export function renderDeviceAuthBox({
   linkCopied: boolean
   out?: { isTTY?: boolean; columns?: number }
   env?: Env
+  locale?: Locale
   theme?: CliTheme
 }): string {
+  const tr = tFor(localeOf(env, locale))
   const cleanCode = plain(userCode)
   const cleanUrl = plain(verificationUrl)
   const spaced = spacedCode(cleanCode)
   const innerWidth = Math.max(12, displayWidth(spaced) + 4)
-  const statusTag = codeCopied ? theme.ok('确认码已复制') : theme.muted('对照终端输入确认码')
+  const statusTag = codeCopied
+    ? theme.ok(tr('tui.deviceAuth.codeCopied'))
+    : theme.muted(tr('tui.deviceAuth.enterCode'))
   const linkShown = osc8Link(cleanUrl, cleanUrl, { stream: out, env })
-  const copyFeedback = linkCopied ? theme.ok('（链接已复制）') : ''
-  const footerLeft = theme.muted('[o] 打开浏览器  [c] 复制链接  [Esc] 取消')
+  const copyFeedback = linkCopied ? theme.ok(tr('tui.deviceAuth.linkCopied')) : ''
+  const footerLeft = theme.muted(tr('tui.deviceAuth.footer'))
   const clock = theme.muted(formatCountdown(remainingSec))
-  const desiredWidth = Math.max(54, displayWidth(cleanUrl) + 6, innerWidth + 24)
+  const desiredWidth = Math.max(
+    54,
+    displayWidth(cleanUrl) + 6,
+    innerWidth + 24,
+    displayWidth(footerLeft) + displayWidth(clock) + 6,
+  )
   const boxWidth = out?.columns
     ? Math.min(desiredWidth, Math.max(36, out.columns - 2))
     : desiredWidth
@@ -601,11 +623,15 @@ export function renderDeviceAuthBox({
       ? [codeTop, `${codeMid}  ${statusTag}`, codeBot]
       : [codeTop, codeMid, codeBot, statusTag]
 
+  const inlineUrlLine = tr('tui.deviceAuth.openInBrowserInline', {
+    url: linkShown,
+    copied: copyFeedback,
+  })
   const urlLines =
-    displayWidth(`在浏览器里打开 ${linkShown}${copyFeedback}`) <= contentWidth
-      ? [`在浏览器里打开 ${linkShown}${copyFeedback}`]
+    displayWidth(inlineUrlLine) <= contentWidth
+      ? [inlineUrlLine]
       : [
-          '在浏览器里打开：',
+          tr('tui.deviceAuth.openInBrowserHeader'),
           ...wrapWidth(cleanUrl, contentWidth).map((part) =>
             osc8Link(cleanUrl, part, { stream: out, env }),
           ),
@@ -616,10 +642,10 @@ export function renderDeviceAuthBox({
   const footerLines =
     footerGap >= 2
       ? [`${footerLeft}${' '.repeat(footerGap)}${clock}`]
-      : [...wrapWidth(footerLeft, contentWidth), `剩余 ${clock}`]
+      : [...wrapWidth(footerLeft, contentWidth), tr('tui.deviceAuth.remaining', { clock })]
 
   return renderBox({
-    title: '浏览器授权',
+    title: tr('tui.deviceAuth.title'),
     width: boxWidth,
     theme,
     sections: [
@@ -646,6 +672,7 @@ export async function startDeviceAuthWait({
   interactive,
   copy = copyToClipboard,
   env = process.env,
+  locale,
 }: {
   userCode: string
   verificationUrl: string
@@ -658,16 +685,19 @@ export async function startDeviceAuthWait({
   interactive?: boolean
   copy?: typeof copyToClipboard
   env?: Env
+  locale?: Locale
 }): Promise<DeviceWaitHandle> {
+  const loc = localeOf(env, locale)
+  const tr = tFor(loc)
   const cleanCode = plain(userCode)
   const cleanUrl = plain(verificationUrl)
   const isInteractive =
     interactive ?? Boolean(out?.isTTY && (stdin as NodeJS.ReadStream | undefined)?.isTTY)
 
   if (!isInteractive) {
-    out.write(`确认码：${cleanCode}\n`)
-    out.write(`在浏览器里打开 ${cleanUrl}，登录后输入这个确认码\n`)
-    out.write(`等待确认（${Math.ceil(expiresIn / 60)} 分钟内有效）…\n`)
+    out.write(`${tr('tui.deviceAuth.plainCode', { code: cleanCode })}\n`)
+    out.write(`${tr('tui.deviceAuth.plainOpen', { url: cleanUrl })}\n`)
+    out.write(`${tr('tui.deviceAuth.plainWaiting', { minutes: Math.ceil(expiresIn / 60) })}\n`)
     if (browser) open(cleanUrl)
     return {
       stop: () => {},
@@ -695,6 +725,7 @@ export async function startDeviceAuthWait({
         linkCopied,
         out,
         env,
+        locale: loc,
         theme,
       }),
     )
@@ -768,7 +799,7 @@ export async function startDeviceAuthWait({
   }
 }
 
-export function localized(impl: PromptsUi): PromptsUi {
+export function localized(impl: PromptsUi, locale?: Locale): PromptsUi {
   return {
     ...impl,
     select: (options) => impl.select({ showInstructions: false, ...options }),
@@ -778,7 +809,10 @@ export function localized(impl: PromptsUi): PromptsUi {
         required: false,
         ...options,
       }),
-    confirm: (options) => impl.confirm({ active: '是', inactive: '否', ...options }),
+    confirm: (options) => {
+      const tr = tFor(locale ?? getLocale())
+      return impl.confirm({ active: tr('common.yes'), inactive: tr('common.no'), ...options })
+    },
   }
 }
 
@@ -786,11 +820,17 @@ export async function loadPrompts({
   input = process.stdin,
   output = process.stdout,
   env = process.env,
+  locale,
 }: {
   input?: Reader
   output?: Writer & { isTTY?: boolean; columns?: number }
   env?: Env
+  locale?: Locale
 } = {}): Promise<PromptsUi | null> {
   if (!nodeSupported()) return null
-  return localized(createBuiltinPrompts(input as NodeJS.ReadStream, output, env))
+  const pinnedLocale = locale ?? (env !== process.env ? resolveCliLocale(env) : undefined)
+  return localized(
+    createBuiltinPrompts(input as NodeJS.ReadStream, output, env, pinnedLocale),
+    pinnedLocale,
+  )
 }

@@ -25,6 +25,13 @@ import {
   type ResolvedPlatformCommand,
 } from './detection.ts'
 import { readCliPreferences } from './identity.ts'
+import {
+  acceptLanguageHeader,
+  getLocale,
+  resolveCliLocale,
+  tFor,
+  type Locale,
+} from './i18n/index.ts'
 import { countLocal } from './import.ts'
 import { detectLegacyPlugin, type LegacyPluginFindings } from './legacy.ts'
 import { PLATFORMS } from './platforms.ts'
@@ -53,19 +60,32 @@ export {
 
 const TIMEOUT = 5000
 
+function localeOf(env?: Env, locale?: Locale): Locale {
+  if (locale) return locale
+  if (!env || env === process.env) return getLocale()
+  return resolveCliLocale(env)
+}
+
 async function getJson(
   url: string,
   path: string,
+  locale: Locale = getLocale(),
 ): Promise<{ status: number; data: Record<string, unknown> | null }> {
   let res: Response
   let data: Record<string, unknown> | null
   try {
-    res = await fetch(`${url}${path}`, { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) })
+    res = await fetch(`${url}${path}`, {
+      headers: { ...acceptLanguageHeader(locale) },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(TIMEOUT),
+    })
     data = (await res.json().catch(() => null)) as Record<string, unknown> | null
   } catch (err) {
-    throw new KiokuFailure(fetchFailure(err, TIMEOUT))
+    throw new KiokuFailure(fetchFailure(err, TIMEOUT, locale))
   }
-  if (isRedirect(res.status)) throw new KiokuFailure(`返回了跳转（${res.status}）`)
+  if (isRedirect(res.status)) {
+    throw new KiokuFailure(tFor(locale)('tui.panel.redirect', { status: res.status }))
+  }
   return { status: res.status, data }
 }
 
@@ -123,23 +143,27 @@ export interface PanelState {
 
 // 服务器的现状：{ reachable, version, problem, needsSetup, generation, mismatch }。不要访问密钥。
 // 代际不对时 problem 写着下一步，不报成「HTTP 503」
-export async function serverHealth(url: string): Promise<ServerHealthState> {
-  const probe = await probeServer(url)
+export async function serverHealth(
+  url: string,
+  locale: Locale = getLocale(),
+): Promise<ServerHealthState> {
+  const tr = tFor(locale)
+  const probe = await probeServer(url, locale)
   if (probe.state === 'unreachable') {
-    return { reachable: false, problem: probe.problem ?? '无法连接' }
+    return { reachable: false, problem: probe.problem ?? tr('tui.panel.unreachable') }
   }
   const { version, generation } = probe
-  const problem = generationProblem(probe)
+  const problem = generationProblem(probe, locale)
   if (problem) {
     const mismatch = generation !== null && generation < SUPPORTED_API ? 'older' : 'newer'
     return { reachable: true, version, generation, problem, mismatch }
   }
   if (probe.state === 'unavailable') {
-    return { reachable: true, version, generation, problem: '数据库暂时无法连接' }
+    return { reachable: true, version, generation, problem: tr('tui.panel.dbUnavailable') }
   }
   let needsSetup = false
   try {
-    const setup = await getJson(url, '/v1/setup/status')
+    const setup = await getJson(url, '/v1/setup/status', locale)
     needsSetup = setup.status === 200 && setup.data?.needsSetup === true
   } catch {
     // 无法获取初始化状态时按已初始化处理
@@ -167,16 +191,18 @@ export async function defaultServerUrl(env: Env): Promise<string | null> {
 }
 
 // 未解析出有效服务地址时，检查环境变量是否格式有误或误用了 KIOKU_URL
-export function serverEnvHint(env: Env): string | null {
+export function serverEnvHint(env: Env, locale?: Locale): string | null {
+  const loc = localeOf(env, locale)
+  const tr = tFor(loc)
   const rawServerUrl = (env.KIOKU_SERVER_URL ?? '').trim()
   if (rawServerUrl) {
     const clean = rawServerUrl.replace(/\/+$/, '')
-    const problem = serverUrlProblem(clean)
-    if (problem) return `环境变量 KIOKU_SERVER_URL 格式有误：${problem}`
+    const problem = serverUrlProblem(clean, loc)
+    if (problem) return tr('tui.panel.invalidServerUrlEnv', { problem })
     return null
   }
   if ((env.KIOKU_URL ?? '').trim()) {
-    return '检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL'
+    return tr('tui.panel.wrongUrlEnv')
   }
   return null
 }
@@ -186,6 +212,7 @@ export async function scanLocalPlatform(
   id: string,
   { env, cwd, url }: { env: Env; cwd: string; url: string | null },
 ): Promise<{ row: PlatformRow; config: TargetConfig | null }> {
+  const locale = localeOf(env)
   const platform = PLATFORMS[id]
   const detected = await detectPlatformPresence(id, env)
   const present = detected.presence !== 'absent'
@@ -211,7 +238,7 @@ export async function scanLocalPlatform(
       config = await platform.readConfig(env)
     } catch (err) {
       row.connection = 'broken'
-      row.reason = failureText(err)
+      row.reason = failureText(err, locale)
     }
   }
   if (config) {
@@ -255,15 +282,20 @@ export async function scanLocalPlatform(
 export async function verifyPlatformRemote(
   row: PlatformRow,
   config: TargetConfig,
+  localeOrOpts?: Locale | { env?: Env; locale?: Locale },
 ): Promise<PlatformRow> {
+  const locale =
+    typeof localeOrOpts === 'string'
+      ? localeOrOpts
+      : localeOf(localeOrOpts?.env, localeOrOpts?.locale)
   const next: PlatformRow = { ...row }
   delete next.checking
   try {
-    next.who = await whoami(config)
+    next.who = await whoami(config, locale)
     next.connection = 'ok'
   } catch (err) {
     next.connection = err instanceof KeyRejected ? 'invalid' : 'unknown'
-    next.reason = failureText(err)
+    next.reason = failureText(err, locale)
   }
   return next
 }
@@ -276,8 +308,9 @@ export async function scanPlatform(
   id: string,
   { env, cwd, url }: { env: Env; cwd: string; url: string | null },
 ): Promise<PlatformRow> {
+  const locale = localeOf(env)
   const { row, config } = await scanLocalPlatform(id, { env, cwd, url })
-  return config ? verifyPlatformRemote(row, config) : row
+  return config ? verifyPlatformRemote(row, config, locale) : row
 }
 
 // 面板的全部现状。url 为空时只扫本机
@@ -290,19 +323,28 @@ export async function scan({
   cwd: string
   url: string | null
 }): Promise<PanelState> {
-  const server = url ? { url, ...(await serverHealth(url)) } : null
+  const locale = localeOf(env)
+  const server = url ? { url, ...(await serverHealth(url, locale)) } : null
   const platforms = await Promise.all(
     Object.keys(PLATFORMS).map((id) => scanPlatform(id, { env, cwd, url })),
   )
   return { server, platforms }
 }
 
-const PLUGIN_NAMES = new Map<boolean | null, string>([
-  [true, '已安装'],
-  [false, '未安装'],
-  [null, '无法判断'],
-])
-const MEMORY_NAMES: Record<string, string> = { off: '已停用', on: '未停用', none: '无' }
+function pluginName(plugin: boolean | null, locale: Locale): string {
+  const tr = tFor(locale)
+  if (plugin === true) return tr('tui.panel.plugin.installed')
+  if (plugin === false) return tr('tui.panel.plugin.notInstalled')
+  return tr('tui.panel.plugin.unknown')
+}
+
+function memoryName(memory: PlatformRow['memory'], locale: Locale): string {
+  const tr = tFor(locale)
+  if (memory === 'off') return tr('tui.panel.memory.off')
+  if (memory === 'on') return tr('tui.panel.memory.on')
+  if (memory === 'none') return tr('tui.panel.memory.none')
+  return tr('tui.panel.memory.unknown')
+}
 
 // 能不能停用：配过（不管现在能不能用），或者 Claude Code 的自动记忆停着
 export function canDisable(row: Pick<PlatformRow, 'connection' | 'memory'>): boolean {
@@ -315,65 +357,91 @@ export function canDisable(row: Pick<PlatformRow, 'connection' | 'memory'>): boo
 // 平台接到哪一步，一个短词
 export function connectionText(
   row: Pick<PlatformRow, 'connection' | 'plugin' | 'otherServer' | 'present' | 'presence'>,
+  locale: Locale = getLocale(),
 ): string {
-  if (row.connection === 'manual') return row.plugin ? '插件已启用' : '未接入'
-  if (row.connection === 'ok' && row.otherServer) return '接到另一台服务器'
+  const tr = tFor(locale)
+  if (row.connection === 'manual') {
+    return row.plugin ? tr('tui.panel.conn.pluginEnabled') : tr('tui.panel.conn.notConnected')
+  }
+  if (row.connection === 'ok' && row.otherServer) return tr('tui.panel.conn.otherServer')
   const presence = effectivePresence(row)
-  return (
-    {
-      ok: '已接入',
-      none: presence === 'installed' ? '未接入' : presence === 'config-only' ? '仅配置' : '未安装',
-      invalid: '已失效',
-      unknown: '无法判断',
-      broken: '配置有误',
-    }[row.connection] ?? '无法判断'
-  )
+  switch (row.connection) {
+    case 'ok':
+      return tr('tui.panel.conn.connected')
+    case 'none':
+      return presence === 'installed'
+        ? tr('tui.panel.conn.notConnected')
+        : presence === 'config-only'
+          ? tr('tui.panel.conn.configOnly')
+          : tr('tui.panel.conn.notInstalled')
+    case 'invalid':
+      return tr('tui.panel.conn.invalid')
+    case 'unknown':
+      return tr('tui.panel.conn.unknown')
+    case 'broken':
+      return tr('tui.panel.conn.broken')
+    default:
+      return tr('tui.panel.conn.unknown')
+  }
 }
 
-export function platformDetails(row: PlatformRow): {
+export function platformDetails(
+  row: PlatformRow,
+  locale: Locale = getLocale(),
+): {
   head: string
   facts: string[]
   details: string[]
 } {
-  const head = connectionText(row)
+  const tr = tFor(locale)
+  const head = connectionText(row, locale)
   const facts: string[] = []
   if (row.connection === 'ok' && row.who) {
     const { accountName, key } = row.who
-    facts.push(`访问密钥 ${plain(key.name)}（${plain(key.prefix)}）`)
+    facts.push(tr('tui.panel.fact.key', { name: plain(key.name), prefix: plain(key.prefix) }))
     if (accountName) {
-      facts.push(`账号 ${plain(accountName)}`)
+      facts.push(tr('tui.panel.fact.account', { name: plain(accountName) }))
     }
     if (key.runtimeFamily !== PLATFORMS[row.id].runtimeFamily) {
-      facts.push('访问密钥运行时类型不匹配')
+      facts.push(tr('tui.panel.fact.runtimeMismatch'))
     }
   }
   if (row.otherServer && row.url) facts.push(shownUrl(row.url))
   if (row.reason) facts.push(row.reason)
 
   const details: string[] = []
-  if (row.connection === 'manual') details.push('访问密钥 无法判断（在 /plugin 里填）')
-  details.push(`插件 ${PLUGIN_NAMES.get(row.plugin) ?? '无法判断'}`)
-  const reenabled = row.reenabledIn ? `（被 ./${row.reenabledIn} 重新启用）` : ''
-  details.push(`自带记忆 ${(row.memory && MEMORY_NAMES[row.memory]) ?? '无法判断'}${reenabled}`)
+  if (row.connection === 'manual') details.push(tr('tui.panel.detail.manualKey'))
+  details.push(tr('tui.panel.detail.plugin', { status: pluginName(row.plugin, locale) }))
+  const reenabled = row.reenabledIn
+    ? tr('tui.panel.detail.reenabledIn', { path: row.reenabledIn })
+    : ''
+  details.push(tr('tui.panel.detail.memory', { status: memoryName(row.memory, locale), reenabled }))
   if (row.local) {
     const pending = !row.pending
       ? ''
       : row.pending.pending === null
-        ? '（未迁移 无法判断）'
-        : `（未迁移 ${row.pending.pending} 条）`
-    details.push(`本地记忆 ${row.local} 条${pending}`)
+        ? tr('tui.panel.detail.pendingUnknown')
+        : tr('tui.panel.detail.pendingCount', { count: row.pending.pending })
+    details.push(tr('tui.panel.detail.localMemory', { count: row.local, pending }))
   }
-  if (row.legacyPlugin?.legacySource) details.push(`旧插件来源 ${row.legacyPlugin.legacySource}`)
-  if (row.legacyPlugin?.outdatedPlugin) details.push(`插件过旧 ${row.legacyPlugin.outdatedPlugin}`)
+  if (row.legacyPlugin?.legacySource) {
+    details.push(tr('tui.panel.detail.legacySource', { source: row.legacyPlugin.legacySource }))
+  }
+  if (row.legacyPlugin?.outdatedPlugin) {
+    details.push(tr('tui.panel.detail.outdatedPlugin', { info: row.legacyPlugin.outdatedPlugin }))
+  }
   if (row.conflicts?.length) {
-    details.push(`冲突 ${conflictToolsText(row.conflicts)}`)
+    details.push(
+      tr('tui.panel.detail.conflicts', { tools: conflictToolsText(row.conflicts, locale) }),
+    )
   }
   return { head, facts, details }
 }
 
-function platformLines(row: PlatformRow): string[] {
-  const { head, facts, details } = platformDetails(row)
-  const first = [`${row.name}：${head}`, ...facts].join(' · ')
+function platformLines(row: PlatformRow, locale: Locale): string[] {
+  const tr = tFor(locale)
+  const { head, facts, details } = platformDetails(row, locale)
+  const first = [tr('tui.panel.platformHead', { name: row.name, head }), ...facts].join(' · ')
   // 未安装、未配过且没有冲突的客户端只写一行
   if (
     effectivePresence(row) !== 'installed' &&
@@ -389,19 +457,25 @@ function platformLines(row: PlatformRow): string[] {
 export function renderPanel(
   state: PanelState,
   { collapseUninstalled = false }: { collapseUninstalled?: boolean } = {},
+  locale: Locale = getLocale(),
 ): string {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const lines: string[] = []
   const { server } = state
-  if (!server) lines.push('服务器：未设置（请先填写地址或在本机启动）')
+  if (!server) lines.push(tr('tui.panel.serverUnset'))
   else {
     const facts: string[] = []
-    if (!server.reachable) facts.push(`无法连接（${server.problem}）`)
-    else {
-      facts.push(server.problem ?? '可连接')
-      if (server.version) facts.push(`版本 ${server.version}`)
-      if (server.needsSetup) facts.push('未初始化')
+    if (!server.reachable) {
+      facts.push(
+        tr('tui.panel.serverUnreachable', { problem: server.problem ?? tr('common.unknown') }),
+      )
+    } else {
+      facts.push(server.problem ?? tr('tui.panel.serverReachable'))
+      if (server.version) facts.push(tr('tui.panel.serverVersion', { version: server.version }))
+      if (server.needsSetup) facts.push(tr('tui.panel.serverNeedsSetup'))
     }
-    lines.push(`服务器：${shownUrl(server.url)}（${facts.join(' · ')}）`)
+    lines.push(tr('tui.panel.serverLine', { url: shownUrl(server.url), facts: facts.join(' · ') }))
   }
   lines.push('')
   const uninstalled: PlatformRow[] = []
@@ -415,11 +489,14 @@ export function renderPanel(
       uninstalled.push(row)
       continue
     }
-    lines.push(...platformLines(row))
+    lines.push(...platformLines(row, locale))
   }
   if (uninstalled.length) {
     lines.push(
-      `未检测到客户端（${uninstalled.length} 个）：${uninstalled.map((r) => r.name).join('、')}`,
+      tr('tui.panel.uninstalledSummary', {
+        count: uninstalled.length,
+        names: uninstalled.map((r) => r.name).join(sep),
+      }),
     )
   }
   return lines.join('\n')
@@ -448,8 +525,6 @@ export function connectCandidates(state: PanelState): PlatformRow[] {
   )
 }
 
-const names = (rows: Array<{ name: string }>) => rows.map((row) => row.name).join('、')
-
 export interface PanelAction {
   value: string
   label: string
@@ -457,25 +532,44 @@ export interface PanelAction {
 }
 
 // 面板下面列出的动作：{ value, label, hint? }，按缺什么排在前面
-export function actionsFor(state: PanelState): PanelAction[] {
+export function actionsFor(state: PanelState, locale: Locale = getLocale()): PanelAction[] {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  const names = (rows: Array<{ name: string }>) => rows.map((row) => row.name).join(sep)
   const actions: PanelAction[] = []
   const { server } = state
   const ready = Boolean(server?.reachable && !server.problem && !server.needsSetup)
   if (!server || !server.reachable) {
-    actions.push({ value: 'local', label: '在本机启动 Kioku', hint: '用 Docker' })
+    actions.push({
+      value: 'local',
+      label: tr('tui.panel.action.local'),
+      hint: tr('tui.panel.action.localHint'),
+    })
   }
-  if (!server)
-    actions.push({ value: 'server', label: '填写服务器地址', hint: '已有远端或本机服务' })
+  if (!server) {
+    actions.push({
+      value: 'server',
+      label: tr('tui.panel.action.server'),
+      hint: tr('tui.panel.action.serverHint'),
+    })
+  }
   if (server?.needsSetup) {
-    actions.push({ value: 'open', label: '打开管理界面初始化', hint: '建第一个管理员' })
+    actions.push({
+      value: 'open',
+      label: tr('tui.panel.action.open'),
+      hint: tr('tui.panel.action.openHint'),
+    })
   }
   if (ready) {
     const migrateList = migrationCandidates(state)
     if (migrateList.length) {
       actions.push({
         value: 'migrate',
-        label: `从旧版迁移 ${names(migrateList)}（${migrateList.length} 个客户端）`,
-        hint: '更新插件并批量重新授权',
+        label: tr('tui.panel.action.migrate', {
+          names: names(migrateList),
+          count: migrateList.length,
+        }),
+        hint: tr('tui.panel.action.migrateHint'),
       })
     }
     const candidates = connectCandidates(state)
@@ -483,14 +577,24 @@ export function actionsFor(state: PanelState): PanelAction[] {
     if (present.length) {
       actions.push({
         value: 'connect',
-        label: `接入 ${names(present)}（${present.length} 个未接入）`,
+        label: tr('tui.panel.action.connectPresent', {
+          names: names(present),
+          count: present.length,
+        }),
       })
     } else if (candidates.length) {
-      actions.push({ value: 'connect', label: '接入其他客户端', hint: '本机未检测到' })
+      actions.push({
+        value: 'connect',
+        label: tr('tui.panel.action.connectOther'),
+        hint: tr('tui.panel.action.connectOtherHint'),
+      })
     }
     const invalid = state.platforms.filter((row) => row.connection === 'invalid')
     if (invalid.length) {
-      actions.push({ value: 'reauth', label: `重新授权 ${names(invalid)}（访问密钥已失效）` })
+      actions.push({
+        value: 'reauth',
+        label: tr('tui.panel.action.reauth', { names: names(invalid) }),
+      })
     }
   }
   const claude = state.platforms.find((row) => row.id === 'claude-code')
@@ -500,7 +604,7 @@ export function actionsFor(state: PanelState): PanelAction[] {
     claude.memory === 'on' &&
     !claude.reenabledIn
   ) {
-    actions.push({ value: 'claude-memory', label: '停用 Claude Code 的自动记忆' })
+    actions.push({ value: 'claude-memory', label: tr('tui.panel.action.claudeMemory') })
   }
   if (ready) {
     for (const row of state.platforms) {
@@ -511,27 +615,35 @@ export function actionsFor(state: PanelState): PanelAction[] {
       if (row.pending?.pending === 0) continue
       const count =
         typeof row.pending?.pending === 'number'
-          ? `未迁移 ${row.pending.pending} 条`
-          : `${row.local} 条`
-      actions.push({ value: `import:${row.id}`, label: `迁移 ${row.name} 的本地记忆（${count}）` })
+          ? tr('tui.panel.action.importPending', { count: row.pending.pending })
+          : tr('tui.panel.action.importTotal', { count: row.local })
+      actions.push({
+        value: `import:${row.id}`,
+        label: tr('tui.panel.action.import', { name: row.name, count }),
+      })
     }
   }
   const conflicted = state.platforms.filter((row) => row.conflicts?.some((c) => c.removable))
   if (conflicted.length) {
     actions.push({
       value: 'clean',
-      label: '清理冲突的记忆工具',
+      label: tr('tui.panel.action.clean'),
       hint: conflictToolsText(
         conflicted.flatMap((row) => row.conflicts!.filter((c) => c.removable)),
+        locale,
       ),
     })
   }
   if (state.platforms.some(canDisable)) {
-    actions.push({ value: 'disable', label: '停用某个客户端', hint: '恢复自带记忆、清掉配置' })
+    actions.push({
+      value: 'disable',
+      label: tr('tui.panel.action.disable'),
+      hint: tr('tui.panel.action.disableHint'),
+    })
   }
-  actions.push({ value: 'doctor', label: '检查（doctor）' })
-  if (server) actions.push({ value: 'server', label: '更换服务器地址' })
-  actions.push({ value: 'refresh', label: '刷新' })
-  actions.push({ value: 'exit', label: '退出' })
+  actions.push({ value: 'doctor', label: tr('tui.panel.action.doctor') })
+  if (server) actions.push({ value: 'server', label: tr('tui.panel.action.changeServer') })
+  actions.push({ value: 'refresh', label: tr('tui.panel.action.refresh') })
+  actions.push({ value: 'exit', label: tr('tui.panel.action.exit') })
   return actions
 }

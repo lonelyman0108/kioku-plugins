@@ -44,6 +44,12 @@ class FakeKioku:
         return 200, {"jsonrpc": "2.0", "id": 1, "result": result}, {}
 
 
+@pytest.fixture(autouse=True)
+def _clean_locale_env(monkeypatch):
+    for var in ("KIOKU_LANG", "KIOKU_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture
 def kioku():
     fake = FakeKioku()
@@ -53,7 +59,12 @@ def kioku():
             raw = self.rfile.read(int(self.headers.get("content-length") or 0))
             body = json.loads(raw.decode("utf-8"))
             fake.requests.append(
-                {"path": self.path, "auth": self.headers.get("authorization"), "body": body}
+                {
+                    "path": self.path,
+                    "auth": self.headers.get("authorization"),
+                    "accept_language": self.headers.get("accept-language"),
+                    "body": body,
+                }
             )
             if fake.gate is not None:
                 fake.gate.wait(5)

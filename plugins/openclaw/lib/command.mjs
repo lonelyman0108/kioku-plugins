@@ -9,6 +9,7 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 
 import { KiokuFailure } from './http.mjs'
+import { resolveLocale, tCore } from './i18n.mjs'
 
 const WINDOWS_APPS_STUB = /[\\/]Microsoft[\\/]WindowsApps[\\/][^\\/]+$/i
 
@@ -88,14 +89,21 @@ function escapeArgument(value, twice) {
 
 // 怎么起这个命令：{ file, args, options, shell }，交给 spawn、execFile；Windows 上找不到这个命令时为 null。
 // shell 为真表示中间隔着一层 cmd.exe，结束它要用 killTree。别的系统上原样返回，找不到由系统报 ENOENT
-export function launch(name, args, env, { platform = process.platform, exists } = {}) {
+export function launch(
+  name,
+  args,
+  env,
+  { platform = process.platform, exists = undefined, locale = undefined } = {},
+) {
   if (platform !== 'win32') return { file: name, args, options: {}, shell: false }
   const file = findCommand(name, env, { exists })
   if (!file) return null
   if (!/\.(cmd|bat)$/i.test(file)) return { file, args, options: {}, shell: false }
   // cmd.exe 把换行当成一行命令的结尾，后面的参数会悄悄丢掉：不起
   if ([file, ...args].some((item) => /[\r\n]/.test(String(item)))) {
-    throw new KiokuFailure('参数里有换行，经 cmd.exe 起的命令收不到完整的参数')
+    throw new KiokuFailure(
+      tCore('core.command.newlineInCmdArgs', undefined, resolveLocale(env, locale)),
+    )
   }
   const twice = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(file)
   const line = [file.replace(META, '^$1'), ...args.map((arg) => escapeArgument(arg, twice))]
