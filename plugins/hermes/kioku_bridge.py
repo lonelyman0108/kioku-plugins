@@ -20,6 +20,8 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
+from .i18n import detect_locale, normalize_locale, t
+
 logger = logging.getLogger("kioku")
 
 # 各事件等待服务端的上限（秒）。召回在用户发出消息之后等着，给得紧
@@ -52,33 +54,36 @@ def clip(text: str, limit: int) -> str:
     return units[: limit * 2].decode("utf-16-le", "ignore")
 
 
-def server_url_problem(url: str) -> str | None:
+def server_url_problem(url: str, *, locale: str | None = None) -> str | None:
     """服务地址的问题；没有问题时为 None。"""
+    loc = normalize_locale(locale) or detect_locale()
     if not url:
-        return "没有配置 Kioku 的服务地址"
+        return t("url.missing", locale=loc)
     if re.search(r"[\s\x00-\x1f\x7f]", url):
-        return "服务地址里不能有空白或控制字符"
+        return t("url.whitespace", locale=loc)
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
-        return "服务地址要以 http:// 或 https:// 开头"
+        return t("url.scheme", locale=loc)
     if parts.username or parts.password or parts.query or parts.fragment:
-        return "服务地址里不要带账号密码、查询参数"
+        return t("url.extras", locale=loc)
     return None
 
 
-def key_problem(key: str) -> str | None:
+def key_problem(key: str, *, locale: str | None = None) -> str | None:
+    loc = normalize_locale(locale) or detect_locale()
     if not key:
-        return "没有配置 Kioku 的访问密钥"
+        return t("key.missing", locale=loc)
     # 整个都要是可见的 ASCII 字符（结尾带一个换行也不行：它会进请求头）
     if not _KEY.fullmatch(key):
-        return "访问密钥的格式不对：只能是可见的 ASCII 字符，不能有空白"
+        return t("key.format", locale=loc)
     return None
 
 
 # 没有内容的输入：问候、应答这类，不值得召回一次
 _TRIVIAL = re.compile(
     r"^(yes|no|ok|okay|sure|thanks|thank you|y|n|yep|nope|hi|hey|hello|continue|go ahead|"
-    r"got it|done|next|好|好的|嗯|是|不|对|行|可以|继续|谢谢|你好|收到)[\s!?.,。！？，~]*$",
+    r"got it|done|next|好|好的|嗯|是|不|对|對|行|可以|继续|繼續|开始|開始|谢谢|謝謝|你好|收到|"
+    r"没问题|沒問題|了解|瞭解)[\s!?.,。！？，~]*$",
     re.IGNORECASE,
 )
 
@@ -96,10 +101,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _failure_kind(exc: BaseException) -> str:
+def _failure_kind(exc: BaseException, locale: str | None = None) -> str:
     """错误的类别：只取类名，不取文字（文字里可能带着请求头）。"""
     if isinstance(exc, TimeoutError) or "timed out" in str(getattr(exc, "reason", "")):
-        return "超时"
+        return t("http.timeout", locale=locale)
     return type(exc).__name__
 
 
@@ -119,8 +124,18 @@ def _error_code(exc: urllib.error.HTTPError) -> str | None:
 class KiokuClient:
     """向 Kioku 发请求。每次调用都可能抛 KiokuFailure。"""
 
-    def __init__(self, url: str, key: str, opener: urllib.request.OpenerDirector | None = None):
-        problem = server_url_problem(url) or key_problem(key)
+    def __init__(
+        self,
+        url: str,
+        key: str,
+        opener: urllib.request.OpenerDirector | None = None,
+        *,
+        locale: str | None = None,
+    ):
+        self._locale = normalize_locale(locale) or detect_locale()
+        problem = server_url_problem(url, locale=self._locale) or key_problem(
+            key, locale=self._locale
+        )
         if problem:
             raise KiokuFailure(problem)
         self.url = url.rstrip("/")
@@ -134,6 +149,7 @@ class KiokuClient:
     def _post(
         self, path: str, body: dict[str, Any], timeout: float, accept: str
     ) -> tuple[str, str]:
+        loc = self._locale
         request = urllib.request.Request(
             f"{self.url}{path}",
             data=json.dumps(body).encode("utf-8"),
@@ -142,28 +158,29 @@ class KiokuClient:
                 "content-type": "application/json",
                 "accept": accept,
                 "authorization": f"Bearer {self._key}",
+                "Accept-Language": loc,
             },
         )
         try:
             with self._opener.open(request, timeout=timeout) as response:
                 raw = response.read(_MAX_RESPONSE + 1)
                 if len(raw) > _MAX_RESPONSE:
-                    raise KiokuFailure("Kioku 的响应太大")
+                    raise KiokuFailure(t("http.responseTooLarge", locale=loc))
                 return raw.decode("utf-8", "replace"), response.headers.get("content-type", "")
         except urllib.error.HTTPError as exc:
             if 300 <= exc.code < 400:
-                raise KiokuFailure(
-                    f"Kioku 返回了跳转（{exc.code}），把地址改成跳转之后的地址"
-                ) from None
+                raise KiokuFailure(t("http.redirect", locale=loc, code=exc.code)) from None
             if exc.code == 503 and _error_code(exc) == "database_unavailable":
-                raise KiokuFailure("Kioku 的数据库暂时无法连接，请稍后重试") from None
-            raise KiokuFailure(f"Kioku 返回 HTTP {exc.code}") from None
+                raise KiokuFailure(t("http.databaseUnavailable", locale=loc)) from None
+            raise KiokuFailure(t("http.status", locale=loc, code=exc.code)) from None
         except KiokuFailure:
             raise
         # 连不上、超时、TLS、对方断开这类（URLError、TimeoutError、SSLError 都是 OSError）；
         # 地址或请求头里有编不进去的字符是 ValueError（UnicodeError 也是它），文字里可能带着请求头，同样只取类别
         except (OSError, http.client.HTTPException, ValueError) as exc:
-            raise KiokuFailure(f"无法连接 Kioku（{_failure_kind(exc)}）") from None
+            raise KiokuFailure(
+                t("http.connectFailed", locale=loc, kind=_failure_kind(exc, loc))
+            ) from None
 
     def event(self, event: str, body: dict[str, Any]) -> str:
         """交一个生命周期事件，返回服务端要注入的文本（没有时为空字符串）。"""
@@ -175,7 +192,7 @@ class KiokuClient:
         try:
             payload = json.loads(text)
         except ValueError:
-            raise KiokuFailure("Kioku 的响应格式不对") from None
+            raise KiokuFailure(t("http.invalidResponse", locale=self._locale)) from None
         return context_of(payload.get("hostOutput") if isinstance(payload, dict) else None)
 
     def rpc(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -193,9 +210,9 @@ class KiokuClient:
         try:
             message = json.loads(text)
         except ValueError:
-            raise KiokuFailure("Kioku 的响应格式不对") from None
+            raise KiokuFailure(t("http.invalidResponse", locale=self._locale)) from None
         if not isinstance(message, dict) or not isinstance(message.get("result"), dict):
-            raise KiokuFailure("Kioku 的工具接口返回了错误")
+            raise KiokuFailure(t("mcp.toolError", locale=self._locale))
         return message["result"]
 
 
@@ -310,9 +327,11 @@ class KiokuSession:
         client_factory: Callable[[], KiokuClient],
         *,
         spawn: Callable[..., threading.Thread] | None = None,
+        locale: str | None = None,
     ):
         self._client_factory = client_factory
         self._client: KiokuClient | None = None
+        self._explicit_locale = normalize_locale(locale)
         self._spawn = spawn or (
             lambda target, name: threading.Thread(target=target, name=name, daemon=True)
         )
@@ -331,6 +350,9 @@ class KiokuSession:
         self._tools_lock = threading.Lock()
         self._lock = threading.Lock()
 
+    def _locale(self) -> str:
+        return self._explicit_locale or detect_locale()
+
     # -- 开始 ---------------------------------------------------------------
 
     def start(self, session_id: str, **kwargs: Any) -> None:
@@ -342,6 +364,7 @@ class KiokuSession:
         self.session_id = clip(session_id or "", MAX_SESSION_ID)
         self.primary = (kwargs.get("agent_context") or "primary") == "primary"
         platform = kwargs.get("platform")
+        loc = self._locale()
         # 只认本机的入口，认不出的一律不启用。只看有没有网关的标识不够：
         # API 服务器这类入口在调用方不带会话头时两个标识都没有
         if (
@@ -349,14 +372,22 @@ class KiokuSession:
             or kwargs.get("gateway_session_key")
             or kwargs.get("chat_id")
         ):
-            self.inactive_reason = "只在本机的会话里启用 Kioku"
-            logger.info("Kioku：%s（platform=%r）", self.inactive_reason, platform)
+            self.inactive_reason = t("session.localOnly", locale=loc)
+            logger.info(
+                "%s",
+                t(
+                    "session.inactiveLog",
+                    locale=loc,
+                    reason=self.inactive_reason,
+                    platform=repr(platform),
+                ),
+            )
             return
         try:
             self._client = self._client_factory()
         except KiokuFailure as exc:
             self.inactive_reason = str(exc)
-            logger.warning("Kioku 未生效：%s", exc)
+            logger.warning("%s", t("session.clientFailedLog", locale=loc, reason=exc))
             return
         self.active = True
         self._device_key = device_key_of()
@@ -382,7 +413,15 @@ class KiokuSession:
             self._project = project_of(cwd if isinstance(cwd, str) else None)
             self._boot = self._client.event("session.start", self._body())  # type: ignore[union-attr]
         except KiokuFailure as exc:
-            logger.warning("Kioku session.start 未生效：%s", exc)
+            logger.warning(
+                "%s",
+                t(
+                    "session.eventFailedLog",
+                    locale=self._locale(),
+                    event="session.start",
+                    reason=exc,
+                ),
+            )
 
     # -- 每轮 ---------------------------------------------------------------
 
@@ -398,7 +437,15 @@ class KiokuSession:
                 "prompt.submit", {**self._body(), "prompt": clip(prompt, MAX_PROMPT)}
             )
         except KiokuFailure as exc:
-            logger.warning("Kioku prompt.submit 未生效：%s", exc)
+            logger.warning(
+                "%s",
+                t(
+                    "session.eventFailedLog",
+                    locale=self._locale(),
+                    event="prompt.submit",
+                    reason=exc,
+                ),
+            )
             return ""
 
     def turn_end(self, user: str, reply: str) -> None:
@@ -410,7 +457,7 @@ class KiokuSession:
         body = {**self._body(), "user": clip(user, MAX_PROMPT), "reply": clip(reply, MAX_REPLY)}
 
         with self._lock:
-            self._pending = [t for t in self._pending if t.is_alive()]
+            self._pending = [item for item in self._pending if item.is_alive()]
             previous = self._pending[-1] if self._pending else None
 
             def send() -> None:
@@ -420,7 +467,15 @@ class KiokuSession:
                 try:
                     self._client.event("turn.end", body)  # type: ignore[union-attr]
                 except KiokuFailure as exc:
-                    logger.warning("Kioku turn.end 未生效：%s", exc)
+                    logger.warning(
+                        "%s",
+                        t(
+                            "session.eventFailedLog",
+                            locale=self._locale(),
+                            event="turn.end",
+                            reason=exc,
+                        ),
+                    )
 
             thread = self._spawn(send, "kioku-turn-end")
             self._pending.append(thread)
@@ -451,11 +506,17 @@ class KiokuSession:
                 client = self._client or self._client_factory()
                 self._tools = tool_schemas(client.rpc("tools/list", {}, TOOLS_TIMEOUT))
             except KiokuFailure as exc:
-                logger.warning("Kioku 的工具没有取到，这次运行里没有 kioku 的工具：%s", exc)
+                logger.warning(
+                    "%s",
+                    t("session.toolsLoadFailedLog", locale=self._locale(), reason=exc),
+                )
 
     def call_tool(self, name: str, args: dict[str, Any]) -> str:
         if not self.active or name not in {tool["name"] for tool in self._tools}:
-            return json.dumps({"error": "这个会话里没有这个工具"}, ensure_ascii=False)
+            return json.dumps(
+                {"error": t("session.toolUnavailable", locale=self._locale())},
+                ensure_ascii=False,
+            )
         try:
             result = self._client.rpc(  # type: ignore[union-attr]
                 "tools/call", {"name": name, "arguments": args or {}}, TOOL_CALL_TIMEOUT

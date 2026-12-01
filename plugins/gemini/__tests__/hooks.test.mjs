@@ -12,12 +12,14 @@ const KEY = 'kioku_test_key'
 let server
 let base
 let events = []
+let headersList = []
 beforeAll(async () => {
   server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
     events.push(body)
+    headersList.push(req.headers)
     res.writeHead(200, { 'content-type': 'application/json' })
     const hookEventName = body.event === 'session.start' ? 'SessionStart' : 'BeforeAgent'
     const additionalContext =
@@ -44,6 +46,7 @@ let dir
 let env
 beforeEach(() => {
   events = []
+  headersList = []
   dir = mkdtempSync(join(tmpdir(), 'kioku-gemini-hook-'))
   env = { KIOKU_CONFIG_DIR: dir }
   writeFileSync(join(dir, 'gemini.json'), JSON.stringify({ serverUrl: base, apiKey: KEY }))
@@ -128,6 +131,46 @@ describe('Gemini CLI Kioku 钩子', () => {
     try {
       const hint = await forwardGeminiEvent('session.start', '{}', { KIOKU_CONFIG_DIR: emptyDir })
       expect(hint).toContain('kioku setup gemini')
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true })
+    }
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言提示、错误与 Accept-Language 请求头', async () => {
+    const emptyDir = mkdtempSync(join(tmpdir(), 'kioku-gemini-lang-'))
+    try {
+      const cases = [
+        {
+          lang: 'zh-CN',
+          notConfigured: 'Kioku 插件尚未配置服务地址和访问密钥',
+          unknownEvent: '未知事件 bogus',
+        },
+        {
+          lang: 'zh-TW',
+          notConfigured: 'Kioku 外掛尚未設定服務位址與存取金鑰',
+          unknownEvent: '未知事件 bogus',
+        },
+        {
+          lang: 'en',
+          notConfigured: 'Kioku plugin is not configured with a server URL and API key',
+          unknownEvent: 'Unknown event bogus',
+        },
+      ]
+      for (const item of cases) {
+        headersList = []
+        await forwardGeminiEvent('session.start', '{}', { ...env, KIOKU_LANG: item.lang })
+        expect(headersList[0]['accept-language']).toBe(item.lang)
+
+        const hint = await forwardGeminiEvent('session.start', '{}', {
+          KIOKU_CONFIG_DIR: emptyDir,
+          KIOKU_LANG: item.lang,
+        })
+        expect(hint).toContain(item.notConfigured)
+
+        await expect(
+          forwardGeminiEvent('bogus', '{}', { ...env, KIOKU_LANG: item.lang }),
+        ).rejects.toThrow(item.unknownEvent)
+      }
     } finally {
       rmSync(emptyDir, { recursive: true, force: true })
     }

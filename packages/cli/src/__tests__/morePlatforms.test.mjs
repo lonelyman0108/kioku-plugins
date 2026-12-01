@@ -296,4 +296,58 @@ describe('opencode / gemini / agy 接入与检查', () => {
     expect(undone.text).toContain('已清理托管的 Gemini CLI 扩展缓存目录')
     expect(existsSync(managedDir)).toBe(false)
   })
+
+  it('opencode / gemini / agy 支持 zh-CN、zh-TW 与 en 三语言 setup / doctor / undo', async () => {
+    const cases = [
+      {
+        locale: 'zh-CN',
+        opencodeDone: 'OpenCode 已配好',
+        opencodeOk: 'OpenCode 里登记了 kioku 插件',
+        geminiDone: 'Gemini CLI 已配好',
+        geminiOff: 'Gemini CLI 自带的 save_memory 已停用（excludeTools）',
+        agyDone: 'Antigravity 已配好',
+        agyMcp: '里的 mcpServers.kioku 已配好',
+      },
+      {
+        locale: 'zh-TW',
+        opencodeDone: 'OpenCode 已設定完成',
+        opencodeOk: 'OpenCode 已登記 kioku 外掛',
+        geminiDone: 'Gemini CLI 已設定完成',
+        geminiOff: 'Gemini CLI 內建的 save_memory 已停用（excludeTools）',
+        agyDone: 'Antigravity 已設定完成',
+        agyMcp: '中的 mcpServers.kioku 已設定完成',
+      },
+      {
+        locale: 'en',
+        opencodeDone: 'OpenCode configured',
+        opencodeOk: 'OpenCode kioku plugin is registered',
+        geminiDone: 'Gemini CLI configured',
+        geminiOff: 'Gemini CLI built-in save_memory is disabled (excludeTools)',
+        agyDone: 'Antigravity configured',
+        agyMcp: 'is configured',
+      },
+    ]
+
+    for (const item of cases) {
+      env = { ...env, KIOKU_LANG: item.locale }
+
+      whoFamily = 'opencode'
+      const ocSetup = await run(setup, ['opencode', '--server-url', base])
+      expect(ocSetup.text).toContain(item.opencodeDone)
+      expect((await run(doctor, ['opencode'])).text).toContain(item.opencodeOk)
+      expect((await run(setup, ['opencode', '--undo'])).code).toBe(0)
+
+      whoFamily = 'gemini'
+      const gmSetup = await run(setup, ['gemini', '--server-url', base])
+      expect(gmSetup.text).toContain(item.geminiDone)
+      expect((await run(doctor, ['gemini'])).text).toContain(item.geminiOff)
+      expect((await run(setup, ['gemini', '--undo'])).code).toBe(0)
+
+      whoFamily = 'agy'
+      const agySetup = await run(setup, ['agy', '--server-url', base])
+      expect(agySetup.text).toContain(item.agyDone)
+      expect((await run(doctor, ['agy'])).text).toContain(item.agyMcp)
+      expect((await run(setup, ['agy', '--undo'])).code).toBe(0)
+    }
+  })
 })

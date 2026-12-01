@@ -535,3 +535,60 @@ describe('turnOf', () => {
     expect(turnOf(null)).toEqual({ users: [], reply: '' })
   })
 })
+
+describe('OpenClaw 插件：三语言输出与 Accept-Language 请求头', () => {
+  it('按 KIOKU_LANG 输出 zh-CN / zh-TW / en 告警与工具文案并携带 Accept-Language', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        notConfigured: 'Kioku 尚未配置服务地址和访问密钥',
+        disallowed: '这次运行里不能用 Kioku 的工具',
+        unauth: '访问密钥无效或已吊销',
+      },
+      {
+        lang: 'zh-TW',
+        notConfigured: 'Kioku 尚未設定服務位址與存取金鑰',
+        disallowed: '此次執行中無法使用 Kioku 工具',
+        unauth: '存取金鑰無效或已撤銷',
+      },
+      {
+        lang: 'en',
+        notConfigured: 'Kioku is not configured with a server URL and API key',
+        disallowed: 'Kioku tools are not available in this run',
+        unauth: 'API key is invalid or revoked',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      env = {
+        KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+        KIOKU_DEVICE_KEY: 'openclaw-dev',
+        KIOKU_LANG: item.lang,
+      }
+      profile({ serverUrl: base, apiKey: KEY })
+      const ok = start()
+      await settled(ok.kioku)
+      const [search] = ok.api.registered.factory(MAIN)
+      expect((await search.execute('c0', {})).content[0].text).toBe(item.disallowed)
+
+      await ok.emit('before_prompt_build', { prompt: 'hello' }, cli())
+      expect(requests.every((r) => r.headers['accept-language'] === item.lang)).toBe(true)
+
+      mcp = () => ({ status: 401 })
+      const failed = await search.execute('c1', {})
+      expect(failed.content[0].text).toContain(item.unauth)
+      expect(failed.content[0].text).not.toContain(KEY)
+
+      mcp = (body) =>
+        body.method === 'tools/list'
+          ? { body: { jsonrpc: '2.0', id: 1, result: { tools: TOOLS } } }
+          : { body: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }] } } }
+
+      rmSync(join(dir, 'kioku', 'openclaw.json'))
+      const missing = start()
+      await missing.emit('before_prompt_build', { prompt: 'hi' }, cli())
+      expect(missing.warnings[0]).toContain(item.notConfigured)
+    }
+  })
+})

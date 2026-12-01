@@ -243,4 +243,48 @@ describe('ZCode 平台接入、安装、诊断与冲突清理', () => {
     expect(log).toContain('plugins uninstall lore@team-market')
     expect(log).not.toContain('plugins marketplace remove lore')
   })
+
+  it('setup / doctor / undo 支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    mkdirSync(join(dir, 'zcode', 'cli'), { recursive: true })
+    writeFileSync(
+      join(dir, 'zcode', 'cli', 'config.json'),
+      JSON.stringify({ plugins: { enabledPlugins: { 'kioku@kioku': true } } }),
+    )
+    const cases = [
+      {
+        locale: 'zh-CN',
+        setupDone: 'ZCode 已配好',
+        docOk: 'ZCode 的 kioku 插件已启用',
+        undoHint: '插件要另外卸载：zcode plugins uninstall kioku@kioku',
+      },
+      {
+        locale: 'zh-TW',
+        setupDone: 'ZCode 已設定完成',
+        docOk: 'ZCode 的 kioku 外掛已啟用',
+        undoHint: '外掛須另外解除安裝：zcode plugins uninstall kioku@kioku',
+      },
+      {
+        locale: 'en',
+        setupDone: 'ZCode configured',
+        docOk: 'ZCode kioku plugin is enabled',
+        undoHint: 'Uninstall the plugin separately: zcode plugins uninstall kioku@kioku',
+      },
+    ] as const
+
+    for (const item of cases) {
+      env = { ...env, KIOKU_LANG: item.locale }
+      const s = await run(setup, ['zcode', '--server-url', base])
+      expect(s.code).toBe(0)
+      expect(s.text).toContain(item.setupDone)
+      expect(s.text).not.toContain(KEY)
+
+      const d = await run(doctor, ['zcode'])
+      expect(d.code).toBe(0)
+      expect(d.text).toContain(item.docOk)
+
+      const u = await run(setup, ['zcode', '--undo'])
+      expect(u.code).toBe(0)
+      expect(u.text).toContain(item.undoHint)
+    }
+  })
 })

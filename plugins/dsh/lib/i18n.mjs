@@ -369,6 +369,7 @@ export const CORE_MESSAGES = Object.freeze({
     'plugin.tools.callFailed': 'Kioku 的这次调用失败',
     'plugin.tools.callFailedWithReason': 'Kioku 的这次调用失败：{reason}',
     'plugin.tools.emptyResult': '（没有内容）',
+    'plugin.openclaw.description': 'Kioku 长期记忆：启动加载、每轮召回、会话摘要与记忆工具',
     'plugin.pi.mcpDescription': 'Kioku 长期记忆',
     'plugin.pi.mcpRegisterFailed':
       'Kioku 的 MCP 服务没有注册上（名字被占用，或者这个版本的 pi 不支持）',
@@ -516,6 +517,7 @@ export const CORE_MESSAGES = Object.freeze({
     'plugin.tools.callFailed': 'Kioku 此次呼叫失敗',
     'plugin.tools.callFailedWithReason': 'Kioku 此次呼叫失敗：{reason}',
     'plugin.tools.emptyResult': '（無內容）',
+    'plugin.openclaw.description': 'Kioku 長期記憶：啟動載入、每輪召回、工作階段摘要與記憶工具',
     'plugin.pi.mcpDescription': 'Kioku 長期記憶',
     'plugin.pi.mcpRegisterFailed':
       'Kioku 的 MCP 服務未能註冊（名稱已被佔用，或此版本的 pi 不支援）',
@@ -677,6 +679,8 @@ Server URL and API key: configured automatically by the Claude Code plugin at se
     'plugin.tools.callFailed': 'Kioku tool call failed',
     'plugin.tools.callFailedWithReason': 'Kioku tool call failed: {reason}',
     'plugin.tools.emptyResult': '(no content)',
+    'plugin.openclaw.description':
+      'Kioku long-term memory: startup context, per-turn recall, session summaries, and memory tools',
     'plugin.pi.mcpDescription': 'Kioku long-term memory',
     'plugin.pi.mcpRegisterFailed':
       'Failed to register Kioku MCP server (name already in use or unsupported by this version of pi)',

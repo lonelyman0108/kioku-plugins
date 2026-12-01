@@ -174,4 +174,47 @@ describe('kioku doctor pi', () => {
     expect(result.text).toContain('! pi 里没有装 kioku 的扩展')
     expect(result.text).toContain('会盖过扩展注册的那个')
   })
+
+  it('setup / doctor / undo 支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    writeFileSync(
+      join(dir, 'pi', 'settings.json'),
+      JSON.stringify({ packages: ['git:github.com/lonelyman0108/kioku-plugins'] }),
+    )
+    const cases = [
+      {
+        locale: 'zh-CN',
+        setupDone: 'pi 已配好',
+        docOk: 'pi 里装了 kioku 的扩展',
+        undoHint: '扩展要另外卸载：pi remove',
+      },
+      {
+        locale: 'zh-TW',
+        setupDone: 'pi 已設定完成',
+        docOk: 'pi 已安裝 kioku 擴充套件',
+        undoHint: '擴充套件須另外解除安裝：pi remove',
+      },
+      {
+        locale: 'en',
+        setupDone: 'pi configured',
+        docOk: 'pi kioku extension is installed',
+        undoHint: 'Uninstall the extension separately: pi remove',
+      },
+    ]
+
+    for (const item of cases) {
+      env = { ...env, KIOKU_LANG: item.locale }
+      const s = await run(setup, ['pi', '--server-url', base])
+      expect(s.code).toBe(0)
+      expect(s.text).toContain(item.setupDone)
+      expect(s.text).not.toContain(KEY)
+
+      const d = await run(doctor, ['pi'])
+      expect(d.code).toBe(0)
+      expect(d.text).toContain(item.docOk)
+
+      const u = await run(setup, ['pi', '--undo'])
+      expect(u.code).toBe(0)
+      expect(u.text).toContain(item.undoHint)
+    }
+  })
 })

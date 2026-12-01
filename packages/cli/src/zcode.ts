@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { plain, profileDir, profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
 import { userHomeOf } from './detection.ts'
 import { type JsonSettings, readSettings } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -93,49 +94,56 @@ async function removeManagedZcodeBundleIfUnused(env: Env): Promise<boolean> {
   return true
 }
 
-function zcodeInstallHint(env: Env): string {
+function zcodeInstallHint(env: Env, t: ReturnType<typeof tFor>): string {
   const persistent = join(profileDir(env), 'plugins', 'zcode')
   if (existsSync(join(persistent, 'marketplace.json'))) {
     const quoted = /\s/.test(persistent) ? `"${persistent}"` : persistent
-    return `运行 kioku connect zcode 自动启用，在 ZCode 桌面端插件市场添加本地路径 ${plain(persistent)}，或手动运行：\n  zcode plugins marketplace add ${plain(quoted)}\n  zcode plugins install kioku@kioku\n  zcode plugins enable kioku@kioku`
+    return t('adapters.zcode.installHintLocal', {
+      path: plain(persistent),
+      quotedPath: plain(quoted),
+    })
   }
-  return '运行 kioku connect zcode 自动安装并启用插件（纯桌面端也可在 ZCode 插件市场添加本地插件目录，或克隆 lonelyman0108/kioku-plugins 后对 plugins/zcode 执行 zcode plugins marketplace add / install / enable）'
+  return t('adapters.zcode.installHintGeneric')
 }
 
 export async function setupZcode(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out } = io
+  const t = tFor(resolveCliLocale(env))
   const profile = profileFile('zcode', env)
 
   if (options.undo) {
     if (options.dryRun) {
-      out.write(`${profile}：删掉\n没有写入（--dry-run）\n`)
+      out.write(
+        `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
+      )
       return 0
     }
-    if (await removeProfile('zcode', env)) out.write(`已删掉 ${profile}\n`)
-    else out.write(`${profile} 本来就没有\n`)
+    if (await removeProfile('zcode', env)) {
+      out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+    } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
     await rm(join(profileDir(env), 'zcode-state'), { recursive: true, force: true }).catch(() => {})
     if (await zcodePluginActive(env)) {
-      out.write(
-        '插件要另外卸载：zcode plugins uninstall kioku@kioku && zcode plugins marketplace remove kioku（纯桌面端可在 ZCode 插件管理界面卸载）\n',
-      )
+      out.write(`${t('adapters.zcode.undoUninstallHint')}\n`)
     } else if (await removeManagedZcodeBundleIfUnused(env)) {
-      out.write(`已清理托管的 ZCode 插件缓存目录 ${join(profileDir(env), 'plugins', 'zcode')}\n`)
+      out.write(
+        `${t('adapters.zcode.undoCleanedCache', { dir: join(profileDir(env), 'plugins', 'zcode') })}\n`,
+      )
     }
     return 0
   }
 
   const { url, key, saved } = await resolveTarget({ id: 'zcode', name: 'ZCode' }, options, io)
   const same = Boolean(saved && saved.url === url && saved.key === key)
-  if (same) out.write(`${profile} 不用改\n`)
-  else out.write(`${profile}：写入服务地址与访问密钥（只给本人读写）\n`)
+  if (same) out.write(`${t('adapters.common.fileNoChange', { file: profile })}\n`)
+  else out.write(`${t('adapters.common.profileWrite', { profile })}\n`)
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
   if (!same) await writeProfile('zcode', { url, key }, env)
-  out.write('ZCode 已配好，重启 ZCode 或新开会话生效。\n')
+  out.write(`${t('adapters.zcode.setupDone')}\n`)
   if (!(await zcodePluginActive(env)) && io.hints !== false) {
-    out.write(`接下来安装并启用插件：${zcodeInstallHint(env)}\n`)
+    out.write(`${t('adapters.zcode.installPluginHint', { hint: zcodeInstallHint(env, t) })}\n`)
   }
   return 0
 }
@@ -144,16 +152,17 @@ export async function inspectZcode(
   { env }: { env: Env },
   { ok, warn, note }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const profile = await readProfile('zcode', env).catch(() => null)
   if (!profile) {
-    warn('没有 kioku setup zcode 写下的地址与访问密钥，插件不会生效：运行 kioku setup zcode')
+    warn(t('adapters.zcode.inspect.missingProfile'))
   }
   if (await zcodePluginActive(env)) {
-    ok('ZCode 的 kioku 插件已启用')
+    ok(t('adapters.zcode.inspect.pluginOk'))
   } else {
-    warn(`ZCode 的 kioku 插件未启用：${zcodeInstallHint(env)}`)
+    warn(t('adapters.zcode.inspect.pluginMissing', { hint: zcodeInstallHint(env, t) }))
   }
-  note('如在 ZCode 设置里开启了自带工作区记忆，建议关闭以避免与 Kioku 重复记录')
+  note(t('adapters.zcode.inspect.workspaceMemoryNote'))
 }
 
 export async function statusZcode({ env }: { env: Env }): Promise<PlatformStatus> {

@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { failureText, KiokuFailure } from '../lib/http.mjs'
+import { detectLocale, tCore } from '../lib/i18n.mjs'
 import {
   clip,
   contextOf,
@@ -36,8 +37,10 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const STATE_PREFIX = 'turn.'
 const STATE_MAX_AGE = 24 * 60 * 60 * 1000
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
-const SETUP_HINT =
-  '运行 kioku setup agy 配置（没有 kioku 命令时用 npx @kioku-memory/cli setup agy）'
+
+function setupHint(locale) {
+  return tCore('plugin.setupHint', { platform: 'agy' }, locale)
+}
 
 async function readStdin() {
   const chunks = []
@@ -148,8 +151,9 @@ function buildInjectResult(text) {
 }
 
 export async function forwardAgyEvent(event, rawStdin, env = process.env) {
+  const locale = detectLocale(env)
   const timeout = TIMEOUTS[event]
-  if (!timeout) throw new KiokuFailure(`未知事件 ${event}`)
+  if (!timeout) throw new KiokuFailure(tCore('plugin.unknownEvent', { event }, locale))
   let input = {}
   try {
     input = JSON.parse(rawStdin || '{}')
@@ -160,15 +164,13 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
 
   let profile
   try {
-    profile = await readProfile('agy', env)
+    profile = await readProfile('agy', env, locale)
   } catch (err) {
     throw err instanceof KiokuFailure ? new Misconfigured(err.message, 'profile') : err
   }
   if (!profile) {
     if (event === 'session.start') {
-      return buildInjectResult(
-        `Kioku 插件尚未配置服务地址和访问密钥，长期记忆不可用：${SETUP_HINT}。`,
-      )
+      return buildInjectResult(tCore('plugin.notConfigured', { hint: setupHint(locale) }, locale))
     }
     return {}
   }
@@ -194,7 +196,7 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
 
   if (event === 'session.start') {
     if (Object.keys(detectedProject).length) body.project = detectedProject
-    const res = await postEvent(base, key, body, timeout)
+    const res = await postEvent(base, key, body, timeout, undefined, locale)
     const { hostOutput } = await res.json()
     return buildInjectResult(contextOf(hostOutput))
   }
@@ -215,7 +217,7 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
     }
     if (Object.keys(detectedProject).length) body.project = detectedProject
     body.prompt = clip(prompt, MAX_PROMPT)
-    const res = await postEvent(base, key, body, timeout)
+    const res = await postEvent(base, key, body, timeout, undefined, locale)
     const { hostOutput } = await res.json()
     return buildInjectResult(contextOf(hostOutput))
   }
@@ -234,7 +236,7 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
     if (Object.keys(project).length) body.project = project
     body.user = clip(user, MAX_PROMPT)
     body.reply = clip(reply.trim(), MAX_REPLY)
-    await postEvent(base, key, body, timeout)
+    await postEvent(base, key, body, timeout, undefined, locale)
     return {}
   }
 
@@ -243,6 +245,7 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const event = process.argv[2]
+  const locale = detectLocale(process.env)
   readStdin()
     .then((raw) => forwardAgyEvent(event, raw, process.env))
     .then((output) => {
@@ -250,11 +253,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     })
     .catch((err) => {
       if (event === 'session.start' && err instanceof Misconfigured) {
-        const text = `Kioku 插件的配置无法使用，长期记忆不可用：${err.message}。${SETUP_HINT}。`
+        const text = tCore(
+          'plugin.misconfigured',
+          { reason: err.message, hint: setupHint(locale) },
+          locale,
+        )
         process.stdout.write(JSON.stringify(buildInjectResult(text)))
       } else {
         process.stdout.write('{}')
       }
-      process.stderr.write(`Kioku ${event ?? ''} 未生效：${failureText(err)}\n`)
+      process.stderr.write(
+        `${tCore('plugin.hookInactive', { event: event ?? '', reason: failureText(err, locale) }, locale)}\n`,
+      )
     })
 }

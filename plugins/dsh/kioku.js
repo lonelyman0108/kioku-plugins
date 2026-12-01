@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { failureText, KiokuFailure } from './lib/http.mjs'
+import { detectLocale, tCore } from './lib/i18n.mjs'
 import {
   clip,
   contextOf,
@@ -22,8 +23,6 @@ import {
 import { readProfile } from './lib/profile.mjs'
 
 const PLATFORM = 'dsh'
-const SETUP_HINT =
-  '运行 kioku setup dsh 配置（没有 kioku 命令时用 npx @kioku-memory/cli setup dsh）'
 // 注入的消息的来源：会话里靠它认出哪些是这个插件放进去的。不能叫 plugin，会话格式不收
 export const SOURCE = 'kioku'
 // 请求失败之后这么久之内，输入前不再发请求：服务端挂住时不让每次输入都等满时限
@@ -107,6 +106,9 @@ export function createKioku({
   // 项目的目录名与仓库名，按目录记着
   const projects = new Map()
 
+  let locale = detectLocale(env)
+  const setupHint = () => tCore('plugin.setupHint', { platform: PLATFORM }, locale)
+
   function tell(text) {
     if (told.has(text)) return
     told.add(text)
@@ -119,20 +121,21 @@ export function createKioku({
 
   function configNotice() {
     return problem
-      ? `Kioku 的配置无法使用，长期记忆不可用：${problem}。${SETUP_HINT}`
-      : `Kioku 尚未配置服务地址和访问密钥，长期记忆不可用：${SETUP_HINT}`
+      ? tCore('plugin.misconfiguredBare', { reason: problem, hint: setupHint() }, locale)
+      : tCore('plugin.notConfiguredBare', { hint: setupHint() }, locale)
   }
 
   async function load() {
     // 读完之前不再起第二次
     retryAt = Infinity
+    locale = detectLocale(env)
     const before = profile
     try {
-      profile = await readProfile(PLATFORM, env)
+      profile = await readProfile(PLATFORM, env, locale)
       problem = null
     } catch (err) {
       profile = null
-      problem = err instanceof KiokuFailure ? err.message : failureText(err)
+      problem = err instanceof KiokuFailure ? err.message : failureText(err, locale)
     }
     // 换了地址或访问密钥：之前的失败不算数了
     if (before && (before.url !== profile?.url || before.key !== profile?.key)) {
@@ -163,7 +166,7 @@ export function createKioku({
   async function forward(target, event, body, signal) {
     try {
       const payload = { event, ...(deviceKey ? { deviceKey } : {}), ...body }
-      const res = await postEvent(target.url, target.key, payload, TIMEOUTS[event], signal)
+      const res = await postEvent(target.url, target.key, payload, TIMEOUTS[event], signal, locale)
       if (event === 'turn.end') {
         // 响应不用看，但要读掉，连接才还得回去
         await res.body?.cancel().catch(() => {})
@@ -177,9 +180,12 @@ export function createKioku({
       if (event === 'turn.end') reportQuietUntil = now() + BACKOFF
       else quietUntil = now() + BACKOFF
       if (err instanceof Misconfigured) {
-        tell(`Kioku 这次没有生效：${err.message}。${SETUP_HINT}`)
-      } else if (event === 'turn.end') tell(`Kioku 这一轮没有上报（${failureText(err)}），稍后再试`)
-      else tell(`Kioku 这次没有生效（${failureText(err)}），稍后的输入会再试`)
+        tell(tCore('plugin.turnMisconfigured', { reason: err.message, hint: setupHint() }, locale))
+      } else if (event === 'turn.end') {
+        tell(tCore('plugin.reportFailed', { reason: failureText(err, locale) }, locale))
+      } else {
+        tell(tCore('plugin.turnFailed', { reason: failureText(err, locale) }, locale))
+      }
       return undefined
     }
   }
@@ -247,7 +253,7 @@ export function createKioku({
     const ours = Promise.resolve()
       .then(() => contextFor(payload))
       .catch((err) => {
-        tell(`Kioku 的插件出错了（${failureText(err)}），这一轮没有生效`)
+        tell(tCore('plugin.errorTurnInactive', { reason: failureText(err, locale) }, locale))
         return { messages: [] }
       })
     const decision = await next()
@@ -280,7 +286,7 @@ export function createKioku({
         reply: clip(reply, MAX_REPLY),
       })
     } catch (err) {
-      tell(`Kioku 的插件出错了（${failureText(err)}），这一轮没有上报`)
+      tell(tCore('plugin.errorTurnUnreported', { reason: failureText(err, locale) }, locale))
     }
   }
 

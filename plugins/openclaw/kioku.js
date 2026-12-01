@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto'
 
 import { failureText, KiokuFailure } from './lib/http.mjs'
+import { detectLocale, tCore } from './lib/i18n.mjs'
 import {
   clip,
   contextOf,
@@ -23,8 +24,6 @@ import { callTool, listTools, readToolCacheSync, writeToolCache } from './lib/mc
 import { readProfile } from './lib/profile.mjs'
 
 const PLATFORM = 'openclaw'
-const SETUP_HINT =
-  '运行 kioku setup openclaw 配置（没有 kioku 命令时用 npx @kioku-memory/cli setup openclaw）'
 
 // 登记的工具名，要和 openclaw.plugin.json 的 contracts.tools 一致：OpenClaw 只认清单里声明过的
 export const TOOL_NAMES = [
@@ -162,6 +161,9 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
     while (background.size) await Promise.all(background)
   }
 
+  let locale = detectLocale(env)
+  const setupHint = () => tCore('plugin.setupHint', { platform: PLATFORM }, locale)
+
   function tell(text) {
     if (told.has(text)) return
     told.add(text)
@@ -174,8 +176,8 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
 
   function configNotice() {
     return problem
-      ? `Kioku 的配置无法使用，长期记忆不可用：${problem}。${SETUP_HINT}`
-      : `Kioku 尚未配置服务地址和访问密钥，长期记忆不可用：${SETUP_HINT}`
+      ? tCore('plugin.misconfiguredBare', { reason: problem, hint: setupHint() }, locale)
+      : tCore('plugin.notConfiguredBare', { hint: setupHint() }, locale)
   }
 
   function projectFor(cwd) {
@@ -186,13 +188,14 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   async function load() {
     // 读完之前不再起第二次
     retryAt = Infinity
+    locale = detectLocale(env)
     const before = profile
     try {
-      profile = await readProfile(PLATFORM, env)
+      profile = await readProfile(PLATFORM, env, locale)
       problem = null
     } catch (err) {
       profile = null
-      problem = err instanceof KiokuFailure ? err.message : failureText(err)
+      problem = err instanceof KiokuFailure ? err.message : failureText(err, locale)
     }
     // 换了地址或访问密钥：之前的失败不算数了，按会话记着的启动加载也是给上一个访问密钥的
     if (before && (before.url !== profile?.url || before.key !== profile?.key)) {
@@ -226,10 +229,11 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   function refreshTools() {
     if (refreshing || !profile || (toolsAt && now() - toolsAt < TOOLS_TTL)) return
     const target = profile
-    refreshing = listTools(target)
+    refreshing = listTools(target, undefined, locale)
       .then(async (list) => {
         // 一个工具都没有的回答不当真：手上那份接着用，隔一阵再取
-        if (!list.length) throw new KiokuFailure('Kioku 的响应格式不对')
+        if (!list.length)
+          throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, locale))
         const keyHash = keyHashOf(target.key)
         tools = list
         toolsUrl = target.url
@@ -240,7 +244,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
       .catch((err) => {
         // 隔一阵再试，不每一轮都试
         toolsAt = now() - TOOLS_TTL + BACKOFF
-        tell(`Kioku 的工具清单没有取到（${failureText(err)}），稍后再试`)
+        tell(tCore('plugin.tools.listFailed', { reason: failureText(err, locale) }, locale))
       })
       .finally(() => {
         refreshing = null
@@ -253,7 +257,14 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   async function forward(event, body) {
     try {
       const payload = { event, ...(deviceKey ? { deviceKey } : {}), ...body }
-      const res = await postEvent(profile.url, profile.key, payload, TIMEOUTS[event])
+      const res = await postEvent(
+        profile.url,
+        profile.key,
+        payload,
+        TIMEOUTS[event],
+        undefined,
+        locale,
+      )
       if (event === 'turn.end') {
         // 响应不用看，但要读掉，连接才还得回去
         await res.body?.cancel().catch(() => {})
@@ -265,8 +276,8 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
       if (event !== 'turn.end') quietUntil = now() + BACKOFF
       // 服务地址返回跳转多半是地址写错了，说明怎么改；也可能只是一时的（维护页），所以照样隔一阵再试
       if (err instanceof Misconfigured) {
-        tell(`Kioku 这次没有生效：${err.message}。${SETUP_HINT}`)
-      } else tell(`Kioku 这次没有生效（${failureText(err)}），稍后的输入会再试`)
+        tell(tCore('plugin.turnMisconfigured', { reason: err.message, hint: setupHint() }, locale))
+      } else tell(tCore('plugin.turnFailed', { reason: failureText(err, locale) }, locale))
       return undefined
     }
   }
@@ -360,14 +371,29 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
           ...(isError ? { isError: true } : {}),
         })
         // 这个会话现在跑的不是用户从本机入口发起的一轮（心跳这类）：不调
-        if (!approved.has(sessionKey)) return say('这次运行里不能用 Kioku 的工具')
+        if (!approved.has(sessionKey)) {
+          return say(tCore('plugin.tools.disallowed', undefined, locale))
+        }
         await ready()
         if (!profile || problem) return say(configNotice())
         try {
-          const { text, isError } = await callTool(profile, name, params, signal)
-          return say(text || (isError ? 'Kioku 的这次调用失败' : '（没有内容）'), isError)
+          const { text, isError } = await callTool(profile, name, params, signal, locale)
+          return say(
+            text ||
+              (isError
+                ? tCore('plugin.tools.callFailed', undefined, locale)
+                : tCore('plugin.tools.emptyResult', undefined, locale)),
+            isError,
+          )
         } catch (err) {
-          return say(`Kioku 的这次调用失败：${failureText(err)}`, true)
+          return say(
+            tCore(
+              'plugin.tools.callFailedWithReason',
+              { reason: failureText(err, locale) },
+              locale,
+            ),
+            true,
+          )
         }
       },
     }
@@ -396,7 +422,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
       try {
         return await handler(event, ctx)
       } catch (err) {
-        tell(`Kioku 的插件出错了（${failureText(err)}），这一轮没有生效`)
+        tell(tCore('plugin.errorTurnInactive', { reason: failureText(err, locale) }, locale))
         return undefined
       }
     }

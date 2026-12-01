@@ -2,6 +2,7 @@
 // 按会话记着的启动加载、取到的工具清单才不会每一轮都重来
 
 import { createKioku } from './kioku.js'
+import { detectLocale, tCore } from './lib/i18n.mjs'
 
 const STATE = Symbol.for('kioku.openclaw')
 const kioku = (globalThis[STATE] ??= createKioku())
@@ -9,7 +10,7 @@ const kioku = (globalThis[STATE] ??= createKioku())
 export default {
   id: 'kioku',
   name: 'Kioku',
-  description: 'Kioku 长期记忆：启动加载、每轮召回、会话摘要与记忆工具',
+  description: tCore('plugin.openclaw.description', undefined, detectLocale(process.env)),
   kind: 'memory',
   register(api) {
     kioku.register(api)

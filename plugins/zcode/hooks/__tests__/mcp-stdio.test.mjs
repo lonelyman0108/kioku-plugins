@@ -47,8 +47,15 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-function runBridgeProc(lines) {
+function runBridgeProc(lines, envPatch = {}) {
   const env = { ...process.env, KIOKU_CONFIG_DIR: dir }
+  for (const name of ['KIOKU_LANG', 'KIOKU_LOCALE', 'LC_ALL', 'LC_MESSAGES', 'LANG']) {
+    delete env[name]
+  }
+  for (const [k, v] of Object.entries(envPatch)) {
+    if (v === null) delete env[k]
+    else env[k] = v
+  }
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [script], { env })
     let stdout = ''
@@ -144,5 +151,47 @@ describe('ZCode MCP stdio 桥接', () => {
     expect(edgeOut[0].error.code).toBe(-32600)
     expect(edgeOut[1].error.code).toBe(-32600)
     expect(edgeOut[2]).toEqual({ jsonrpc: '2.0', id: 7, result: { ok: 1 } })
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言错误输出并附带 Accept-Language 请求头', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        missing: 'Kioku 尚未配置服务地址和访问密钥',
+        unauth: '访问密钥无效或已吊销',
+      },
+      {
+        lang: 'zh-TW',
+        missing: 'Kioku 尚未設定服務位址與存取金鑰',
+        unauth: '存取金鑰無效或已撤銷',
+      },
+      {
+        lang: 'en',
+        missing: 'Kioku is not configured with a server URL and API key',
+        unauth: 'API key is invalid or revoked',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      rmSync(join(dir, 'zcode.json'), { force: true })
+      const missing = await runBridgeProc([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }], {
+        KIOKU_LANG: item.lang,
+      })
+      expect(JSON.parse(missing.stdout.trim()).error.message).toContain(item.missing)
+
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(
+        join(dir, 'zcode.json'),
+        JSON.stringify({ serverUrl: base, apiKey: 'kioku_zcode_lang_key' }),
+      )
+      reply = () => ({ status: 401, body: {} })
+      const unauth = await runBridgeProc([{ jsonrpc: '2.0', id: 2, method: 'tools/list' }], {
+        KIOKU_LANG: item.lang,
+      })
+      expect(requests[0].headers['accept-language']).toBe(item.lang)
+      expect(JSON.parse(unauth.stdout.trim()).error.message).toContain(item.unauth)
+      expect(unauth.stdout + unauth.stderr).not.toContain('kioku_zcode_lang_key')
+    }
   })
 })

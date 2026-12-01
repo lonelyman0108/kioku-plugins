@@ -325,4 +325,45 @@ describe('kioku doctor hermes', () => {
     expect(doc.text).toContain('✓ Hermes 选的记忆提供方是 kioku')
     expect(doc.text).toContain('✓ Hermes 内置的记忆文件已停用')
   })
+
+  it('setup / doctor / undo 支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    mkdirSync(join(home, 'plugins', 'kioku'), { recursive: true })
+    writeFileSync(join(home, 'plugins', 'kioku', 'plugin.yaml'), 'name: kioku\n')
+    const cases = [
+      {
+        locale: 'zh-CN',
+        setupDone: 'Hermes 已配好',
+        docOk: 'Hermes 选的记忆提供方是 kioku',
+        undoHint: '记忆提供方要另外卸载：hermes plugins remove kioku',
+      },
+      {
+        locale: 'zh-TW',
+        setupDone: 'Hermes 已設定完成',
+        docOk: 'Hermes 選擇的記憶提供方為 kioku',
+        undoHint: '記憶提供方須另外解除安裝：hermes plugins remove kioku',
+      },
+      {
+        locale: 'en',
+        setupDone: 'Hermes configured',
+        docOk: 'Hermes memory provider is set to kioku',
+        undoHint: 'Uninstall the memory provider separately: hermes plugins remove kioku',
+      },
+    ]
+
+    for (const item of cases) {
+      env = { ...env, KIOKU_LANG: item.locale }
+      const s = await run(setup, ['hermes', '--server-url', base])
+      expect(s.code).toBe(0)
+      expect(s.text).toContain(item.setupDone)
+      expect(s.text).not.toContain(KEY)
+
+      const d = await run(doctor, ['hermes'])
+      expect(d.code).toBe(0)
+      expect(d.text).toContain(item.docOk)
+
+      const u = await run(setup, ['hermes', '--undo'])
+      expect(u.code).toBe(0)
+      expect(u.text).toContain(item.undoHint)
+    }
+  })
 })

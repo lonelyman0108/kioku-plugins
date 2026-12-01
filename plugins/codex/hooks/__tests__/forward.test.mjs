@@ -78,9 +78,13 @@ function profile(value) {
   )
 }
 
-function run(event, input, { pluginData = true, deviceKey = 'codex-dev' } = {}) {
+function run(event, input, { pluginData = true, deviceKey = 'codex-dev', lang } = {}) {
   const env = { ...process.env, KIOKU_CONFIG_DIR: config, KIOKU_DEVICE_KEY: deviceKey }
   delete env.PLUGIN_DATA
+  for (const name of ['KIOKU_LANG', 'KIOKU_LOCALE', 'LC_ALL', 'LC_MESSAGES', 'LANG']) {
+    delete env[name]
+  }
+  if (lang) env.KIOKU_LANG = lang
   if (pluginData) env.PLUGIN_DATA = data
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [script, event], { env })
@@ -295,5 +299,40 @@ describe('Codex 钩子转发', () => {
     expect(requests[1].body.user).toHaveLength(20_000)
     expect(requests[1].body.reply).toHaveLength(20_000)
     expect(readFileSync(join(config, 'codex.json'), 'utf8')).toContain(KEY)
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言提示、错误日志与 Accept-Language 请求头', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        notConfigured: 'Kioku 插件尚未配置服务地址和访问密钥',
+        badStderr: 'Kioku session.start 未生效：',
+      },
+      {
+        lang: 'zh-TW',
+        notConfigured: 'Kioku 外掛尚未設定服務位址與存取金鑰',
+        badStderr: 'Kioku session.start 未生效：',
+      },
+      {
+        lang: 'en',
+        notConfigured: 'Kioku plugin is not configured with a server URL and API key',
+        badStderr: 'Kioku session.start inactive:',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      profile({ serverUrl: base, apiKey: KEY })
+      await run('session.start', { session_id: 's-lang' }, { lang: item.lang })
+      expect(requests[0].headers['accept-language']).toBe(item.lang)
+
+      rmSync(join(config, 'codex.json'))
+      const missing = await run('session.start', { session_id: 's-lang' }, { lang: item.lang })
+      expect(contextIn(missing.stdout).additionalContext).toContain(item.notConfigured)
+
+      profile('{ broken')
+      const bad = await run('session.start', { session_id: 's-lang' }, { lang: item.lang })
+      expect(bad.stderr).toContain(item.badStderr)
+    }
   })
 })
