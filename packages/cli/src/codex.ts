@@ -20,6 +20,7 @@ import {
 } from './core.ts'
 import { formatPlatformCmd, userHomeOf } from './detection.ts'
 import { hasInlineSecret, readText, safeWrite } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -200,52 +201,53 @@ function shown(url: string): string {
   }
 }
 
-function nextSteps(cmd: string): string {
-  return `接下来在 Codex 这一边：
-  1. ${cmd} plugin marketplace add ${MARKETPLACE}
-  2. ${cmd} plugin add kioku@kioku
-  3. 打开 Codex，在 /hooks（桌面端在 Settings > Hooks）里信任 kioku 的三个钩子（没信任过的钩子不会运行）
-`
+function nextSteps(cmd: string, t: ReturnType<typeof tFor>): string {
+  return t('adapters.codex.nextSteps', { cmd, marketplace: MARKETPLACE })
 }
 
 async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<number> {
+  const t = tFor(resolveCliLocale(env))
   const file = join(codexHome(env), 'config.toml')
   const text = await readText(file)
   const found = scanConfig(text)
   const profile = profileFile('codex', env)
   const cmd = formatPlatformCmd('codex', env)
-  if (!found.owned.length) out.write(`${file} 里没有 Kioku 的 MCP 服务，不用改\n`)
+  if (!found.owned.length) out.write(`${t('adapters.codex.undoNoMcp', { file })}\n`)
   else {
-    out.write(`${file}\n  ${SERVER}：去掉\n`)
+    out.write(`${t('adapters.codex.undoRemoveMcp', { file, server: SERVER })}\n`)
     if (!dryRun) {
       // 现在的文件里写着访问密钥，不留备份
       await safeWrite(file, rewrite(found, null, { memoriesOff: false }), text, { backup: false })
     }
   }
   if (found.unsupported) {
-    out.write(`${file} 里还有用别的写法定义的 kioku 服务，没有改动它，要手动去掉\n`)
+    out.write(`${t('adapters.codex.undoUnsupported', { file })}\n`)
   }
-  if (dryRun) out.write(`${profile}：删掉\n没有写入（--dry-run）\n`)
-  else {
-    if (await removeProfile('codex', env)) out.write(`已删掉 ${profile}\n`)
+  if (dryRun) {
+    out.write(
+      `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
+    )
+  } else {
+    if (await removeProfile('codex', env)) {
+      out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+    }
     await removePendingTurns(env)
   }
-  out.write(`Codex 自带的 Memories 没有重新打开：要用的话运行 ${cmd} features enable memories\n`)
-  out.write(`插件要另外卸载：${cmd} plugin remove kioku@kioku（重启 Codex 或桌面端后生效）\n`)
+  out.write(`${t('adapters.codex.undoMemoriesNote', { cmd })}\n`)
+  out.write(`${t('adapters.codex.undoUninstallHint', { cmd })}\n`)
   return 0
 }
 
 export async function setupCodex(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out } = io
   if (options.undo) return undo(options, io)
+  const t = tFor(resolveCliLocale(env))
   const file = join(codexHome(env), 'config.toml')
   const cmd = formatPlatformCmd('codex', env)
 
   const checkSupported = (parsed: ReturnType<typeof scanConfig>) => {
     if (!parsed.unsupported) return
-    throw new KiokuFailure(
-      `${file} 里已经用行内表或带点的键定义了 kioku 这个 MCP 服务，没有改动它：删掉那个定义后重新运行`,
-    )
+    throw new KiokuFailure(t('adapters.codex.unsupportedConfig', { file }))
   }
   // 要走浏览器授权时先看这个：访问密钥签发了却写不进去的话，会留下一个没人拿着的
   const { url, key, saved } = await resolveTarget({ id: 'codex', name: 'Codex' }, options, {
@@ -261,20 +263,40 @@ export async function setupCodex(options: SetupOptions, io: SetupIo): Promise<nu
   const sameBlock = Boolean(before && key && before.url === url && before.key === key)
   const changes: string[] = []
   if (!sameBlock) {
-    const was = !before ? '（未设置）' : before.rawUrl ? shown(before.rawUrl) : '（认不出的写法）'
+    const was = !before
+      ? t('adapters.common.unset')
+      : before.rawUrl
+        ? shown(before.rawUrl)
+        : t('adapters.common.unrecognized')
     // 地址没变时只是换访问密钥，不把同一个地址写两遍
-    if (before?.url === url) changes.push(`  ${SERVER}：换访问密钥`)
-    else changes.push(`  ${SERVER}：${was} → ${shown(url)}/v1/mcp`)
+    if (before?.url === url) changes.push(t('adapters.codex.rotateKeyChange', { server: SERVER }))
+    else {
+      changes.push(
+        t('adapters.common.kvChange', {
+          key: SERVER,
+          before: was,
+          after: `${shown(url)}/v1/mcp`,
+        }),
+      )
+    }
   }
-  if (found.memories?.value) changes.push('  features.memories：true → false')
+  if (found.memories?.value) {
+    changes.push(
+      t('adapters.common.kvChange', {
+        key: 'features.memories',
+        before: 'true',
+        after: 'false',
+      }),
+    )
+  }
   const profile = profileFile('codex', env)
   const sameProfile = Boolean(saved && saved.url === url && saved.key === key)
 
-  if (!changes.length) out.write(`${file} 不用改\n`)
+  if (!changes.length) out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
   else out.write(`${file}\n${changes.join('\n')}\n`)
-  if (!sameProfile) out.write(`${profile}：写入服务地址与访问密钥（只给本人读写）\n`)
+  if (!sameProfile) out.write(`${t('adapters.common.profileWrite', { profile })}\n`)
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
   if (changes.length) {
@@ -284,27 +306,24 @@ export async function setupCodex(options: SetupOptions, io: SetupIo): Promise<nu
     const backedUp = await safeWrite(file, body, text, {
       backup: !holdsKey(found) && !hasInlineSecret(text),
     })
-    if (backedUp) out.write(`原来的设置备份在 ${file}.kioku-backup\n`)
+    if (backedUp) out.write(`${t('adapters.common.settingsBackupCreated', { file })}\n`)
   }
   if (!sameProfile) await writeProfile('codex', { url, key }, env)
   if (found.memoriesUnknown) {
-    out.write(
-      `! ${file} 里 features 的写法认不出来，没有核对 Memories：运行 ${cmd} features disable memories 关掉它\n`,
-    )
+    out.write(`${t('adapters.codex.featuresUnknownWarn', { file, cmd })}\n`)
   }
   out.write(
-    `Codex 已配好，重启 Codex（或新开会话）生效。\n${found.plugin || io.hints === false ? '' : nextSteps(cmd)}`,
+    `${t('adapters.codex.setupDone')}\n${found.plugin || io.hints === false ? '' : nextSteps(cmd, t)}`,
   )
   return 0
 }
 
 // kioku login 申请之前先看：config.toml 写不写得进去
 export async function preflightCodex({ env }: { env: Env }): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const file = join(codexHome(env), 'config.toml')
   if (scanConfig(await readText(file)).unsupported) {
-    throw new KiokuFailure(
-      `${file} 里已经用行内表或带点的键定义了 kioku 这个 MCP 服务，没有改动它：删掉那个定义后重新运行`,
-    )
+    throw new KiokuFailure(t('adapters.codex.unsupportedConfig', { file }))
   }
 }
 
@@ -312,38 +331,35 @@ export async function inspectCodex(
   { env }: { env: Env },
   { ok, warn, bad, note }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const file = join(codexHome(env), 'config.toml')
   const found = scanConfig(await readText(file))
   const profile = await readProfile('codex', env).catch(() => null)
   const cmd = formatPlatformCmd('codex', env)
   if (!profile) {
-    warn('没有 kioku setup codex 写下的地址与访问密钥，钩子不会生效：运行 kioku setup codex')
+    warn(t('adapters.codex.inspect.missingProfile'))
   }
 
   const block = blockValues(found)
   if (found.unsupported) {
-    warn(`${file} 里的 kioku 服务用了行内表或带点的键，没有核对它：改成 kioku setup codex 的写法`)
+    warn(t('adapters.codex.inspect.unsupportedMcp', { file }))
   } else if (!block) {
-    warn(`${file} 里没有 Kioku 的 MCP 服务，读写记忆的工具不可用：运行 kioku setup codex`)
+    warn(t('adapters.codex.inspect.missingMcp', { file }))
   } else if (profile && (block.url !== profile.url || block.key !== profile.key)) {
-    bad(`${file} 里 Kioku 的 MCP 服务和钩子用的地址或访问密钥对不上：重新运行 kioku setup codex`)
-  } else ok('Codex 里配了 Kioku 的 MCP 服务')
+    bad(t('adapters.codex.inspect.mcpMismatch', { file }))
+  } else ok(t('adapters.codex.inspect.mcpOk'))
 
-  if (found.plugin) ok('Codex 的 kioku 插件已启用')
+  if (found.plugin) ok(t('adapters.codex.inspect.pluginOk'))
   else {
-    warn(
-      `Codex 的 kioku 插件没有启用：${cmd} plugin marketplace add ${MARKETPLACE}，再 ${cmd} plugin add kioku@kioku`,
-    )
+    warn(t('adapters.codex.inspect.pluginMissing', { cmd, marketplace: MARKETPLACE }))
   }
-  note('钩子要在 Codex 的 /hooks（桌面端在 Settings > Hooks）里信任过才会运行，这里无法检测')
+  note(t('adapters.codex.inspect.hooksTrustNote'))
 
   if (found.memoriesUnknown && !found.memories) {
-    warn(
-      `${file} 里 features 的写法认不出来，没有核对 Memories：用 ${cmd} features list 看它开没开`,
-    )
+    warn(t('adapters.codex.inspect.featuresUnknown', { file, cmd }))
   } else if (found.memories?.value) {
-    warn('Codex 自带的 Memories 开着，会和 Kioku 各记一份：运行 kioku setup codex 关掉它')
-  } else ok('Codex 自带的 Memories 没有启用')
+    warn(t('adapters.codex.inspect.memoriesOn'))
+  } else ok(t('adapters.codex.inspect.memoriesOff'))
 }
 
 // 给向导的面板：插件启用没有、自带的 Memories 关了没有（null 是认不出）

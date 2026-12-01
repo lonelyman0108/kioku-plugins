@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { KiokuFailure, capture, keyFormatError, plain, serverUrlProblem } from './core.ts'
 import { resolvePlatformCommand, userHomeOf } from './detection.ts'
 import { readText, safeWrite } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type {
   Env,
@@ -99,10 +100,13 @@ export function withEnv(text: string | null, values: Record<string, string | nul
 
 // 调 hermes 命令。找不到这个命令时返回 null；失败（含超时）时抛 KiokuFailure（不带输出：里面可能有别的配置）
 async function hermes(env: Env, args: string[]): Promise<string | null> {
+  const t = tFor(resolveCliLocale(env))
   const bin = resolvePlatformCommand('hermes', env) ?? (env.KIOKU_HERMES_BIN || 'hermes')
   const result = await capture(bin, args, env, { timeout: 30_000 })
   if (!result.found) return null
-  if (!result.ok) throw new KiokuFailure(`hermes ${args.slice(0, 3).join(' ')} 没有成功`)
+  if (!result.ok) {
+    throw new KiokuFailure(t('adapters.hermes.commandFailed', { args: args.slice(0, 3).join(' ') }))
+  }
   return result.stdout
 }
 
@@ -190,17 +194,18 @@ async function readHermesDiskMemory(env: Env): Promise<HermesDiskMemory | null> 
   return { provider, memoryEnabled, userProfileEnabled, cfgFile }
 }
 
-function manual(out: Writer, settings: [string, string][], state: 'no-hermes' | 'failed'): void {
+function manual(
+  out: Writer,
+  settings: [string, string][],
+  state: 'no-hermes' | 'failed',
+  t: ReturnType<typeof tFor>,
+): void {
   out.write(
-    state === 'no-hermes'
-      ? '没有找到 hermes 命令，这几项要自己运行：\n'
-      : 'Hermes 的配置没有改成（它的命令失败了，或者这份安装的配置是托管的），这几项要自己处理：\n',
+    `${state === 'no-hermes' ? t('adapters.hermes.manualNoBin') : t('adapters.hermes.manualFailed')}\n`,
   )
   for (const [key, value] of settings) out.write(`  hermes config set ${key} ${value || '""'}\n`)
   if (state === 'no-hermes') {
-    out.write(
-      '（如仅安装 Hermes 桌面端，可在桌面端设置中调整，或编辑 ~/.hermes/config.yaml 的 memory 段）\n',
-    )
+    out.write(`${t('adapters.hermes.manualDesktopHint')}\n`)
   }
 }
 
@@ -211,50 +216,57 @@ async function installed(env: Env): Promise<boolean> {
 }
 
 async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<number> {
+  const t = tFor(resolveCliLocale(env))
   const file = join(hermesHome(env), '.env')
   const text = await readText(file)
   const next = withEnv(text, { [URL_KEY]: null, [API_KEY]: null })
   const changed = text !== null && next !== text
-  if (changed) out.write(`${file}\n  ${URL_KEY}、${API_KEY}：去掉\n`)
+  if (changed) {
+    out.write(
+      `${t('adapters.hermes.undoRemoveEnvKeys', { file, urlKey: URL_KEY, apiKey: API_KEY })}\n`,
+    )
+  }
   // 只在现在选的还是 kioku 时把配置改回去：之后换成了别的记忆提供方的话，不去动它
   const provider = await configValue(env, 'memory.provider')
   const ours = provider === 'kioku'
   if (ours) {
-    out.write('Hermes 的配置\n')
-    for (const [key, value] of RESTORED) out.write(`  ${key} → ${value || '（内置的）'}\n`)
+    out.write(`${t('adapters.hermes.configSectionHeader')}\n`)
+    for (const [key, value] of RESTORED) {
+      out.write(`  ${key} → ${value || t('adapters.hermes.builtinPlaceholder')}\n`)
+    }
   } else if (provider === null) {
-    out.write('没有找到 hermes 命令，Hermes 的配置没有动\n')
+    out.write(`${t('adapters.hermes.undoNoBin')}\n`)
   } else {
-    out.write('Hermes 现在选的记忆提供方不是 kioku，它的配置没有动\n')
+    out.write(`${t('adapters.hermes.undoOtherProvider')}\n`)
   }
   if (dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
   // .env 里有访问密钥与别的密钥，不留备份
   if (changed) await safeWrite(file, next, text, { backup: false })
   if (ours) {
     const state = await applySettings(env, RESTORED)
-    if (state !== 'done') manual(out, RESTORED, state)
-    else out.write('Hermes 改回用内置的记忆（两个开关都打开了；之前自己关过的要再关一次）。\n')
+    if (state !== 'done') manual(out, RESTORED, state, t)
+    else out.write(`${t('adapters.hermes.undoRestored')}\n`)
   }
-  out.write('记忆提供方要另外卸载：hermes plugins remove kioku\n')
+  out.write(`${t('adapters.hermes.undoUninstallHint')}\n`)
   return 0
 }
 
 // kioku login 申请之前、setup 动手之前先看：Hermes 的目录在不在
 export async function preflightHermes({ env }: { env: Env }): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const home = hermesHome(env)
   if (!(await stat(home).catch(() => null))?.isDirectory()) {
-    throw new KiokuFailure(
-      `没有找到 Hermes 的目录 ${home}：先装好并运行一次 Hermes，或者用 HERMES_HOME 指明`,
-    )
+    throw new KiokuFailure(t('adapters.hermes.homeMissing', { home }))
   }
 }
 
 export async function setupHermes(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out } = io
   if (options.undo) return undo(options, io)
+  const t = tFor(resolveCliLocale(env))
   const home = hermesHome(env)
   await preflightHermes({ env })
   const { url, key, saved } = await resolveTarget({ id: 'hermes', name: 'Hermes' }, options, {
@@ -266,12 +278,13 @@ export async function setupHermes(options: SetupOptions, io: SetupIo): Promise<n
   const next = withEnv(text, { [URL_KEY]: url, [API_KEY]: key })
   // 同名的行写了几处时，哪怕最后生效的值是对的也要收拾成一处
   const same = Boolean(saved && saved.url === url && saved.key === key) && next === (text ?? '')
-  if (same) out.write(`${file} 不用改\n`)
-  else out.write(`${file}\n  ${URL_KEY}、${API_KEY}：写入\n`)
-  out.write('Hermes 的配置\n')
+  if (same) out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
+  else
+    out.write(`${t('adapters.hermes.writeEnvKeys', { file, urlKey: URL_KEY, apiKey: API_KEY })}\n`)
+  out.write(`${t('adapters.hermes.configSectionHeader')}\n`)
   for (const [name, value] of SETTINGS) out.write(`  ${name} → ${value}\n`)
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
   // .env 里有访问密钥与别的密钥，不留备份；新建的只给本人读写（safeWrite 的规矩）
@@ -279,13 +292,13 @@ export async function setupHermes(options: SetupOptions, io: SetupIo): Promise<n
   // 访问密钥这时已经写下了：后面改 Hermes 的配置不成也不算失败，把要做的列出来
   const state = await applySettings(env, SETTINGS)
   if (state === 'done') {
-    out.write('Hermes 已配好，新开会话生效。内置的 MEMORY.md、USER.md 不再读写，文件还在。\n')
+    out.write(`${t('adapters.hermes.setupDone')}\n`)
   } else {
-    out.write('地址与访问密钥已经写下。\n')
-    manual(out, SETTINGS, state)
+    out.write(`${t('adapters.common.credentialsWritten')}\n`)
+    manual(out, SETTINGS, state, t)
   }
   if (!(await installed(env)) && io.hints !== false) {
-    out.write(`接下来装上记忆提供方：hermes plugins install ${SOURCE} --enable\n`)
+    out.write(`${t('adapters.hermes.installProviderHint', { source: SOURCE })}\n`)
   }
   return 0
 }
@@ -294,40 +307,32 @@ export async function inspectHermes(
   { env }: { env: Env },
   { ok, warn, note }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
+  const sep = t('adapters.common.listSeparator')
   const home = hermesHome(env)
   if (!(await readHermesConfig(env))) {
-    warn(
-      `${join(home, '.env')} 里没有 Kioku 的地址与访问密钥，记忆提供方不会生效：运行 kioku setup hermes`,
-    )
+    warn(t('adapters.hermes.inspect.missingConfig', { file: join(home, '.env') }))
   }
-  if (await installed(env)) ok('Hermes 里装了 kioku 的记忆提供方')
-  else warn(`Hermes 里没有装 kioku 的记忆提供方：hermes plugins install ${SOURCE} --enable`)
+  if (await installed(env)) ok(t('adapters.hermes.inspect.providerInstalled'))
+  else warn(t('adapters.hermes.inspect.providerMissing', { source: SOURCE }))
 
   const provider = await configValue(env, 'memory.provider')
   if (provider === null) {
     const disk = await readHermesDiskMemory(env)
     if (!disk) {
-      note('没有找到 hermes 命令，无法查看它的配置：用 hermes memory status 看')
+      note(t('adapters.hermes.inspect.noBin'))
       return
     }
-    note(
-      `没有找到 hermes 命令，以下状态从 ${plain(disk.cfgFile)} 只读解析（也可在 Hermes 桌面端设置中调整）`,
-    )
-    if (disk.provider === 'kioku') ok('Hermes 选的记忆提供方是 kioku')
-    else {
-      warn(
-        'Hermes 现在选的记忆提供方不是 kioku：运行 kioku setup hermes，或在桌面端设置 / config.yaml 调整',
-      )
-    }
+    note(t('adapters.hermes.inspect.noBinReadonly', { file: plain(disk.cfgFile) }))
+    if (disk.provider === 'kioku') ok(t('adapters.hermes.inspect.providerSelected'))
+    else warn(t('adapters.hermes.inspect.providerNotSelectedDisk'))
     const builtin: string[] = []
     if (!/^false$/i.test(disk.memoryEnabled ?? '')) builtin.push('MEMORY.md')
     if (!/^false$/i.test(disk.userProfileEnabled ?? '')) builtin.push('USER.md')
     if (builtin.length) {
-      warn(
-        `Hermes 内置的 ${builtin.join('、')} 还开着，会和 Kioku 各记一份：运行 kioku setup hermes，或在 config.yaml 关掉`,
-      )
-    } else ok('Hermes 内置的记忆文件已停用')
-    note('只在本机的会话里生效；消息网关来的会话里不注入、不上报、不给工具')
+      warn(t('adapters.hermes.inspect.builtinOnDisk', { files: builtin.join(sep) }))
+    } else ok(t('adapters.hermes.inspect.builtinOff'))
+    note(t('adapters.hermes.inspect.localOnlyNote'))
     return
   }
   const flags: [string | null | undefined, string][] = [
@@ -336,20 +341,18 @@ export async function inspectHermes(
   ]
   // 没读出来的不下结论
   if (provider === undefined || flags.some(([value]) => value === undefined)) {
-    warn('Hermes 的配置没有读出来（hermes config get 失败了）：用 hermes memory status 看')
+    warn(t('adapters.hermes.inspect.configReadFailed'))
     return
   }
-  if (provider === 'kioku') ok('Hermes 选的记忆提供方是 kioku')
-  else warn(`Hermes 现在选的记忆提供方不是 kioku：运行 kioku setup hermes`)
+  if (provider === 'kioku') ok(t('adapters.hermes.inspect.providerSelected'))
+  else warn(t('adapters.hermes.inspect.providerNotSelected'))
   const builtin = flags
     .filter(([value]) => value && /^true$/i.test(value))
     .map(([, label]) => label)
   if (builtin.length) {
-    warn(
-      `Hermes 内置的 ${builtin.join('、')} 还开着，会和 Kioku 各记一份：运行 kioku setup hermes 关掉`,
-    )
-  } else ok('Hermes 内置的记忆文件已停用')
-  note('只在本机的会话里生效；消息网关来的会话里不注入、不上报、不给工具')
+    warn(t('adapters.hermes.inspect.builtinOn', { files: builtin.join(sep) }))
+  } else ok(t('adapters.hermes.inspect.builtinOff'))
+  note(t('adapters.hermes.inspect.localOnlyNote'))
 }
 
 // 给向导的面板：记忆提供方装没装；自带的记忆停没停（选的是 kioku、内置的两份都关了才算停了；

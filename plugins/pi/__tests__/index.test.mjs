@@ -443,4 +443,54 @@ describe('pi 扩展', () => {
       prompt: '问',
     })
   })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言提示、MCP 描述与 Accept-Language 请求头', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        mcpDesc: 'Kioku 长期记忆',
+        notConfigured: 'Kioku 尚未配置服务地址和访问密钥',
+        failedTurn: 'Kioku 这次没有生效（HTTP 500），稍后的输入会再试',
+      },
+      {
+        lang: 'zh-TW',
+        mcpDesc: 'Kioku 長期記憶',
+        notConfigured: 'Kioku 尚未設定服務位址與存取金鑰',
+        failedTurn: 'Kioku 這次未生效（HTTP 500），稍後的輸入會再試',
+      },
+      {
+        lang: 'en',
+        mcpDesc: 'Kioku long-term memory',
+        notConfigured: 'Kioku is not configured with a server URL and API key',
+        failedTurn: 'Kioku failed for this turn (HTTP 500); will retry on a later prompt',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      logs = []
+      env = {
+        KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+        KIOKU_DEVICE_KEY: 'pi-dev',
+        KIOKU_LANG: item.lang,
+      }
+      profile({ serverUrl: base, apiKey: KEY })
+      reply = contexts
+
+      const ok = await start()
+      expect(ok.pi.servers.kioku.description).toBe(item.mcpDesc)
+      await ok.emit('session_start')
+      await ok.emit('before_agent_start', user('hello'))
+      expect(requests.every((r) => r.headers['accept-language'] === item.lang)).toBe(true)
+
+      reply = () => ({ status: 500 })
+      await ok.emit('before_agent_start', user('fail'))
+      expect(ok.notices.map((n) => n[1])).toContain(item.failedTurn)
+
+      rmSync(join(dir, 'kioku', 'pi.json'))
+      const missing = await start()
+      await missing.emit('session_start')
+      expect(missing.notices[0][1]).toContain(item.notConfigured)
+    }
+  })
 })

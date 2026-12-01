@@ -17,7 +17,12 @@ beforeAll(async () => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
-    events.push({ url: req.url, auth: req.headers.authorization, body })
+    events.push({
+      url: req.url,
+      auth: req.headers.authorization,
+      acceptLanguage: req.headers['accept-language'],
+      body,
+    })
     res.writeHead(200, { 'content-type': 'application/json' })
     const context =
       body.event === 'session.start'
@@ -176,5 +181,34 @@ describe('OpenCode Kioku 插件', () => {
     await plugin['experimental.chat.system.transform']({ sessionID: 's1' }, sys)
     expect(events.filter((e) => e.body.event === 'session.start')).toHaveLength(2)
     expect(sys.system).toHaveLength(2)
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言错误日志与 Accept-Language 请求头', async () => {
+    const cases = [
+      { lang: 'zh-CN', inactivePrefix: 'Kioku 插件未生效：' },
+      { lang: 'zh-TW', inactivePrefix: 'Kioku 外掛未生效：' },
+      { lang: 'en', inactivePrefix: 'Kioku plugin inactive:' },
+    ]
+
+    for (const item of cases) {
+      events = []
+      writeFileSync(join(dir, 'opencode.json'), JSON.stringify({ serverUrl: base, apiKey: KEY }))
+      const plugin = await createKiokuPlugin({
+        directory: dir,
+        env: { ...env, KIOKU_LANG: item.lang },
+      })
+      const sys = { system: ['base'] }
+      await plugin['experimental.chat.system.transform']({ sessionID: 's-lang' }, sys)
+      expect(events[0].acceptLanguage).toBe(item.lang)
+
+      writeFileSync(join(dir, 'opencode.json'), '{broken')
+      const logs = []
+      await createKiokuPlugin({
+        directory: dir,
+        env: { ...env, KIOKU_LANG: item.lang },
+        stderr: (line) => logs.push(line),
+      })
+      expect(logs[0]).toContain(item.inactivePrefix)
+    }
   })
 })

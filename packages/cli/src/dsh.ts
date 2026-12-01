@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { plain, profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
 import { detectPlatformPresence, userHomeOf } from './detection.ts'
 import { readSettings } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -51,21 +52,28 @@ const installHint = `dsh plugin --profile <profile> add ${SOURCE}`
 
 export async function setupDsh(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out } = io
+  const t = tFor(resolveCliLocale(env))
   const profile = profileFile('dsh', env)
   if (options.undo) {
-    if (options.dryRun) out.write(`${profile}：删掉\n没有写入（--dry-run）\n`)
-    else if (await removeProfile('dsh', env)) out.write(`已删掉 ${profile}\n`)
-    else out.write(`${profile} 本来就没有\n`)
+    if (options.dryRun) {
+      out.write(
+        `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
+      )
+    } else if (await removeProfile('dsh', env)) {
+      out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+    } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
     const profiles = await installedProfiles(env)
     if (profiles.length) {
       for (const name of profiles) {
-        out.write(`插件要另外卸载：dsh plugin --profile ${plain(name)} remove ${PACKAGE}\n`)
+        out.write(
+          `${t('adapters.dsh.undoUninstallProfile', { name: plain(name), pkg: PACKAGE })}\n`,
+        )
       }
       if (profiles.includes('desktop')) {
-        out.write('卸载 desktop profile 前请先退出 DeepSeek Harness 桌面端。\n')
+        out.write(`${t('adapters.dsh.undoQuitDesktop')}\n`)
       }
     } else {
-      out.write(`插件要另外卸载：dsh plugin --profile <profile> remove ${PACKAGE}\n`)
+      out.write(`${t('adapters.dsh.undoUninstallGeneric', { pkg: PACKAGE })}\n`)
     }
     return 0
   }
@@ -75,20 +83,21 @@ export async function setupDsh(options: SetupOptions, io: SetupIo): Promise<numb
     io,
   )
   const same = Boolean(saved && saved.url === url && saved.key === key)
-  if (same) out.write(`${profile} 不用改\n`)
-  else out.write(`${profile}：写入服务地址与访问密钥（只给本人读写）\n`)
+  if (same) out.write(`${t('adapters.common.fileNoChange', { file: profile })}\n`)
+  else out.write(`${t('adapters.common.profileWrite', { profile })}\n`)
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
   if (!same) await writeProfile('dsh', { url, key }, env)
   const profiles = await installedProfiles(env)
-  out.write('DeepSeek Harness 已配好，重启 dsh 后生效（读写记忆的工具在启动时连上）。\n')
-  if (profiles.length) out.write(`装了插件的 profile：${profiles.map(plain).join('、')}\n`)
-  else if (io.hints !== false) {
+  out.write(`${t('adapters.dsh.setupDone')}\n`)
+  if (profiles.length) {
     out.write(
-      `接下来给要用的 profile 装上插件（桌面端用 desktop，CLI 用 web、tui 等各装一次）：${installHint}\n`,
+      `${t('adapters.dsh.installedProfiles', { profiles: profiles.map(plain).join(t('adapters.common.listSeparator')) })}\n`,
     )
+  } else if (io.hints !== false) {
+    out.write(`${t('adapters.dsh.installPluginHint', { cmd: installHint })}\n`)
   }
   return 0
 }
@@ -97,9 +106,9 @@ export async function inspectDsh(
   { env }: { env: Env },
   { ok, warn, note }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const profile = await readProfile('dsh', env).catch(() => null)
-  if (!profile)
-    warn('没有 kioku setup dsh 写下的地址与访问密钥，插件不会生效：运行 kioku setup dsh')
+  if (!profile) warn(t('adapters.dsh.inspect.missingProfile'))
   const [profiles, existing, presence] = await Promise.all([
     installedProfiles(env),
     existingDshProfiles(env),
@@ -107,21 +116,21 @@ export async function inspectDsh(
   ])
   const hasDesktop = existing.includes('desktop') || presence.surfaces.includes('desktop')
   if (profiles.length) {
-    ok(`装了 kioku 插件的 profile：${profiles.map(plain).join('、')}`)
+    ok(
+      t('adapters.dsh.inspect.installedProfiles', {
+        profiles: profiles.map(plain).join(t('adapters.common.listSeparator')),
+      }),
+    )
     if (hasDesktop && !profiles.includes('desktop')) {
-      warn(
-        `DeepSeek Harness 桌面端使用的 desktop profile 尚未安装 kioku 插件：先退出桌面端后运行 dsh plugin --profile desktop add ${SOURCE}`,
-      )
+      warn(t('adapters.dsh.inspect.desktopMissing', { source: SOURCE }))
     }
   } else if (hasDesktop) {
-    warn(
-      `没有哪个 profile 装了 kioku 的插件：dsh plugin --profile desktop add ${SOURCE}（CLI 另对 web、tui 等各装一次）`,
-    )
+    warn(t('adapters.dsh.inspect.noneInstalledWithDesktop', { source: SOURCE }))
   } else {
-    warn(`没有哪个 profile 装了 kioku 的插件：${installHint}`)
+    warn(t('adapters.dsh.inspect.noneInstalled', { cmd: installHint }))
   }
-  note('插件按 profile 装：没装的 profile 里没有长期记忆')
-  ok('DeepSeek Harness 没有自带的长期记忆要停用')
+  note(t('adapters.dsh.inspect.profileScopeNote'))
+  ok(t('adapters.dsh.inspect.noBuiltinMemory'))
 }
 
 // 给向导的面板：有没有哪个 profile 装了插件，dsh 没有自带的长期记忆

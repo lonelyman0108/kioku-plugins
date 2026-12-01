@@ -40,6 +40,9 @@ function hook(event = 'session.start', { env = {}, input = { session_id: SESSION
   for (const name of Object.keys(childEnv)) {
     if (name.startsWith('CLAUDE_')) delete childEnv[name]
   }
+  for (const name of ['KIOKU_LANG', 'KIOKU_LOCALE', 'LC_ALL', 'LC_MESSAGES', 'LANG']) {
+    delete childEnv[name]
+  }
   Object.assign(childEnv, {
     KIOKU_CONFIG_DIR: join(dir, 'kioku-config'),
     CLAUDE_ENV_FILE: envFile,
@@ -255,5 +258,22 @@ describe('会话开始时给 kioku 命令配好地址与访问密钥', () => {
     const keyFile = join(data, `api-key.${SESSION}`)
     expect(readFileSync(keyFile, 'utf8')).toBe('kioku_from_profile')
     expect(sourced(envFile)).toEqual(['https://kioku.example.com', keyFile])
+  })
+
+  it('错误日志支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    const cases = [
+      { lang: 'zh-CN', expected: 'Kioku kioku 命令的配置未写入：没有 CLAUDE_ENV_FILE\n' },
+      { lang: 'zh-TW', expected: 'Kioku 未能寫入 kioku 命令的設定：缺少 CLAUDE_ENV_FILE\n' },
+      {
+        lang: 'en',
+        expected: 'Kioku failed to write kioku command configuration: Missing CLAUDE_ENV_FILE\n',
+      },
+    ]
+    for (const item of cases) {
+      const res = await hook('session.start', {
+        env: { CLAUDE_ENV_FILE: null, KIOKU_LANG: item.lang },
+      })
+      expect(res).toEqual({ code: 0, stdout: '', stderr: item.expected })
+    }
   })
 })

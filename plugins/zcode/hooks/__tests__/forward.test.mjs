@@ -53,6 +53,9 @@ function runHook(args, input, envPatch = {}) {
   }
   delete env.ZCODE_PLUGIN_DATA
   delete env.PLUGIN_DATA
+  for (const name of ['KIOKU_LANG', 'KIOKU_LOCALE', 'LC_ALL', 'LC_MESSAGES', 'LANG']) {
+    delete env[name]
+  }
   for (const [k, v] of Object.entries(envPatch)) {
     if (v === null) delete env[k]
     else env[k] = v
@@ -329,5 +332,50 @@ describe('ZCode 插件布局与生命周期钩子', () => {
       last_assistant_message: '重复',
     })
     expect(requests).toHaveLength(0)
+  })
+
+  it('支持 zh-CN、zh-TW 与 en 三语言提示、错误日志与 Accept-Language 请求头', async () => {
+    const cases = [
+      {
+        lang: 'zh-CN',
+        notConfigured: 'Kioku 插件尚未配置服务地址和访问密钥',
+        badStderr: 'Kioku session.start 未生效：',
+      },
+      {
+        lang: 'zh-TW',
+        notConfigured: 'Kioku 外掛尚未設定服務位址與存取金鑰',
+        badStderr: 'Kioku session.start 未生效：',
+      },
+      {
+        lang: 'en',
+        notConfigured: 'Kioku plugin is not configured with a server URL and API key',
+        badStderr: 'Kioku session.start inactive:',
+      },
+    ]
+
+    for (const item of cases) {
+      requests = []
+      seedProfile()
+      await runHook(['session.start'], { session_id: 'z-lang' }, { KIOKU_LANG: item.lang })
+      expect(requests[0].headers['accept-language']).toBe(item.lang)
+
+      rmSync(join(dir, 'zcode.json'))
+      const missing = await runHook(
+        ['session.start'],
+        { session_id: 'z-lang' },
+        { KIOKU_LANG: item.lang },
+      )
+      expect(JSON.parse(missing.stdout).hookSpecificOutput.additionalContext).toContain(
+        item.notConfigured,
+      )
+
+      writeFileSync(join(dir, 'zcode.json'), '{broken')
+      const bad = await runHook(
+        ['session.start'],
+        { session_id: 'z-lang' },
+        { KIOKU_LANG: item.lang },
+      )
+      expect(bad.stderr).toContain(item.badStderr)
+    }
   })
 })

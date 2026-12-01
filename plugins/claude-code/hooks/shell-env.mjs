@@ -12,6 +12,7 @@ import { appendFile, lstat, mkdir, open, readdir, readFile, rename, rm } from 'n
 import { join } from 'node:path'
 
 import { failureText, keyFormatError, KiokuFailure } from '../lib/http.mjs'
+import { detectLocale, tCore } from '../lib/i18n.mjs'
 import { readProfile, serverUrlProblem } from '../lib/profile.mjs'
 
 const KEY_PREFIX = 'api-key.'
@@ -83,9 +84,9 @@ async function writeKeyFile(dir, path, key) {
   }
 }
 
-async function main(event) {
+async function main(event, locale) {
   if (event !== 'session.start' && event !== 'session.end') {
-    throw new KiokuFailure(`未知事件 ${event}`)
+    throw new KiokuFailure(tCore('plugin.unknownEvent', { event }, locale))
   }
   let input = {}
   try {
@@ -94,9 +95,11 @@ async function main(event) {
     // 输入不是 JSON 时按空输入处理，下面因为没有会话标识而跳过
   }
   const dataDir = process.env.CLAUDE_PLUGIN_DATA
-  if (!dataDir) throw new KiokuFailure('没有 CLAUDE_PLUGIN_DATA')
+  if (!dataDir) throw new KiokuFailure(tCore('plugin.shellEnv.missingDataDir', undefined, locale))
   const session = typeof input.session_id === 'string' ? input.session_id : ''
-  if (!SESSION.test(session)) throw new KiokuFailure('会话标识不可用')
+  if (!SESSION.test(session)) {
+    throw new KiokuFailure(tCore('plugin.shellEnv.invalidSessionId', undefined, locale))
+  }
   const keyFile = join(dataDir, `${KEY_PREFIX}${session}`)
   if (event === 'session.end') {
     await rm(keyFile, { force: true })
@@ -109,7 +112,7 @@ async function main(event) {
   if (!base && !key) {
     let profile
     try {
-      profile = await readProfile('claude-code', process.env)
+      profile = await readProfile('claude-code', process.env, locale)
     } catch (err) {
       await rm(keyFile, { force: true })
       throw err
@@ -122,24 +125,24 @@ async function main(event) {
   if (!base || !key) {
     // 配置清掉了：这个会话之前写下的访问密钥也不留着，别的会话的不动
     await rm(keyFile, { force: true })
-    throw new KiokuFailure('插件没有配置服务地址或访问密钥')
+    throw new KiokuFailure(tCore('plugin.shellEnv.notConfigured', undefined, locale))
   }
-  const urlProblem = serverUrlProblem(base)
+  const urlProblem = serverUrlProblem(base, locale)
   if (urlProblem) {
     await rm(keyFile, { force: true })
     throw new KiokuFailure(urlProblem)
   }
   // 格式不对的访问密钥发不出去，也不写进文件；这个会话之前写下的旧访问密钥同样不留着
-  const problem = keyFormatError(key)
+  const problem = keyFormatError(key, locale)
   if (problem) {
     await rm(keyFile, { force: true })
     throw new KiokuFailure(problem)
   }
   const envFile = process.env.CLAUDE_ENV_FILE
-  if (!envFile) throw new KiokuFailure('没有 CLAUDE_ENV_FILE')
+  if (!envFile) throw new KiokuFailure(tCore('plugin.shellEnv.missingEnvFile', undefined, locale))
   // 换行这类字符放不进一行赋值
   if (CONTROL.test(base) || CONTROL.test(keyFile)) {
-    throw new KiokuFailure('服务地址或插件数据目录里有控制字符')
+    throw new KiokuFailure(tCore('plugin.shellEnv.controlChars', undefined, locale))
   }
   await writeKeyFile(dataDir, keyFile, key)
   const block = `export KIOKU_SERVER_URL=${shellQuote(base)}\nexport KIOKU_API_KEY_FILE=${shellQuote(keyFile)}\n`
@@ -155,9 +158,10 @@ async function main(event) {
 }
 
 const event = process.argv[2]
-main(event).catch((err) => {
+const locale = detectLocale(process.env)
+main(event, locale).catch((err) => {
   // 标准错误只出现在 Claude Code 的调试输出里，不进上下文
-  const what =
-    event === 'session.end' ? '会话结束时 kioku 命令的访问密钥文件未删除' : 'kioku 命令的配置未写入'
-  process.stderr.write(`Kioku ${what}：${failureText(err)}\n`)
+  const key =
+    event === 'session.end' ? 'plugin.shellEnv.cleanupFailed' : 'plugin.shellEnv.writeFailed'
+  process.stderr.write(`${tCore(key, { reason: failureText(err, locale) }, locale)}\n`)
 })

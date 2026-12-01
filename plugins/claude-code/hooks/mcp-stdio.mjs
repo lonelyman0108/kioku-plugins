@@ -18,31 +18,34 @@ import {
   redirectError,
   rejectionOf,
 } from '../lib/http.mjs'
+import { acceptLanguageHeader, detectLocale, tCore } from '../lib/i18n.mjs'
 import { readProfile, serverUrlProblem } from '../lib/profile.mjs'
 import { plain } from '../lib/text.mjs'
 
 const DEFAULT_TIMEOUT_MS = 30_000
-const LOGIN_HINT =
-  '运行 kioku login claude-code（没有 kioku 命令时用 npx @kioku-memory/cli login claude-code）'
 
-async function resolveMcpConfig(env) {
+function loginHint(locale) {
+  return tCore('plugin.loginHint', { platform: 'claude-code' }, locale)
+}
+
+async function resolveMcpConfig(env, locale) {
   let url = (env.CLAUDE_PLUGIN_OPTION_SERVER_URL ?? '').trim().replace(/\/+$/, '')
   let key = (env.CLAUDE_PLUGIN_OPTION_API_KEY ?? '').trim()
   if (!url && !key) {
-    const profile = await readProfile('claude-code', env)
+    const profile = await readProfile('claude-code', env, locale)
     if (profile) {
       url = profile.url
       key = profile.key
     }
   } else if (!url || !key) {
-    throw new KiokuFailure(
-      `Kioku 只在 /plugin 里填写了服务地址或访问密钥中的一项，须成对填写或同时留空（也可${LOGIN_HINT}）`,
-    )
+    throw new KiokuFailure(tCore('plugin.mcp.partialClaude', { hint: loginHint(locale) }, locale))
   }
   if (!url || !key) {
-    throw new KiokuFailure(`Kioku 尚未配置服务地址和访问密钥：${LOGIN_HINT}或在 /plugin 里填写`)
+    throw new KiokuFailure(
+      tCore('plugin.mcp.notConfiguredClaude', { hint: loginHint(locale) }, locale),
+    )
   }
-  const problem = serverUrlProblem(url) ?? keyFormatError(key)
+  const problem = serverUrlProblem(url, locale) ?? keyFormatError(key, locale)
   if (problem) throw new KiokuFailure(problem)
   return { url, key }
 }
@@ -76,25 +79,28 @@ function writeJsonRpc(out, payload) {
   out.write(`${JSON.stringify(payload)}\n`)
 }
 
-function errorPayload(id, message, key) {
+function errorPayload(id, message, key, locale) {
   return {
     jsonrpc: '2.0',
     id,
-    error: { code: -32000, message: redactKey(message, key) || 'Kioku MCP 请求失败' },
+    error: {
+      code: -32000,
+      message: redactKey(message, key) || tCore('plugin.mcp.requestFailedBare', undefined, locale),
+    },
   }
 }
 
-async function forwardMessage(msg, { env, fetchImpl, out, errOut, timeoutMs }) {
+async function forwardMessage(msg, { env, fetchImpl, out, errOut, timeoutMs, locale }) {
   const hasId = Boolean(
     msg && typeof msg === 'object' && Object.hasOwn(msg, 'id') && msg.id !== undefined,
   )
   let config
   try {
-    config = await resolveMcpConfig(env)
+    config = await resolveMcpConfig(env, locale)
   } catch (err) {
-    const reason = failureText(err)
-    errOut.write(`Kioku MCP 未生效：${reason}\n`)
-    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, ''))
+    const reason = failureText(err, locale)
+    errOut.write(`${tCore('plugin.mcp.inactive', { reason }, locale)}\n`)
+    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, '', locale))
     return
   }
 
@@ -107,6 +113,7 @@ async function forwardMessage(msg, { env, fetchImpl, out, errOut, timeoutMs }) {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
         authorization: `Bearer ${config.key}`,
+        ...acceptLanguageHeader(locale),
       },
       body: JSON.stringify(msg),
       redirect: 'manual',
@@ -114,34 +121,38 @@ async function forwardMessage(msg, { env, fetchImpl, out, errOut, timeoutMs }) {
     })
     text = await res.text()
   } catch (err) {
-    const reason = fetchFailure(err, timeoutMs)
-    errOut.write(`Kioku MCP 请求失败：${reason}\n`)
-    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key))
+    const reason = fetchFailure(err, timeoutMs, locale)
+    errOut.write(`${tCore('plugin.mcp.requestFailed', { reason }, locale)}\n`)
+    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key, locale))
     return
   }
 
   if (isRedirect(res.status)) {
-    const reason = redirectError(res.status, res.headers.get('location'), config.url)
-    errOut.write(`Kioku MCP 请求失败：${reason}\n`)
-    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key))
+    const reason = redirectError(res.status, res.headers.get('location'), config.url, locale)
+    errOut.write(`${tCore('plugin.mcp.requestFailed', { reason }, locale)}\n`)
+    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key, locale))
     return
   }
 
-  const rejected = res.ok ? null : rejectionOf(res.status, jsonOrNull(text))
+  const rejected = res.ok ? null : rejectionOf(res.status, jsonOrNull(text), locale)
   if (rejected) {
     const reason =
       rejected instanceof KeyRejected
-        ? `${rejected.message}：${LOGIN_HINT}重新授权`
+        ? tCore(
+            'plugin.mcp.reauthHint',
+            { reason: rejected.message, hint: loginHint(locale) },
+            locale,
+          )
         : rejected.message
-    errOut.write(`Kioku MCP 未生效：${reason}\n`)
-    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key))
+    errOut.write(`${tCore('plugin.mcp.inactive', { reason }, locale)}\n`)
+    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key, locale))
     return
   }
 
   if (!res.ok) {
-    const reason = `Kioku 返回 HTTP ${res.status}`
-    errOut.write(`Kioku MCP 请求失败：${reason}\n`)
-    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key))
+    const reason = tCore('core.http.httpStatus', { status: res.status }, locale)
+    errOut.write(`${tCore('plugin.mcp.requestFailed', { reason }, locale)}\n`)
+    if (hasId) writeJsonRpc(out, errorPayload(msg.id, reason, config.key, locale))
     return
   }
 
@@ -163,9 +174,9 @@ async function forwardMessage(msg, { env, fetchImpl, out, errOut, timeoutMs }) {
     }
   }
   if (!wrote) {
-    const reason = 'Kioku 返回的 MCP 响应格式不对'
-    errOut.write(`Kioku MCP 请求失败：${reason}\n`)
-    writeJsonRpc(out, errorPayload(msg.id, reason, config.key))
+    const reason = tCore('plugin.mcp.invalidResponse', undefined, locale)
+    errOut.write(`${tCore('plugin.mcp.requestFailed', { reason }, locale)}\n`)
+    writeJsonRpc(out, errorPayload(msg.id, reason, config.key, locale))
   }
 }
 
@@ -177,6 +188,7 @@ export async function runBridge({
   fetchImpl = fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
+  const locale = detectLocale(env)
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   let queue = Promise.resolve()
@@ -200,7 +212,14 @@ export async function runBridge({
     const items = Array.isArray(msg) ? msg : [msg]
     queue = queue.then(async () => {
       for (const item of items) {
-        await forwardMessage(item, { env, fetchImpl, out: stdout, errOut: stderr, timeoutMs })
+        await forwardMessage(item, {
+          env,
+          fetchImpl,
+          out: stdout,
+          errOut: stderr,
+          timeoutMs,
+          locale,
+        })
       }
     })
   }
@@ -238,13 +257,16 @@ const isMain = () => {
 }
 
 if (isMain()) {
+  const locale = detectLocale(process.env)
   for (const stream of [process.stdout, process.stderr]) {
     stream.on('error', (err) => {
       if (!err || err.code !== 'EPIPE') throw err
     })
   }
   runBridge().catch((err) => {
-    process.stderr.write(`Kioku MCP 桥接异常：${failureText(err)}\n`)
+    process.stderr.write(
+      `${tCore('plugin.mcp.bridgeError', { reason: failureText(err, locale) }, locale)}\n`,
+    )
     process.exitCode = 1
   })
 }

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { KiokuFailure, profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
 import { userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -30,9 +31,9 @@ function pluginInstalled(settings: JsonSettings | undefined): boolean {
   return Array.isArray(settings?.plugin) && settings.plugin.some(isKiokuPlugin)
 }
 
-function checkPluginShape(settings: JsonSettings, file: string): void {
+function checkPluginShape(settings: JsonSettings, file: string, t: ReturnType<typeof tFor>): void {
   if (settings.plugin !== undefined && !Array.isArray(settings.plugin)) {
-    throw new KiokuFailure(`${file} 里的 plugin 不是数组，没有改动它`)
+    throw new KiokuFailure(t('adapters.opencode.pluginNotArray', { file }))
   }
 }
 
@@ -51,32 +52,38 @@ function ensurePlugin(settings: JsonSettings, add: boolean): JsonSettings {
 }
 
 export async function preflightOpenCode({ env }: { env: Env }): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const file = opencodeConfigFile(env)
   const { settings } = await readSettings(file)
-  checkPluginShape(settings, file)
+  checkPluginShape(settings, file, t)
 }
 
 export async function setupOpenCode(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out } = io
+  const t = tFor(resolveCliLocale(env))
   const profile = profileFile('opencode', env)
   const file = opencodeConfigFile(env)
 
   if (options.undo) {
     const { settings, text } = await readSettings(file)
-    checkPluginShape(settings, file)
+    checkPluginShape(settings, file, t)
     if (pluginInstalled(settings)) {
       const next = ensurePlugin(settings, false)
-      out.write(`${file}：从 plugin 中移除 ${OPENCODE_PLUGIN}\n`)
+      out.write(`${t('adapters.opencode.undoRemovePlugin', { file, plugin: OPENCODE_PLUGIN })}\n`)
       if (!options.dryRun) {
         await safeWrite(file, serialize(next, text), text, { backup: !hasInlineSecret(text) })
       }
     } else if (text !== null) {
-      out.write(`${file} 里没有登记 Kioku 插件，不用改\n`)
+      out.write(`${t('adapters.opencode.undoNoPlugin', { file })}\n`)
     }
 
-    if (options.dryRun) out.write(`${profile}：删掉\n没有写入（--dry-run）\n`)
-    else if (await removeProfile('opencode', env)) out.write(`已删掉 ${profile}\n`)
-    else out.write(`${profile} 本来就没有\n`)
+    if (options.dryRun) {
+      out.write(
+        `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
+      )
+    } else if (await removeProfile('opencode', env)) {
+      out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+    } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
     return 0
   }
 
@@ -86,17 +93,18 @@ export async function setupOpenCode(options: SetupOptions, io: SetupIo): Promise
     beforeLogin: () => preflightOpenCode({ env }),
   })
   const sameProfile = Boolean(saved && saved.url === url && saved.key === key)
-  if (sameProfile) out.write(`${profile} 不用改\n`)
-  else out.write(`${profile}：写入服务地址与访问密钥（只给本人读写）\n`)
+  if (sameProfile) out.write(`${t('adapters.common.fileNoChange', { file: profile })}\n`)
+  else out.write(`${t('adapters.common.profileWrite', { profile })}\n`)
 
   const { settings, text } = await readSettings(file)
-  checkPluginShape(settings, file)
+  checkPluginShape(settings, file, t)
   const needPlugin = !pluginInstalled(settings)
-  if (needPlugin) out.write(`${file}：在 plugin 中加入 ${OPENCODE_PLUGIN}\n`)
-  else out.write(`${file} 不用改\n`)
+  if (needPlugin)
+    out.write(`${t('adapters.opencode.addPlugin', { file, plugin: OPENCODE_PLUGIN })}\n`)
+  else out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
 
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
 
@@ -105,9 +113,9 @@ export async function setupOpenCode(options: SetupOptions, io: SetupIo): Promise
     const backedUp = await safeWrite(file, serialize(ensurePlugin(settings, true), text), text, {
       backup: !hasInlineSecret(text),
     })
-    if (backedUp) out.write(`原配置已备份到 ${file}.kioku-backup\n`)
+    if (backedUp) out.write(`${t('adapters.common.backupCreated', { file })}\n`)
   }
-  out.write('OpenCode 已配好，重启 OpenCode 后生效。\n')
+  out.write(`${t('adapters.opencode.setupDone')}\n`)
   return 0
 }
 
@@ -115,9 +123,10 @@ export async function inspectOpenCode(
   { env, cwd }: { env: Env; cwd: string },
   { ok, warn }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const profile = await readProfile('opencode', env).catch(() => null)
   if (!profile) {
-    warn('没有 kioku setup opencode 写下的地址与访问密钥，插件不会生效：运行 kioku setup opencode')
+    warn(t('adapters.opencode.inspect.missingProfile'))
   }
 
   const user = await readSettings(opencodeConfigFile(env))
@@ -125,11 +134,9 @@ export async function inspectOpenCode(
     settings: undefined,
   }))
   if (pluginInstalled(user.settings) || pluginInstalled(local.settings)) {
-    ok('OpenCode 里登记了 kioku 插件')
+    ok(t('adapters.opencode.inspect.pluginOk'))
   } else {
-    warn(
-      `OpenCode 里没有登记 kioku 插件：运行 kioku setup opencode，或在 opencode.json 中加入 ${OPENCODE_PLUGIN}`,
-    )
+    warn(t('adapters.opencode.inspect.pluginMissing', { plugin: OPENCODE_PLUGIN }))
   }
 
   for (const [name, cfg] of [
@@ -137,10 +144,10 @@ export async function inspectOpenCode(
     [join(cwd, 'opencode.json'), local.settings],
   ] as [string, JsonSettings | undefined][]) {
     if (cfg?.mcp && typeof cfg.mcp === 'object' && Object.hasOwn(cfg.mcp, 'kioku')) {
-      warn(`${name} 里自己写了 mcp.kioku，它会覆盖插件注册的地址与访问密钥：建议去掉它`)
+      warn(t('adapters.opencode.inspect.mcpShadowing', { file: name }))
     }
   }
-  ok('OpenCode 没有自带的长期记忆要停用')
+  ok(t('adapters.opencode.inspect.noBuiltinMemory'))
 }
 
 export async function statusOpenCode({

@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { failureText, KiokuFailure } from './lib/http.mjs'
+import { detectLocale, tCore } from './lib/i18n.mjs'
 import {
   clip,
   contextOf,
@@ -88,12 +89,13 @@ export async function createKiokuPlugin({
   now = () => Date.now(),
   stderr = (text) => process.stderr.write(`${text}\n`),
 } = {}) {
+  const locale = detectLocale(env)
   let profile = null
   let profileError = null
   try {
-    profile = await readProfile('opencode', env)
+    profile = await readProfile('opencode', env, locale)
   } catch (err) {
-    profileError = err instanceof KiokuFailure ? err.message : failureText(err)
+    profileError = err instanceof KiokuFailure ? err.message : failureText(err, locale)
   }
 
   let quietUntil = 0
@@ -107,7 +109,7 @@ export async function createKiokuPlugin({
   function logOnce(reason) {
     if (loggedErrors.has(reason)) return
     loggedErrors.add(reason)
-    stderr(`Kioku 插件未生效：${reason}`)
+    stderr(tCore('plugin.inactive', { reason }, locale))
   }
   if (profileError) logOnce(profileError)
 
@@ -146,10 +148,17 @@ export async function createKiokuPlugin({
         ...(Object.keys(project).length ? { project } : {}),
         ...body,
       }
-      const res = await postEvent(profile.url, profile.key, payload, TIMEOUTS[event], signal)
+      const res = await postEvent(
+        profile.url,
+        profile.key,
+        payload,
+        TIMEOUTS[event],
+        signal,
+        locale,
+      )
       const json = await res.json().catch(() => null)
       if (!json || typeof json !== 'object') {
-        throw new KiokuFailure('Kioku 的响应格式不对')
+        throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, locale))
       }
       loggedErrors.clear()
       return contextOf(json.hostOutput) ?? null
@@ -157,7 +166,7 @@ export async function createKiokuPlugin({
       if (signal?.aborted) return undefined
       if (event === 'turn.end') reportQuietUntil = now() + QUIET_MS
       else quietUntil = now() + QUIET_MS
-      logOnce(failureText(err))
+      logOnce(failureText(err, locale))
       return undefined
     }
   }
@@ -196,7 +205,7 @@ export async function createKiokuPlugin({
           }
         }
       } catch (err) {
-        logOnce(failureText(err))
+        logOnce(failureText(err, locale))
       }
     },
 
@@ -280,7 +289,7 @@ export async function createKiokuPlugin({
           )
         }
       } catch (err) {
-        logOnce(failureText(err))
+        logOnce(failureText(err, locale))
       }
     },
 
@@ -293,7 +302,7 @@ export async function createKiokuPlugin({
         retained.push(wrapSystemContext(text))
         output.system.splice(0, output.system.length, ...retained)
       } catch (err) {
-        logOnce(failureText(err))
+        logOnce(failureText(err, locale))
       }
     },
 
@@ -329,7 +338,7 @@ export async function createKiokuPlugin({
           metadata: { kioku_injected: true, marker: RECALL_MARKER },
         })
       } catch (err) {
-        logOnce(failureText(err))
+        logOnce(failureText(err, locale))
       }
     },
   }

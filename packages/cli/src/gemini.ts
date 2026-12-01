@@ -17,6 +17,7 @@ import {
 } from './core.ts'
 import { userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -36,17 +37,17 @@ export function bundledGeminiDir(): string {
   return resolve(here, '..', '..', '..', 'plugins', 'gemini')
 }
 
-function checkStructure(settings: JsonSettings, file: string): void {
+function checkStructure(settings: JsonSettings, file: string, t: ReturnType<typeof tFor>): void {
   if (
     settings.mcpServers !== undefined &&
     (settings.mcpServers === null ||
       typeof settings.mcpServers !== 'object' ||
       Array.isArray(settings.mcpServers))
   ) {
-    throw new KiokuFailure(`${file} 里的 mcpServers 不是对象，没有改动它`)
+    throw new KiokuFailure(t('adapters.common.mcpServersNotObject', { file }))
   }
   if (settings.excludeTools !== undefined && !Array.isArray(settings.excludeTools)) {
-    throw new KiokuFailure(`${file} 里的 excludeTools 不是数组，没有改动它`)
+    throw new KiokuFailure(t('adapters.gemini.excludeToolsNotArray', { file }))
   }
 }
 
@@ -137,24 +138,26 @@ async function removeManagedGeminiBundleIfUnused(env: Env, cwd: string): Promise
 }
 
 export async function preflightGemini({ env }: { env: Env }): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const file = geminiSettingsFile(env)
   const { settings } = await readSettings(file)
-  checkStructure(settings, file)
+  checkStructure(settings, file, t)
 }
 
 export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out, cwd } = io
+  const t = tFor(resolveCliLocale(env))
   const profile = profileFile('gemini', env)
   const file = geminiSettingsFile(env)
 
   if (options.undo) {
     const { settings, text } = await readSettings(file)
-    checkStructure(settings, file)
+    checkStructure(settings, file, t)
     const next = buildSettings(settings, { undo: true })
     if (JSON.stringify(settings) === JSON.stringify(next)) {
-      if (text !== null) out.write(`${file} 不用改\n`)
+      if (text !== null) out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
     } else {
-      out.write(`${file}：去掉 mcpServers.kioku，恢复 save_memory\n`)
+      out.write(`${t('adapters.gemini.undoUpdateSettings', { file })}\n`)
       if (!options.dryRun) {
         // 原文件里带着访问密钥时不留备份
         await safeWrite(file, serialize(next, text), text, {
@@ -163,18 +166,22 @@ export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<n
       }
     }
 
-    if (options.dryRun) out.write(`${profile}：删掉\n没有写入（--dry-run）\n`)
-    else {
-      if (await removeProfile('gemini', env)) out.write(`已删掉 ${profile}\n`)
-      else out.write(`${profile} 本来就没有\n`)
+    if (options.dryRun) {
+      out.write(
+        `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
+      )
+    } else {
+      if (await removeProfile('gemini', env)) {
+        out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+      } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
       await rm(join(profileDir(env), 'gemini-state'), { recursive: true, force: true }).catch(
         () => {},
       )
       if (await extensionInstalled(env, cwd)) {
-        out.write('扩展要另外卸载：gemini extensions uninstall kioku\n')
+        out.write(`${t('adapters.gemini.undoUninstallHint')}\n`)
       } else if (await removeManagedGeminiBundleIfUnused(env, cwd)) {
         out.write(
-          `已清理托管的 Gemini CLI 扩展缓存目录 ${join(profileDir(env), 'plugins', 'gemini')}\n`,
+          `${t('adapters.gemini.undoCleanedCache', { dir: join(profileDir(env), 'plugins', 'gemini') })}\n`,
         )
       }
     }
@@ -188,19 +195,19 @@ export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<n
   })
 
   const { settings, text } = await readSettings(file)
-  checkStructure(settings, file)
+  checkStructure(settings, file, t)
   const next = buildSettings(settings, { url, key, undo: false })
   const sameProfile = Boolean(saved && saved.url === url && saved.key === key)
   const sameFile = JSON.stringify(settings) === JSON.stringify(next)
 
-  if (sameProfile) out.write(`${profile} 不用改\n`)
-  else out.write(`${profile}：写入服务地址与访问密钥（只给本人读写）\n`)
+  if (sameProfile) out.write(`${t('adapters.common.fileNoChange', { file: profile })}\n`)
+  else out.write(`${t('adapters.common.profileWrite', { profile })}\n`)
 
-  if (sameFile) out.write(`${file} 不用改\n`)
-  else out.write(`${file}：配置 mcpServers.kioku，停用自带 save_memory\n`)
+  if (sameFile) out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
+  else out.write(`${t('adapters.gemini.configureSettings', { file })}\n`)
 
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
 
@@ -209,11 +216,11 @@ export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<n
     const backedUp = await safeWrite(file, serialize(next, text), text, {
       backup: !hasStoredKey(settings) && !hasInlineSecret(text),
     })
-    if (backedUp) out.write(`原配置已备份到 ${file}.kioku-backup\n`)
+    if (backedUp) out.write(`${t('adapters.common.backupCreated', { file })}\n`)
   }
-  out.write('Gemini CLI 已配好，重启 Gemini CLI 后生效。\n')
+  out.write(`${t('adapters.gemini.setupDone')}\n`)
   if (!(await extensionInstalled(env, cwd)) && io.hints !== false) {
-    out.write(`接下来链接扩展以启用生命周期钩子：gemini extensions link ${bundledGeminiDir()}\n`)
+    out.write(`${t('adapters.gemini.installExtensionHint', { dir: bundledGeminiDir() })}\n`)
   }
   return 0
 }
@@ -222,32 +229,33 @@ export async function inspectGemini(
   { env, cwd }: { env: Env; cwd: string },
   { ok, warn }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const profile = await readProfile('gemini', env).catch(() => null)
   if (!profile) {
-    warn('没有 kioku setup gemini 写下的地址与访问密钥，扩展钩子不会生效：运行 kioku setup gemini')
+    warn(t('adapters.gemini.inspect.missingProfile'))
   }
 
   const file = geminiSettingsFile(env)
   const { settings } = await readSettings(file)
   const entry = (settings?.mcpServers as Record<string, GeminiMcpEntry> | undefined)?.kioku
   if (!entry) {
-    warn(`${file} 里没有 mcpServers.kioku：运行 kioku setup gemini`)
+    warn(t('adapters.gemini.inspect.missingMcp', { file }))
   } else if (!entry.httpUrl) {
-    warn(`${file} 里的 mcpServers.kioku 缺少 httpUrl：运行 kioku setup gemini`)
+    warn(t('adapters.gemini.inspect.missingMcpHttpUrl', { file }))
   } else if (profile && !sameMcp(entry, mcpEntry(profile.url, profile.key))) {
-    warn(`${file} 里的 mcpServers.kioku 与当前地址或访问密钥不一致：运行 kioku setup gemini`)
+    warn(t('adapters.gemini.inspect.mcpMismatch', { file }))
   } else {
-    ok(`${file} 里的 mcpServers.kioku 已配好`)
+    ok(t('adapters.gemini.inspect.mcpOk', { file }))
   }
 
   if (Array.isArray(settings?.excludeTools) && settings.excludeTools.includes('save_memory')) {
-    ok('Gemini CLI 自带的 save_memory 已停用（excludeTools）')
+    ok(t('adapters.gemini.inspect.saveMemoryOff'))
   } else {
-    warn('Gemini CLI 自带的 save_memory 还开着：运行 kioku setup gemini 停用它')
+    warn(t('adapters.gemini.inspect.saveMemoryOn'))
   }
 
-  if (await extensionInstalled(env, cwd)) ok('Gemini CLI 已安装 kioku 扩展')
-  else warn(`Gemini CLI 未安装 kioku 扩展：运行 gemini extensions link ${bundledGeminiDir()}`)
+  if (await extensionInstalled(env, cwd)) ok(t('adapters.gemini.inspect.extensionOk'))
+  else warn(t('adapters.gemini.inspect.extensionMissing', { dir: bundledGeminiDir() }))
 }
 
 export async function statusGemini({

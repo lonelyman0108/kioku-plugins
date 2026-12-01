@@ -150,4 +150,44 @@ describe('kioku doctor dsh', () => {
     expect(undone.text).toContain('dsh plugin --profile web remove kioku-plugins')
     expect(undone.text).toContain('先退出 DeepSeek Harness 桌面端')
   })
+
+  it('setup / doctor / undo 支持 zh-CN、zh-TW 与 en 三语言输出', async () => {
+    dshProfile('web', ['kioku-plugins'])
+    const cases = [
+      {
+        locale: 'zh-CN',
+        setupDone: 'DeepSeek Harness 已配好',
+        docOk: '装了 kioku 插件的 profile：web',
+        undoHint: '插件要另外卸载：dsh plugin --profile web remove kioku-plugins',
+      },
+      {
+        locale: 'zh-TW',
+        setupDone: 'DeepSeek Harness 已設定完成',
+        docOk: '已安裝 kioku 外掛的 profile：web',
+        undoHint: '外掛須另外解除安裝：dsh plugin --profile web remove kioku-plugins',
+      },
+      {
+        locale: 'en',
+        setupDone: 'DeepSeek Harness configured',
+        docOk: 'Profiles with kioku plugin installed: web',
+        undoHint: 'Uninstall the plugin separately: dsh plugin --profile web remove kioku-plugins',
+      },
+    ]
+
+    for (const item of cases) {
+      env = { ...env, KIOKU_LANG: item.locale }
+      const s = await run(setup, ['dsh', '--server-url', base])
+      expect(s.code).toBe(0)
+      expect(s.text).toContain(item.setupDone)
+      expect(s.text).not.toContain(KEY)
+
+      const d = await run(doctor, ['dsh'])
+      expect(d.code).toBe(0)
+      expect(d.text).toContain(item.docOk)
+
+      const u = await run(setup, ['dsh', '--undo'])
+      expect(u.code).toBe(0)
+      expect(u.text).toContain(item.undoHint)
+    }
+  })
 })

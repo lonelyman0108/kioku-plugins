@@ -19,6 +19,7 @@ import {
 } from './core.ts'
 import { hasExplicitOrHostHome, userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
+import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -104,14 +105,14 @@ export function bundledAgyDir(): string {
   return resolve(here, '..', '..', '..', 'plugins', 'agy')
 }
 
-function checkMcpShape(settings: JsonSettings, file: string): void {
+function checkMcpShape(settings: JsonSettings, file: string, t: ReturnType<typeof tFor>): void {
   if (
     settings.mcpServers !== undefined &&
     (settings.mcpServers === null ||
       typeof settings.mcpServers !== 'object' ||
       Array.isArray(settings.mcpServers))
   ) {
-    throw new KiokuFailure(`${file} 里的 mcpServers 不是对象，没有改动它`)
+    throw new KiokuFailure(t('adapters.common.mcpServersNotObject', { file }))
   }
 }
 
@@ -181,24 +182,26 @@ async function pluginInstalled(env: Env, cwd: string): Promise<boolean> {
 }
 
 export async function preflightAgy({ env }: { env: Env }): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const file = agyMcpFile(env)
   const { settings } = await readSettings(file)
-  checkMcpShape(settings, file)
+  checkMcpShape(settings, file, t)
 }
 
 export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<number> {
   const { env, out, cwd } = io
+  const t = tFor(resolveCliLocale(env))
   const profile = profileFile('agy', env)
   const file = agyMcpFile(env)
 
   if (options.undo) {
     const { settings, text } = await readSettings(file)
-    checkMcpShape(settings, file)
+    checkMcpShape(settings, file, t)
     const next = buildMcp(settings, { undo: true })
     if (JSON.stringify(settings) === JSON.stringify(next)) {
-      if (text !== null) out.write(`${file} 不用改\n`)
+      if (text !== null) out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
     } else {
-      out.write(`${file}：去掉 mcpServers.kioku\n`)
+      out.write(`${t('adapters.agy.removeMcp', { file })}\n`)
       if (!options.dryRun) {
         // 原文件里带着访问密钥时不留备份
         await safeWrite(file, serialize(next, text), text, {
@@ -213,7 +216,7 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
       const legacyMcp = legacy.settings.mcpServers
       if (!isPlainObject(legacyMcp) || !Object.hasOwn(legacyMcp, 'kioku')) continue
       const legacyNext = buildMcp(legacy.settings, { undo: true })
-      out.write(`${legacyFile}：去掉旧版残留的 mcpServers.kioku\n`)
+      out.write(`${t('adapters.agy.removeLegacyMcp', { file: legacyFile })}\n`)
       if (!options.dryRun) {
         await safeWrite(legacyFile, serialize(legacyNext, legacy.text), legacy.text, {
           backup: !hasStoredKey(legacy.settings) && !hasInlineSecret(legacy.text),
@@ -221,14 +224,18 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
       }
     }
 
-    if (options.dryRun) out.write(`${profile}：删掉\n没有写入（--dry-run）\n`)
-    else {
-      if (await removeProfile('agy', env)) out.write(`已删掉 ${profile}\n`)
-      else out.write(`${profile} 本来就没有\n`)
+    if (options.dryRun) {
+      out.write(
+        `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
+      )
+    } else {
+      if (await removeProfile('agy', env)) {
+        out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+      } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
       await rm(join(profileDir(env), 'agy-state'), { recursive: true, force: true }).catch(() => {})
       if (io.hints !== false && (await pluginDirInstalled(env, cwd))) {
         out.write(
-          `若需卸载插件目录：移除 ${join(agyHome(env), 'plugins', 'kioku')}（或运行 kioku disconnect agy）\n`,
+          `${t('adapters.agy.uninstallHint', { dir: join(agyHome(env), 'plugins', 'kioku') })}\n`,
         )
       }
     }
@@ -242,19 +249,19 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
   })
 
   const { settings, text } = await readSettings(file)
-  checkMcpShape(settings, file)
+  checkMcpShape(settings, file, t)
   const next = buildMcp(settings, { url, key, undo: false })
   const sameProfile = Boolean(saved && saved.url === url && saved.key === key)
   const sameFile = JSON.stringify(settings) === JSON.stringify(next)
 
-  if (sameProfile) out.write(`${profile} 不用改\n`)
-  else out.write(`${profile}：写入服务地址与访问密钥（只给本人读写）\n`)
+  if (sameProfile) out.write(`${t('adapters.common.fileNoChange', { file: profile })}\n`)
+  else out.write(`${t('adapters.common.profileWrite', { profile })}\n`)
 
-  if (sameFile) out.write(`${file} 不用改\n`)
-  else out.write(`${file}：配置 mcpServers.kioku\n`)
+  if (sameFile) out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
+  else out.write(`${t('adapters.agy.configureMcp', { file })}\n`)
 
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
 
@@ -263,9 +270,9 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
     const backedUp = await safeWrite(file, serialize(next, text), text, {
       backup: !hasStoredKey(settings) && !hasInlineSecret(text),
     })
-    if (backedUp) out.write(`原配置已备份到 ${file}.kioku-backup\n`)
+    if (backedUp) out.write(`${t('adapters.common.backupCreated', { file })}\n`)
   }
-  out.write('Antigravity 已配好，新开会话生效。\n')
+  out.write(`${t('adapters.agy.setupDone')}\n`)
   if (!(await pluginInstalled(env, cwd)) && io.hints !== false) {
     const src = bundledAgyDir()
     const pluginsDir = join(agyHome(env), 'plugins')
@@ -274,7 +281,7 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
       process.platform === 'win32'
         ? `New-Item -ItemType Directory -Force "${pluginsDir}" | Out-Null; Copy-Item -Recurse -Force "${src}" "${dst}"`
         : `mkdir -p "${pluginsDir}" && cp -r "${src}" "${dst}"`
-    out.write(`接下来安装插件以启用生命周期钩子：${cmd}\n`)
+    out.write(`${t('adapters.agy.installPluginHint', { cmd })}\n`)
   }
   return 0
 }
@@ -283,22 +290,23 @@ export async function inspectAgy(
   { env, cwd }: { env: Env; cwd: string },
   { ok, warn }: InspectCallbacks,
 ): Promise<void> {
+  const t = tFor(resolveCliLocale(env))
   const profile = await readProfile('agy', env).catch(() => null)
   if (!profile) {
-    warn('没有 kioku setup agy 写下的地址与访问密钥，插件钩子不会生效：运行 kioku setup agy')
+    warn(t('adapters.agy.inspect.missingProfile'))
   }
 
   const file = agyMcpFile(env)
   const { settings } = await readSettings(file)
   const entry = (settings?.mcpServers as Record<string, AgyMcpEntry> | undefined)?.kioku
   if (!entry) {
-    warn(`${file} 里没有 mcpServers.kioku：运行 kioku setup agy`)
+    warn(t('adapters.agy.inspect.missingMcp', { file }))
   } else if (!entry.url) {
-    warn(`${file} 里的 mcpServers.kioku 缺少 url：运行 kioku setup agy`)
+    warn(t('adapters.agy.inspect.missingMcpUrl', { file }))
   } else if (profile && !sameMcp(entry, mcpEntry(profile.url, profile.key))) {
-    warn(`${file} 里的 mcpServers.kioku 与当前地址或访问密钥不一致：运行 kioku setup agy`)
+    warn(t('adapters.agy.inspect.mcpMismatch', { file }))
   } else {
-    ok(`${file} 里的 mcpServers.kioku 已配好`)
+    ok(t('adapters.agy.inspect.mcpOk', { file }))
   }
 
   for (const legacyFile of legacyAgyMcpFiles(env)) {
@@ -311,7 +319,10 @@ export async function inspectAgy(
       Object.hasOwn(legacyMcp, 'kioku')
     ) {
       warn(
-        `旧版 Antigravity 配置 ${plain(legacyFile)} 里残留了 mcpServers.kioku：如已迁至 ${plain(file)}，建议清理该旧条目（断开接入时会自动移除）`,
+        t('adapters.agy.inspect.legacyMcp', {
+          legacyFile: plain(legacyFile),
+          file: plain(file),
+        }),
       )
     }
   }
@@ -319,16 +330,17 @@ export async function inspectAgy(
   const hasDir = await pluginDirInstalled(env, cwd)
   if (!hasDir) {
     warn(
-      `Antigravity 未安装 kioku 插件：将 ${plain(bundledAgyDir())} 放到 ${plain(join(agyHome(env), 'plugins', 'kioku'))}`,
+      t('adapters.agy.inspect.pluginMissing', {
+        src: plain(bundledAgyDir()),
+        dst: plain(join(agyHome(env), 'plugins', 'kioku')),
+      }),
     )
   } else if (await agyPluginEnabled(env)) {
-    ok('Antigravity 已安装 kioku 插件')
+    ok(t('adapters.agy.inspect.pluginOk'))
   } else {
-    warn(
-      `Antigravity 的 kioku 插件在 ${plain(agyConfigFile(env))} 中处于禁用状态：运行 kioku upgrade agy，或在桌面端设置 / agy plugin enable kioku 重新启用`,
-    )
+    warn(t('adapters.agy.inspect.pluginDisabled', { file: plain(agyConfigFile(env)) }))
   }
-  ok('Antigravity 没有自带的长期记忆要停用')
+  ok(t('adapters.agy.inspect.noBuiltinMemory'))
 }
 
 export async function statusAgy({ env, cwd }: { env: Env; cwd: string }): Promise<PlatformStatus> {
