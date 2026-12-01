@@ -1,7 +1,7 @@
 {
   "name": "kioku",
   "displayName": "Kioku",
-  "description": "Kioku 长期记忆：会话开始时注入启动加载的内容，每轮注入召回候选，每轮回复后写会话摘要，并提供读写记忆的 MCP 工具，以及把凭据经环境变量交给命令的 kioku run",
+  "description": "Kioku long-term memory: injects boot context on session start, recalls relevant memories on each prompt, records session summaries after each turn, exposes MCP memory tools, and provides kioku run for managed credential injection",
   "author": { "name": "Kioku" },
   "homepage": "https://github.com/lonelyman0108/kioku",
   "repository": "https://github.com/lonelyman0108/kioku-plugins",
@@ -10,14 +10,14 @@
   "userConfig": {
     "server_url": {
       "type": "string",
-      "title": "Kioku 服务地址",
-      "description": "例如 https://kioku.example.com，不带 /v1，末尾不要斜杠（也可用 kioku login claude-code 或 npx @kioku-memory/cli login claude-code 一键授权写入本机配置）",
+      "title": "Kioku Server URL",
+      "description": "For example https://kioku.example.com without /v1 or a trailing slash (or leave blank and run kioku login claude-code / npx @kioku-memory/cli login claude-code to configure via browser authorization)",
       "required": false
     },
     "api_key": {
       "type": "string",
-      "title": "访问密钥",
-      "description": "在 Kioku 管理界面或通过 kioku login claude-code（npx @kioku-memory/cli login claude-code）签发的访问密钥；留空时读取本机配置",
+      "title": "Access Key",
+      "description": "Access key issued in the Kioku web console or via kioku login claude-code (npx @kioku-memory/cli login claude-code); leave blank to fall back to the local config file",
       "required": false,
       "sensitive": true
     }

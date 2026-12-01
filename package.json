@@ -1,5 +1,6 @@
 {
   "name": "kioku-plugins",
+  "description": "Client plugins and CLI (@kioku-memory/cli) for Kioku long-term memory and managed credentials",
   "private": true,
   "keywords": [
     "pi-package"

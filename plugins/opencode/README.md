@@ -1,31 +1,32 @@
-# Kioku 的 OpenCode 插件
+# Kioku Plugin for OpenCode
 
-为 OpenCode 接入 Kioku 长期记忆：
+Connects OpenCode to Kioku long-term memory:
 
-- 会话启动时通过 `experimental.chat.system.transform` 注入启动加载内容（并在上下文压缩后重新注入）；
-- 用户提交消息时通过 `chat.message` 注入当前上下文的召回候选；
-- 一轮对话空闲时（`session.idle`）将本轮输入与回复上报 Kioku 写会话摘要；
-- 在插件的 `config` 钩子里自动注册 `mcp.kioku` 远程 MCP 服务，访问密钥只留在 `~/.config/kioku/opencode.json`（权限 600）。
+- Injects startup boot context via `experimental.chat.system.transform` (and re-injects after context compaction).
+- Injects per-turn recall candidates via `chat.message` when a user submits a message.
+- Submits the completed turn to Kioku for session summaries on `session.idle`.
+- Automatically registers the remote `mcp.kioku` MCP server inside the plugin's `config` hook while keeping the access key strictly inside `~/.config/kioku/opencode.json` (mode `600`).
 
-## 安装与配置
+## Installation & Setup
 
-先在 Kioku 管理界面的「设置 → 终端与密钥」为 `OpenCode`（`opencode`）签发访问密钥（或跳过这一步，直接用下面的浏览器授权），然后运行：
+Issue an access key for `OpenCode` (`opencode`) in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
 npx @kioku-memory/cli setup opencode --server-url https://kioku.example.com
 ```
 
-或使用浏览器授权：
+Or configure via browser authorization:
 
 ```bash
 npx @kioku-memory/cli login opencode --server-url https://kioku.example.com
 ```
 
-`setup opencode` 会：
-1. 将服务地址与访问密钥写入 `~/.config/kioku/opencode.json`（权限 `600`）；
-2. 在 `~/.config/opencode/opencode.json` 的 `plugin` 列表中加入 `@kioku-memory/plugin-opencode`（原配置备份为 `opencode.json.kioku-backup`）。
+`setup opencode` performs two actions:
 
-检查配置：
+1. Writes the server URL and access key to `~/.config/kioku/opencode.json` (mode `600`).
+2. Adds `@kioku-memory/plugin-opencode` to the `plugin` array in `~/.config/opencode/opencode.json` (backing up the original file to `opencode.json.kioku-backup`).
+
+Verify the configuration:
 
 ```bash
 npx @kioku-memory/cli doctor opencode

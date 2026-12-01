@@ -1,7 +1,7 @@
 {
   "name": "@kioku-memory/cli",
   "version": "0.6.1",
-  "description": "Kioku 的命令行：接入各平台的向导、把凭据交给命令（kioku run）、停用各平台自带的长期记忆（kioku setup）、检查配置（kioku doctor）",
+  "description": "CLI and interactive console for Kioku: one-command client onboarding, memory workflows, managed credentials (kioku cred / kioku run), diagnostics, and migration",
   "license": "Apache-2.0",
   "homepage": "https://github.com/lonelyman0108/kioku-plugins/tree/main/packages/cli",
   "repository": {

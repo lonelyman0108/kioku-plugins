@@ -1,7 +1,7 @@
 {
   "name": "@kioku-memory/plugin-opencode",
   "version": "0.6.1",
-  "description": "Kioku 长期记忆的 OpenCode 插件：会话开始注入启动加载，每轮输入注入召回候选，并自动注册 Kioku MCP 服务",
+  "description": "Kioku long-term memory plugin for OpenCode: injects boot context on session start, recalls relevant memories on each prompt, and registers the Kioku MCP server",
   "license": "Apache-2.0",
   "homepage": "https://github.com/lonelyman0108/kioku-plugins/tree/main/plugins/opencode",
   "repository": {

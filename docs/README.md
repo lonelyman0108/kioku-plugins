@@ -1,21 +1,21 @@
-# 文档索引
+# Documentation Index
 
-| 文档 | 说明 |
+| Document | Description |
 |---|---|
-| [SETUP.md](SETUP.md) | 仓库与平台设置、secrets 名字、runner label、部署位置、重建步骤 |
-| [plans/PLAN.md](plans/PLAN.md) | 计划模板：新主题复制一份改名，全生命周期持续勾选 |
-| [adr/0000-template.md](adr/0000-template.md) | ADR 模板：长期决策，每篇一屏以内 |
+| [SETUP.md](SETUP.md) | Repository and platform settings, secret names, runner labels, deployment notes, and rebuild steps |
+| [plans/PLAN.md](plans/PLAN.md) | Plan template: copy and rename for each new topic, check off continuously across its lifecycle |
+| [adr/0000-template.md](adr/0000-template.md) | ADR template for long-term architectural decisions (keep each record concise) |
 
-## 哪个问题以哪份为准
+## Source of Truth by Topic
 
-| 问题 | 以哪份为准 |
+| Question | Authoritative Document |
 |---|---|
-| 这个项目是什么、怎么跑、怎么部署 | `README.md` |
-| 人怎么提交、开 PR、发版 | `CONTRIBUTING.md` |
-| agent 怎么干活、有哪些禁区和坑 | `AGENTS.md`（`CLAUDE.md` 只引用它） |
-| 平台和机器怎么设置、怎么重建 | `docs/SETUP.md` |
-| 为什么这样设计 | `docs/adr/NNNN-*.md` |
-| 正在推进的计划和进度 | `docs/plans/<主题>.md` |
-| 每个版本改了什么 | `CHANGELOG.md`，以及 `docs/release/vX.Y.Z.md`（App 与对外服务） |
+| What the project is, how to run it, and how to connect clients | `README.md` |
+| How to commit, open PRs, and publish releases | `CONTRIBUTING.md` |
+| Agent workflows, guardrails, and platform caveats | `AGENTS.md` (`CLAUDE.md` only references it) |
+| How the repository, CI, and publishing platforms are configured and rebuilt | `docs/SETUP.md` |
+| Why a design decision was made | `docs/adr/NNNN-*.md` |
+| Active implementation plans and progress | `docs/plans/<topic>.md` |
+| Release changes by version | `CHANGELOG.md`, plus `docs/release/vX.Y.Z.md` when applicable |
 
-已完成或被取代的文档用 `git mv` 移到 `docs/archive/`，第一行注明归档日期和原因。
+Move completed or superseded documents to `docs/archive/` with `git mv`, noting the archive date and reason on the first line.

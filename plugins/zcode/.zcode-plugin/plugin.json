@@ -1,7 +1,7 @@
 {
   "name": "kioku",
   "version": "0.6.1",
-  "description": "Kioku 长期记忆：会话开始注入启动加载，每轮注入召回候选，每轮回复后写会话摘要，并通过内置 MCP 桥接提供记忆工具",
+  "description": "Kioku long-term memory: injects boot context on session start, recalls relevant memories on each prompt, records session summaries after each turn, and provides memory tools via a built-in MCP bridge",
   "author": {
     "name": "Kioku"
   },
