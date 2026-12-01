@@ -26,19 +26,38 @@ def _is_posix_c(value: object) -> bool:
     if not isinstance(value, str):
         return False
     base = value.strip().split("@", 1)[0].strip().lower()
-    return base in ("c", "posix", "c.utf-8", "c.utf8")
+    name = base.split(".", 1)[0]
+    return name in ("c", "posix")
 
 
 def normalize_locale(value: object) -> str | None:
     """将环境变量、配置文件或系统区域标签规整为受支持的语言代码，无法识别时返回 None。"""
     if not isinstance(value, str):
         return None
-    base = re.split(r"[.@]", value.strip(), maxsplit=1)[0].strip().lower().replace("_", "-")
+    raw = value.strip()
+    if not raw:
+        return None
+    lower_raw = raw.lower()
+    # Windows CRT 区域名（如 "Chinese (Simplified)_China" / "Chinese (Traditional)_Taiwan"）
+    if lower_raw.startswith("chinese"):
+        if any(
+            token in lower_raw
+            for token in ("traditional", "taiwan", "hong kong", "macao", "macau", "hant")
+        ):
+            return "zh-TW"
+        return "zh-CN"
+    if lower_raw.startswith("english"):
+        return "en"
+    base = re.split(r"[.@]", raw, maxsplit=1)[0].strip().lower().replace("_", "-")
     if not base:
         return None
-    if base in ("zh-tw", "zh-hk", "zh-mo", "zh-hant") or base.startswith("zh-hant-"):
+    if base in ("zh-tw", "zh-hk", "zh-mo", "zh-hant") or base.startswith(
+        ("zh-tw-", "zh-hk-", "zh-mo-", "zh-hant-")
+    ):
         return "zh-TW"
-    if base in ("zh", "zh-cn", "zh-sg", "zh-hans") or base.startswith("zh-hans-"):
+    if base in ("zh", "zh-cn", "zh-sg", "zh-hans") or base.startswith(
+        ("zh-cn-", "zh-sg-", "zh-hans-", "zh-u-", "zh-x-")
+    ):
         return "zh-CN"
     if base == "en" or base.startswith("en-"):
         return "en"
@@ -102,12 +121,11 @@ def detect_locale(env: Mapping[str, str] | None = None) -> str:
         if not isinstance(raw, str) or not raw.strip():
             continue
         if _is_posix_c(raw):
-            if real_process_env:
-                return "en"
-            break
+            return "en" if real_process_env else DEFAULT_LOCALE
         normalized = normalize_locale(raw)
         if normalized:
             return normalized
+        return "en" if real_process_env else DEFAULT_LOCALE
 
     if real_process_env:
         try:

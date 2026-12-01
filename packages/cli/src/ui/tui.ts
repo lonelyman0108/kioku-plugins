@@ -70,7 +70,7 @@ import {
   type PanelState,
   type PlatformRow,
 } from '../panel.ts'
-import { PLATFORMS } from '../platforms.ts'
+import { getPlatformInstallGuide, PLATFORMS } from '../platforms.ts'
 import { setup } from '../setup.ts'
 import type { Env, Reader, TargetConfig } from '../types.ts'
 import { bufferOut } from '../wizard.ts'
@@ -848,18 +848,18 @@ function buildDetailBody(
     }
 
     const manualCmds = manualInstallCommands(row)
+    const after = getPlatformInstallGuide(row.id, locale).after
     if (manualCmds.length) {
       out.push('')
       out.push(`  ${theme.muted(tr('tui.detail.manualCommandsHeader'))}`)
       pushCommandBlock(manualCmds, width, out, theme)
-      const after = PLATFORMS[row.id].install.after
       if (after) pushWrapped(theme.muted(after), '  ')
     } else if (
       (row.plugin === false || row.connection === 'none' || row.connection === 'manual') &&
-      PLATFORMS[row.id].install.after
+      after
     ) {
       out.push('')
-      pushWrapped(theme.muted(PLATFORMS[row.id].install.after!), '  ')
+      pushWrapped(theme.muted(after), '  ')
     }
   }
 
@@ -1404,6 +1404,7 @@ export async function runTui({
   cwd = process.cwd(),
   stdin = process.stdin,
   out = process.stdout,
+  locale,
   deps: customDeps = {},
   viewport: customViewport,
 }: {
@@ -1411,6 +1412,7 @@ export async function runTui({
   cwd?: string
   stdin?: Reader
   out?: ScreenStream
+  locale?: Locale
   deps?: Partial<TuiDeps>
   viewport?: ViewportScreen
 } = {}): Promise<number> {
@@ -1423,8 +1425,8 @@ export async function runTui({
   const theme = createTheme({ stream: out, env })
 
   const baseEnv = env
-  let activeEnv: Env = env
-  let activeLocale: Locale = env === process.env ? getLocale() : resolveCliLocale(env)
+  let activeLocale: Locale = locale ?? (env === process.env ? getLocale() : resolveCliLocale(env))
+  let activeEnv: Env = locale !== undefined ? { ...baseEnv, KIOKU_LANG: activeLocale } : baseEnv
   const tr = () => tFor(activeLocale)
 
   const state: TuiState = {
@@ -2285,17 +2287,20 @@ export async function runTui({
     if (!picked) return
     await deps.writeLocalePreference(picked, baseEnv)
     const nextLocale: Locale = picked === 'auto' ? detectLocale(baseEnv, { flag: 'auto' }) : picked
-    setLocale(picked === 'auto' && baseEnv === process.env ? 'auto' : nextLocale)
+    setLocale(nextLocale)
     activeLocale = nextLocale
     state.locale = nextLocale
     activeEnv = { ...baseEnv, KIOKU_LANG: nextLocale }
     state.serverEnvHint = state.url ? null : serverEnvHint(activeEnv, activeLocale)
+    state.resultsById = {}
+    state.globalLog = null
     const nextTr = tFor(nextLocale)
     const displayName =
       picked === 'auto'
         ? nextTr('tui.languageAutoName', { name: LOCALE_NATIVE_NAMES[nextLocale] })
         : LOCALE_NATIVE_NAMES[nextLocale]
     setToast('ok', nextTr('tui.languageUpdated', { name: displayName }))
+    await refreshAll()
   }
 
   const actionLanguage = () => doAction(runLanguageSwitch)

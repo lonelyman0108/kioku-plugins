@@ -27,7 +27,8 @@ function isAutoToken(input) {
 function isPosixC(input) {
   if (typeof input !== 'string') return false
   const base = input.trim().split('@', 1)[0].trim().toLowerCase()
-  return base === 'c' || base === 'posix' || base === 'c.utf-8' || base === 'c.utf8'
+  const name = base.split('.', 1)[0]
+  return name === 'c' || name === 'posix'
 }
 
 // 将环境变量、CLI 参数或 Intl 语言标签规整为受支持的语言代码，无法识别时返回 null
@@ -37,8 +38,11 @@ export function normalizeLocale(input) {
   if (!base) return null
   if (
     base === 'zh-tw' ||
+    base.startsWith('zh-tw-') ||
     base === 'zh-hk' ||
+    base.startsWith('zh-hk-') ||
     base === 'zh-mo' ||
+    base.startsWith('zh-mo-') ||
     base === 'zh-hant' ||
     base.startsWith('zh-hant-')
   ) {
@@ -47,9 +51,13 @@ export function normalizeLocale(input) {
   if (
     base === 'zh' ||
     base === 'zh-cn' ||
+    base.startsWith('zh-cn-') ||
     base === 'zh-sg' ||
+    base.startsWith('zh-sg-') ||
     base === 'zh-hans' ||
-    base.startsWith('zh-hans-')
+    base.startsWith('zh-hans-') ||
+    base.startsWith('zh-u-') ||
+    base.startsWith('zh-x-')
   ) {
     return 'zh-CN'
   }
@@ -148,11 +156,11 @@ function detectLocaleOrNull(env = process.env, options = {}) {
   for (const raw of [source.LC_ALL, source.LC_MESSAGES, source.LANG]) {
     if (typeof raw !== 'string' || !raw.trim()) continue
     if (isPosixC(raw)) {
-      if (realProcessEnv) return 'en'
-      break
+      return realProcessEnv ? 'en' : null
     }
     const fromPosix = normalizeLocale(raw)
     if (fromPosix) return fromPosix
+    return realProcessEnv ? 'en' : null
   }
 
   if (realProcessEnv) {
@@ -284,6 +292,8 @@ export const CORE_MESSAGES = Object.freeze({
     'core.kioku.fullCliOnly':
       'kioku：插件内置入口仅含 run 子命令；运行 npx @kioku-memory/cli {sub}（或全局安装 @kioku-memory/cli）',
     'core.kioku.unknownSubcommand': 'kioku：不认识的子命令 {sub}',
+    'core.kioku.missingLangValue': 'kioku：{flag} 后面要写语言代码（zh-CN、zh-TW、en 或 auto）',
+    'core.kioku.invalidLocale': 'kioku：不支持的语言 {value}（可选 zh-CN、zh-TW、en 或 auto）',
     'core.run.usage': `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] [--purpose <用途>] -- <命令> [参数…]
 
 向 Kioku 取凭据的值，放进环境变量交给命令；命令行和对话记录里只有变量名。
@@ -432,6 +442,8 @@ export const CORE_MESSAGES = Object.freeze({
     'core.kioku.fullCliOnly':
       'kioku：外掛內建入口僅含 run 子命令；請執行 npx @kioku-memory/cli {sub}（或全域安裝 @kioku-memory/cli）',
     'core.kioku.unknownSubcommand': 'kioku：不認識的子命令 {sub}',
+    'core.kioku.missingLangValue': 'kioku：{flag} 後面須填寫語言代碼（zh-CN、zh-TW、en 或 auto）',
+    'core.kioku.invalidLocale': 'kioku：不支援的語言 {value}（可選 zh-CN、zh-TW、en 或 auto）',
     'core.run.usage': `用法：kioku run -e 變數=<識別碼>[#<欄位>] [-e …] [--purpose <用途>] -- <命令> [參數…]
 
 向 Kioku 取得憑證的值，放入環境變數交給命令；命令列與對話紀錄中僅留變數名。
@@ -585,6 +597,10 @@ Run subcommand usage: kioku run --help
     'core.kioku.fullCliOnly':
       'kioku: the plugin-bundled entrypoint only includes run; run npx @kioku-memory/cli {sub} (or install @kioku-memory/cli globally)',
     'core.kioku.unknownSubcommand': 'kioku: unknown subcommand {sub}',
+    'core.kioku.missingLangValue':
+      'kioku: {flag} requires a locale value (zh-CN, zh-TW, en, or auto)',
+    'core.kioku.invalidLocale':
+      'kioku: unsupported locale {value} (choose zh-CN, zh-TW, en, or auto)',
     'core.run.usage': `Usage: kioku run -e VAR=<slug>[#<field>] [-e ...] [--purpose <purpose>] -- <command> [args...]
 
 Resolve credential values from Kioku into environment variables for a command; only variable names appear in command lines and transcripts.

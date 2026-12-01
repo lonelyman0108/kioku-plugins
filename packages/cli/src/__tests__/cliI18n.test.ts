@@ -885,14 +885,18 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
   it('runTui 按 L 打开语言弹窗、Esc 取消、选择 English 后持久化并即时重绘，且小写 l 保留给本机服务', async () => {
     const { ttyIn, out, writes } = createFakeTty(104, 28)
     let localModalOpened = false
+    const healthLocales: string[] = []
     const deps: Partial<TuiDeps> = {
       defaultServerUrl: async () => 'https://kioku.example.com',
-      serverHealth: async () => ({
-        url: 'https://kioku.example.com',
-        reachable: true,
-        version: '0.6.1',
-        problem: null,
-      }),
+      serverHealth: async (_url, loc) => {
+        healthLocales.push(loc ?? 'none')
+        return {
+          url: 'https://kioku.example.com',
+          reachable: true,
+          version: '0.6.1',
+          problem: null,
+        }
+      },
       scanLocalPlatform: async (id) => ({
         row: {
           id,
@@ -935,12 +939,16 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
     ttyIn.emit('keypress', 'L', { name: 'l', shift: true })
     await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('选择显示语言'))
     ttyIn.emit('keypress', '', { name: 'up' })
+    const afterSwitchMark = writes.length
     ttyIn.emit('keypress', '\r', { name: 'return' })
 
     await vi.waitFor(() => {
-      const latest = stripAnsi(writes.at(-1) ?? '')
-      expect(latest).toContain('Switched to English')
-      expect(latest).toMatch(/L\s+Language/)
+      const rendered = stripAnsi(writes.slice(afterSwitchMark).join('\n'))
+      expect(rendered).toContain('Switched to English')
+      expect(rendered).toMatch(/L\s+Language/)
+      expect(rendered).toContain('Open Codex, trust the three kioku hooks')
+      expect(rendered).not.toContain('打开 Codex')
+      expect(healthLocales).toContain('en')
     })
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(readLocalePreferenceSync(baseEnv)).toBe('en')

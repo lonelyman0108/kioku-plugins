@@ -205,14 +205,14 @@ async function startWizard({
     return 2
   }
   if (env.TERM === 'dumb') {
-    const ui = await loadPrompts({ input: stdin, output: out, env })
+    const ui = await loadPrompts({ input: stdin, output: out, env, locale })
     if (!ui) {
       err.write(`${overview}\n${noWizard}`)
       return 2
     }
-    return wizard({ ui, env, cwd: process.cwd(), out: barOut(out) })
+    return wizard({ ui, env, cwd: process.cwd(), out: barOut(out), locale })
   }
-  return runTui({ env, cwd: process.cwd(), stdin, out })
+  return runTui({ env, cwd: process.cwd(), stdin, out, locale })
 }
 
 // 说明类的子命令：参数写错时打印原因与说明，以 2 退出；别的失败原因写到标准错误
@@ -283,8 +283,7 @@ export async function main(
     extracted.flag !== undefined ? { flag: extracted.flag } : undefined,
   )
   const tr = tFor(locale)
-  const effectiveEnv: Env =
-    extracted.flag !== undefined ? { ...env, KIOKU_LANG: extracted.flag } : env
+  const effectiveEnv: Env = extracted.flag !== undefined ? { ...env, KIOKU_LANG: locale } : env
   const io = { out, err }
 
   try {
@@ -292,7 +291,7 @@ export async function main(
     if (sub === undefined && interactive) {
       return customWizard
         ? await customWizard()
-        : await startWizard({ env: effectiveEnv, out, err, stdin, locale })
+        : await startWizard({ env, out, err, stdin, locale })
     }
     if (sub === '-h' || sub === '--help') {
       out.write(getOverview(locale))

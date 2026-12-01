@@ -34,7 +34,8 @@ function isAutoToken(value: string | undefined): boolean {
 
 function isPosixC(value: string): boolean {
   const base = value.trim().split('@', 1)[0].trim().toLowerCase()
-  return base === 'c' || base === 'posix' || base === 'c.utf-8' || base === 'c.utf8'
+  const name = base.split('.', 1)[0]
+  return name === 'c' || name === 'posix'
 }
 
 // 镜像 core/lib/i18n.mjs 的优先级检测，报告当前生效语言的来源
@@ -70,10 +71,10 @@ export function resolveLocaleSource(env: Env = process.env, flag?: string): Loca
   for (const raw of [env.LC_ALL, env.LC_MESSAGES, env.LANG]) {
     if (typeof raw !== 'string' || !raw.trim()) continue
     if (isPosixC(raw)) {
-      if (realProcessEnv) return 'system'
-      break
+      return realProcessEnv ? 'system' : 'default'
     }
     if (normalizeLocale(raw)) return 'system'
+    return 'default'
   }
 
   if (realProcessEnv) {

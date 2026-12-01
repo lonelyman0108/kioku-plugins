@@ -31,16 +31,31 @@ def test_normalize_locale():
     for raw in (
         "zh-TW",
         "zh_TW.UTF-8",
+        "zh-TW-u-ca-roc",
         "zh-HK",
+        "zh-HK-u-hc-h12",
         "zh_MO.UTF-8",
         "zh-Hant",
         "zh-Hant-TW",
         "zh_Hant_HK@euro",
+        "Chinese (Traditional)_Taiwan",
+        "Chinese (Traditional)_Hong Kong S.A.R.",
     ):
         assert normalize_locale(raw) == "zh-TW", raw
-    for raw in ("zh", "zh-CN", "zh_CN.UTF-8", "zh-SG", "zh-Hans", "zh-Hans-CN", "zh_Hans_SG.utf8"):
+    for raw in (
+        "zh",
+        "zh-CN",
+        "zh_CN.UTF-8",
+        "zh-CN-u-hc-h23",
+        "zh-SG",
+        "zh-SG-u-hc-h23",
+        "zh-Hans",
+        "zh-Hans-CN",
+        "zh_Hans_SG.utf8",
+        "Chinese (Simplified)_China",
+    ):
         assert normalize_locale(raw) == "zh-CN", raw
-    for raw in ("en", "en-US", "en_GB.UTF-8", "en_AU@euro", "EN-us"):
+    for raw in ("en", "en-US", "en_GB.UTF-8", "en_AU@euro", "EN-us", "English_United States"):
         assert normalize_locale(raw) == "en", raw
     for raw in ("", "   ", "auto", "system", "C", "POSIX", "C.UTF-8", "ja-JP", "fr-FR", None, 123):
         assert normalize_locale(raw) is None, raw
@@ -94,9 +109,10 @@ def test_detect_locale_priority(tmp_path, monkeypatch):
     assert detect_locale({"LC_MESSAGES": "en_GB.UTF-8", "LANG": "zh_CN.UTF-8"}) == "en"
     assert detect_locale({"LANG": "zh_HK.UTF-8"}) == "zh-TW"
 
-    # pytest 与显式 dict 环境下 C / POSIX / 空环境确定性回退到 zh-CN
+    # pytest 与显式 dict 环境下 C / POSIX / 不支持的 LC_ALL 确定性回退到 zh-CN
     assert detect_locale({"LANG": "C.UTF-8"}) == DEFAULT_LOCALE
-    assert detect_locale({"LC_ALL": "POSIX", "LANG": "en_US.UTF-8"}) == DEFAULT_LOCALE
+    assert detect_locale({"LC_ALL": "POSIX.UTF-8", "LANG": "en_US.UTF-8"}) == DEFAULT_LOCALE
+    assert detect_locale({"LC_ALL": "ja_JP.UTF-8", "LANG": "zh_TW.UTF-8"}) == DEFAULT_LOCALE
     assert detect_locale({}) == DEFAULT_LOCALE
 
     # 非 pytest 真实环境下走系统 locale 并默认回退 en
@@ -106,9 +122,14 @@ def test_detect_locale_priority(tmp_path, monkeypatch):
     assert detect_locale() == "en"
     monkeypatch.setattr(_locale, "getlocale", lambda: ("zh_TW", "UTF-8"))
     assert detect_locale() == "zh-TW"
+    monkeypatch.setattr(_locale, "getlocale", lambda: ("Chinese (Traditional)_Taiwan", "cp950"))
+    assert detect_locale() == "zh-TW"
     monkeypatch.setattr(_locale, "getlocale", lambda: ("ja_JP", "UTF-8"))
     assert detect_locale() == "en"
     monkeypatch.setenv("LANG", "C.UTF-8")
+    assert detect_locale() == "en"
+    monkeypatch.setenv("LC_ALL", "ja_JP.UTF-8")
+    monkeypatch.setenv("LANG", "zh_CN.UTF-8")
     assert detect_locale() == "en"
 
 

@@ -188,7 +188,7 @@ async function chooseLanguage(ctx: WizardContext): Promise<void> {
   if (cancelled(ctx.ui, picked)) return
   await ctx.deps.writeLocalePreference(picked, ctx.baseEnv)
   const nextLocale: Locale = picked === 'auto' ? autoResolved : picked
-  setLocale(picked === 'auto' && ctx.baseEnv === process.env ? 'auto' : nextLocale)
+  setLocale(nextLocale)
   ctx.locale = nextLocale
   ctx.env = { ...ctx.baseEnv, KIOKU_LANG: nextLocale }
   const nextTr = tFor(nextLocale)
@@ -720,20 +720,23 @@ export async function wizard({
   env,
   cwd,
   out,
+  locale,
   deps = {},
 }: {
   ui: PromptsUi
   env: Env
   cwd: string
   out: Writer
+  locale?: Locale
   deps?: Partial<WizardDeps>
 }): Promise<number> {
+  const initialLocale = locale ?? localeFor(env)
   // pending：选过迁移的平台比出来的未迁移条数（平台 id → pendingOf 的结果），只在这次向导里有效
   const ctx: WizardContext = {
     ui,
     baseEnv: env,
-    env,
-    locale: localeFor(env),
+    env: locale !== undefined ? { ...env, KIOKU_LANG: initialLocale } : env,
+    locale: initialLocale,
     cwd,
     out,
     deps: { ...DEPS, ...deps },

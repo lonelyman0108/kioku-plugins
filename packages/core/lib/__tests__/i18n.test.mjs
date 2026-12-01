@@ -85,7 +85,9 @@ describe('i18n 核心基础能力', () => {
     for (const input of [
       'zh-TW',
       'zh_TW.UTF-8',
+      'zh-TW-u-ca-roc',
       'zh-HK',
+      'zh-HK-u-hc-h12',
       'zh_MO.UTF-8',
       'zh-Hant',
       'zh-Hant-TW',
@@ -97,7 +99,9 @@ describe('i18n 核心基础能力', () => {
       'zh',
       'zh-CN',
       'zh_CN.UTF-8',
+      'zh-CN-u-hc-h23',
       'zh-SG',
+      'zh-SG-u-hc-h23',
       'zh-Hans',
       'zh-Hans-CN',
       'zh_Hans_SG.utf8',
@@ -223,10 +227,22 @@ describe('i18n 核心基础能力', () => {
         '-e',
         `import { detectLocale } from ${JSON.stringify(i18nModule)}; console.log(detectLocale(process.env))`,
       ],
-      { ...cleanEnv, LC_ALL: 'POSIX' },
+      { ...cleanEnv, LC_ALL: 'POSIX.UTF-8' },
     )
     expect(posixRes.code).toBe(0)
     expect(posixRes.stdout.trim()).toBe('en')
+
+    // LC_ALL 设为不支持语种时严守 POSIX 优先级，不向下回落至 LANG=zh_CN.UTF-8
+    const lcAllRes = await spawnNode(
+      [
+        '--input-type=module',
+        '-e',
+        `import { detectLocale } from ${JSON.stringify(i18nModule)}; console.log(detectLocale(process.env))`,
+      ],
+      { ...cleanEnv, LC_ALL: 'ja_JP.UTF-8', LANG: 'zh_CN.UTF-8' },
+    )
+    expect(lcAllRes.code).toBe(0)
+    expect(lcAllRes.stdout.trim()).toBe('en')
 
     const intlRes = await spawnNode(
       [
@@ -463,5 +479,20 @@ describe('核心模块三语言输出与 Accept-Language 请求头', () => {
     const unknownTw = await spawnNode([bin, 'bogus'], { ...childEnv, KIOKU_LANG: 'zh-TW' })
     expect(unknownTw.code).toBe(2)
     expect(unknownTw.stderr).toContain('不認識的子命令 bogus')
+
+    // 插件内置入口同样支持全局 --lang / --locale 覆盖与错误提示
+    const flagEn = await spawnNode([bin, '--lang=en', '--help'], {
+      ...childEnv,
+      KIOKU_LANG: 'zh-CN',
+    })
+    expect(flagEn.code).toBe(0)
+    expect(flagEn.stdout).toContain('Usage: kioku run')
+
+    const flagInvalid = await spawnNode([bin, '--lang=fr', '--help'], {
+      ...childEnv,
+      KIOKU_LANG: 'en',
+    })
+    expect(flagInvalid.code).toBe(2)
+    expect(flagInvalid.stderr).toContain('unsupported locale fr')
   })
 })
