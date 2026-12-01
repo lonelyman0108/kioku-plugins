@@ -4,19 +4,29 @@
 import { StringDecoder } from 'node:string_decoder'
 
 import { KiokuFailure } from './core.ts'
+import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import type { Env, Reader, Writer } from './types.ts'
 import { registerRawRestore } from './ui/screen.ts'
 
 const MAX_SECRET_BYTES = 64 * 1024
 
-async function readAll(stream: AsyncIterable<Buffer | string>): Promise<string> {
+async function readAll(
+  stream: AsyncIterable<Buffer | string>,
+  locale: Locale = getLocale(),
+): Promise<string> {
+  const tr = tFor(locale)
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of stream) {
     const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
     total += buf.byteLength
     if (total > MAX_SECRET_BYTES) {
-      throw new KiokuFailure('访问密钥输入超出大小上限（64 KiB）')
+      throw new KiokuFailure(
+        tr('common.secret.inputTooLarge', {
+          subject: tr('common.secret.subjectApiKey'),
+          kib: Math.round(MAX_SECRET_BYTES / 1024),
+        }),
+      )
     }
     chunks.push(buf)
   }
@@ -51,9 +61,12 @@ export function readHidden(
   label: string,
   {
     maxBytes = MAX_SECRET_BYTES,
-    subject = '访问密钥',
-  }: { maxBytes?: number; subject?: string } = {},
+    subject,
+    locale = getLocale(),
+  }: { maxBytes?: number; subject?: string; locale?: Locale } = {},
 ): Promise<string> {
+  const tr = tFor(locale)
+  const resolvedSubject = subject ?? tr('common.secret.subjectApiKey')
   return new Promise((resolve, reject) => {
     let value = ''
     let finished = false
@@ -85,16 +98,31 @@ export function readHidden(
         value = ''
         finish(
           reject,
-          new KiokuFailure(`${subject}输入超出大小上限（${Math.round(maxBytes / 1024)} KiB）`),
+          new KiokuFailure(
+            tr('common.secret.inputTooLarge', {
+              subject: resolvedSubject,
+              kib: Math.round(maxBytes / 1024),
+            }),
+          ),
         )
         return
       }
       if (result.done === 'enter') finish(resolve, value)
-      else if (result.done === 'cancel') finish(reject, new KiokuFailure('已取消'))
+      else if (result.done === 'cancel') {
+        finish(reject, new KiokuFailure(tr('common.secret.cancelled')))
+      }
     }
     // 终端挂断：按取消算，不拿半截的输入当有效值
-    const onEnd = () => finish(reject, new KiokuFailure(`输入中断了，没有读到${subject}`))
-    const onError = () => finish(reject, new KiokuFailure(`无法从终端读取${subject}`))
+    const onEnd = () =>
+      finish(
+        reject,
+        new KiokuFailure(tr('common.secret.inputInterrupted', { subject: resolvedSubject })),
+      )
+    const onError = () =>
+      finish(
+        reject,
+        new KiokuFailure(tr('common.secret.readTerminalFailed', { subject: resolvedSubject })),
+      )
     out.write(label)
     try {
       stdin.setRawMode?.(true)
@@ -125,13 +153,15 @@ export async function readSecret({
   canLogin?: boolean
   hasSaved?: boolean
 } = {}): Promise<string> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const fromEnv = (env.KIOKU_API_KEY ?? '').trim()
   if (fromEnv) return fromEnv
-  if (!stdin.isTTY) return (await readAll(stdin)).trim()
+  if (!stdin.isTTY) return (await readAll(stdin, locale)).trim()
   const label = hasSaved
-    ? '访问密钥（不回显；直接回车沿用上次的）：'
+    ? tr('common.secret.promptSaved')
     : canLogin
-      ? '访问密钥（不回显；直接回车改用浏览器授权）：'
-      : '访问密钥（不回显）：'
-  return (await readHidden(stdin, out, label)).trim()
+      ? tr('common.secret.promptLogin')
+      : tr('common.secret.promptPlain')
+  return (await readHidden(stdin, out, label, { locale })).trim()
 }

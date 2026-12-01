@@ -14,6 +14,7 @@ import {
   serverUrlProblem,
 } from './core.ts'
 import { readText } from './files.ts'
+import { resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import type { Env, SavedProfile, SetupIo, SetupOptions } from './types.ts'
 
 // 解析 CLI 偏好目录（cli.json 所在目录）：
@@ -51,12 +52,13 @@ export function resolveServerUrl(
   options: { serverUrl?: string },
   env: Env,
   saved: { url?: string } | null | undefined,
+  locale: Locale = resolveCliLocale(env),
 ): string {
   const url = (options.serverUrl ?? env.KIOKU_SERVER_URL ?? saved?.url ?? '')
     .trim()
     .replace(/\/+$/, '')
-  if (!url) throw new UsageError('要给服务地址：--server-url https://kioku.example.com')
-  const problem = serverUrlProblem(url)
+  if (!url) throw new UsageError(tFor(locale)('common.target.missingServerUrl'))
+  const problem = serverUrlProblem(url, locale)
   if (problem) throw new KiokuFailure(problem)
   return url
 }
@@ -70,12 +72,14 @@ export async function resolveTarget(
   io: SetupIo,
 ): Promise<{ url: string; key: string; saved: SavedProfile | null }> {
   const { env, out, readKey, plain, login, beforeLogin, readSaved } = io
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const formatPlain = plain ?? defaultPlain
   // 上次写下的：平台有自己放的地方时由它读（readSaved），否则读 kioku setup 写的那个文件；
   // 若本平台尚未保存地址，回退读取 cli.json 中记住的全局服务地址
   const saved = readSaved ? await readSaved() : await readProfile(id, env).catch(() => null)
   const fallbackUrl = saved?.url ?? (await readRememberedServerUrl(env))
-  const url = resolveServerUrl(options, env, fallbackUrl ? { url: fallbackUrl } : null)
+  const url = resolveServerUrl(options, env, fallbackUrl ? { url: fallbackUrl } : null, locale)
   // 已经有上次写下的访问密钥时，提示里直接回车是沿用它；没有时直接回车才是改用浏览器授权
   const hasSaved = Boolean(saved?.key)
   const canLogin = Boolean(login) && !hasSaved
@@ -92,22 +96,29 @@ export async function resolveTarget(
     key = await login({ url, id })
   }
   // 写文件、发请求之前先看格式：带着换行这类字符的访问密钥写进配置文件会让整份配置无法读取
-  const keyProblem = key ? keyFormatError(key) : null
+  const keyProblem = key ? keyFormatError(key, locale) : null
   if (keyProblem) throw new KiokuFailure(keyProblem)
   if (!key && !options.dryRun) {
-    throw new KiokuFailure('没有给访问密钥：设置 KIOKU_API_KEY，或者从标准输入给')
+    throw new KiokuFailure(tr('common.target.missingApiKey'))
   }
 
   const expectedFamily = runtimeFamily ?? id
   if (key && options.check) {
-    const who = await whoami({ url, key })
+    const who = await whoami({ url, key }, locale)
     const family = who.key.runtimeFamily
     out.write(
-      `✓ 访问密钥可用：${formatPlain(who.key.name)}（${formatPlain(who.key.prefix)}），运行时 ${formatPlain(family)}\n`,
+      `${tr('common.target.keyValid', {
+        name: formatPlain(who.key.name),
+        prefix: formatPlain(who.key.prefix),
+        family: formatPlain(family),
+      })}\n`,
     )
     if (family !== expectedFamily) {
       out.write(
-        `! 这个访问密钥的运行时不是 ${expectedFamily}，注入的内容不按 ${name} 的格式：在管理界面「设置 → 终端与密钥」为 ${name} 另建一个访问密钥\n`,
+        `${tr('common.target.keyFamilyMismatch', {
+          expectedFamily,
+          platformName: name,
+        })}\n`,
       )
     }
   }

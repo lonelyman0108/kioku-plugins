@@ -2,6 +2,7 @@
 // 遵循 NO_COLOR / FORCE_COLOR / TERM=dumb 与 TTY 检测。
 
 import { plain } from '../core.ts'
+import { getLocale, tFor, type Locale } from '../i18n/index.ts'
 import type { Env } from '../types.ts'
 import { displayWidth, padEndWidth, truncateWidth } from './width.ts'
 
@@ -40,11 +41,6 @@ export interface CliTheme {
   modalSurface: (text: string) => string
   brandStamp: (text: string) => string
   keycap: (key: string, label: string) => string
-}
-
-const KIND_LABELS: Record<string, string> = {
-  entry: '正式记忆',
-  episode: '会话摘要',
 }
 
 /* eslint-disable no-control-regex */
@@ -128,8 +124,11 @@ export function createTheme({
   }
 }
 
-export function kindLabel(kind: string): string {
-  return KIND_LABELS[kind] ?? plain(kind)
+export function kindLabel(kind: string, locale: Locale = getLocale()): string {
+  const tr = tFor(locale)
+  if (kind === 'entry') return tr('tui.theme.kind.entry')
+  if (kind === 'episode') return tr('tui.theme.kind.episode')
+  return plain(kind)
 }
 
 export interface BoxSection {

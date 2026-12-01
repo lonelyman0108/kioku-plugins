@@ -4,9 +4,9 @@
 import {
   SUPPORTED_API,
   ServerMismatch,
-  UNAVAILABLE_TEXT,
   assertServerSupported,
   explained,
+  unavailableText,
 } from '../api.ts'
 import {
   DATABASE_UNAVAILABLE_CODE,
@@ -19,6 +19,16 @@ import {
   plain,
   redirectError,
 } from '../core.ts'
+import {
+  SUPPORTED_LOCALES,
+  acceptLanguageHeader,
+  getLocale,
+  resolveCliLocale,
+  t,
+  tFor,
+  type CliMessageKey,
+  type Locale,
+} from '../i18n/index.ts'
 import { isInteractiveTty, resolveIdentity } from '../identity.ts'
 import { isCancel, loadPrompts, type PromptsUi } from '../prompts.ts'
 import { readHidden } from '../secret.ts'
@@ -72,111 +82,179 @@ interface CredentialTemplate {
   fields: readonly CredentialFieldMeta[]
 }
 
-export const CREDENTIAL_TEMPLATES: Readonly<Record<CredentialKind, CredentialTemplate>> = {
+interface TemplateFieldSpec {
+  name: string
+  labelKey: CliMessageKey
+  secret: boolean
+  multiline?: boolean
+}
+
+interface TemplateSchema {
+  kind: CredentialKind
+  labelKey: CliMessageKey
+  hintKey: CliMessageKey
+  defaultPrimaryField: string
+  fields: readonly TemplateFieldSpec[]
+}
+
+const TEMPLATE_SCHEMAS: Readonly<Record<CredentialKind, TemplateSchema>> = {
   secret: {
     kind: 'secret',
-    label: '通用密文',
-    hint: '单值密文，如令牌或密钥',
+    labelKey: 'commands.cred.template.secret.label',
+    hintKey: 'commands.cred.template.secret.hint',
     defaultPrimaryField: 'value',
-    fields: [{ name: 'value', label: '值', secret: true }],
+    fields: [
+      { name: 'value', labelKey: 'commands.cred.template.secret.field.value', secret: true },
+    ],
   },
   login: {
     kind: 'login',
-    label: '账号与密码',
-    hint: 'url / username / password / recovery_codes',
+    labelKey: 'commands.cred.template.login.label',
+    hintKey: 'commands.cred.template.login.hint',
     defaultPrimaryField: 'password',
     fields: [
-      { name: 'url', label: '登录地址', secret: false },
-      { name: 'username', label: '用户名', secret: false },
-      { name: 'password', label: '密码', secret: true },
-      { name: 'recovery_codes', label: '恢复码', secret: true, multiline: true },
+      { name: 'url', labelKey: 'commands.cred.template.login.field.url', secret: false },
+      { name: 'username', labelKey: 'commands.cred.template.login.field.username', secret: false },
+      { name: 'password', labelKey: 'commands.cred.template.login.field.password', secret: true },
+      {
+        name: 'recovery_codes',
+        labelKey: 'commands.cred.template.login.field.recovery_codes',
+        secret: true,
+        multiline: true,
+      },
     ],
   },
   api: {
     kind: 'api',
-    label: 'API / 服务凭据',
-    hint: 'endpoint / token / api_secret',
+    labelKey: 'commands.cred.template.api.label',
+    hintKey: 'commands.cred.template.api.hint',
     defaultPrimaryField: 'token',
     fields: [
-      { name: 'endpoint', label: '接口地址', secret: false },
-      { name: 'token', label: '访问令牌', secret: true },
-      { name: 'api_secret', label: '密钥', secret: true },
+      { name: 'endpoint', labelKey: 'commands.cred.template.api.field.endpoint', secret: false },
+      { name: 'token', labelKey: 'commands.cred.template.api.field.token', secret: true },
+      { name: 'api_secret', labelKey: 'commands.cred.template.api.field.api_secret', secret: true },
     ],
   },
   database: {
     kind: 'database',
-    label: '数据库连接',
-    hint: 'url / host / port / database / username / password',
+    labelKey: 'commands.cred.template.database.label',
+    hintKey: 'commands.cred.template.database.hint',
     defaultPrimaryField: 'url',
     fields: [
-      { name: 'url', label: '连接串', secret: true },
-      { name: 'host', label: '主机', secret: false },
-      { name: 'port', label: '端口', secret: false },
-      { name: 'database', label: '数据库名', secret: false },
-      { name: 'username', label: '用户名', secret: false },
-      { name: 'password', label: '密码', secret: true },
+      { name: 'url', labelKey: 'commands.cred.template.database.field.url', secret: true },
+      { name: 'host', labelKey: 'commands.cred.template.database.field.host', secret: false },
+      { name: 'port', labelKey: 'commands.cred.template.database.field.port', secret: false },
+      {
+        name: 'database',
+        labelKey: 'commands.cred.template.database.field.database',
+        secret: false,
+      },
+      {
+        name: 'username',
+        labelKey: 'commands.cred.template.database.field.username',
+        secret: false,
+      },
+      {
+        name: 'password',
+        labelKey: 'commands.cred.template.database.field.password',
+        secret: true,
+      },
     ],
   },
   ssh: {
     kind: 'ssh',
-    label: 'SSH / 密钥对',
-    hint: 'host / username / public_key / private_key / passphrase',
+    labelKey: 'commands.cred.template.ssh.label',
+    hintKey: 'commands.cred.template.ssh.hint',
     defaultPrimaryField: 'private_key',
     fields: [
-      { name: 'host', label: '主机', secret: false },
-      { name: 'username', label: '用户名', secret: false },
-      { name: 'public_key', label: '公钥', secret: false, multiline: true },
-      { name: 'private_key', label: '私钥', secret: true, multiline: true },
-      { name: 'passphrase', label: '私钥口令', secret: true },
+      { name: 'host', labelKey: 'commands.cred.template.ssh.field.host', secret: false },
+      { name: 'username', labelKey: 'commands.cred.template.ssh.field.username', secret: false },
+      {
+        name: 'public_key',
+        labelKey: 'commands.cred.template.ssh.field.public_key',
+        secret: false,
+        multiline: true,
+      },
+      {
+        name: 'private_key',
+        labelKey: 'commands.cred.template.ssh.field.private_key',
+        secret: true,
+        multiline: true,
+      },
+      { name: 'passphrase', labelKey: 'commands.cred.template.ssh.field.passphrase', secret: true },
     ],
   },
 }
 
-const UNSUPPORTED_SERVER_TEXT = '当前服务端暂不支持命令行凭据管理，请升级服务端'
+export function getCredentialKindLabel(kind: CredentialKind, locale: Locale = getLocale()): string {
+  return t(TEMPLATE_SCHEMAS[kind].labelKey, undefined, locale)
+}
 
-export const CRED_LS_USAGE = `用法：kioku cred ls [--kind <类型>] [--realm <场域>] [--platform <平台>] [--json]
+export function getCredentialKindHint(kind: CredentialKind, locale: Locale = getLocale()): string {
+  return t(TEMPLATE_SCHEMAS[kind].hintKey, undefined, locale)
+}
 
-列出当前访问密钥可见的托管凭据目录（仅元数据，不含任何明文值）。
+export function getCredentialFieldLabel(
+  kind: CredentialKind,
+  fieldName: string,
+  locale: Locale = getLocale(),
+): string | undefined {
+  const field = TEMPLATE_SCHEMAS[kind].fields.find((f) => f.name === fieldName)
+  return field ? t(field.labelKey, undefined, locale) : undefined
+}
 
-  --kind <类型>      按类型筛选：secret / login / api / database / ssh
-  --realm <场域>     按允许场域筛选（可重复或逗号分隔）
-  --platform <平台>  指定使用哪个已配置客户端的身份
-  --json             以 JSON 格式输出凭据目录
-`
+export function getCredentialTemplate(
+  kind: CredentialKind,
+  locale: Locale = getLocale(),
+): CredentialTemplate {
+  const schema = TEMPLATE_SCHEMAS[kind]
+  const tr = tFor(locale)
+  return {
+    kind: schema.kind,
+    label: tr(schema.labelKey),
+    hint: tr(schema.hintKey),
+    defaultPrimaryField: schema.defaultPrimaryField,
+    fields: schema.fields.map((f) => ({
+      name: f.name,
+      label: tr(f.labelKey),
+      secret: f.secret,
+      ...(f.multiline ? { multiline: true } : {}),
+    })),
+  }
+}
 
-export const CRED_SET_USAGE = `用法：kioku cred set <标识> [选项]
+export const CREDENTIAL_TEMPLATES: Readonly<Record<CredentialKind, CredentialTemplate>> = {
+  secret: getCredentialTemplate('secret', 'zh-CN'),
+  login: getCredentialTemplate('login', 'zh-CN'),
+  api: getCredentialTemplate('api', 'zh-CN'),
+  database: getCredentialTemplate('database', 'zh-CN'),
+  ssh: getCredentialTemplate('ssh', 'zh-CN'),
+}
 
-创建或局部更新托管加密凭据；在终端下省略全部属性与字段选项时进入交互式引导。
+export function getCredLsUsage(locale: Locale = getLocale()): string {
+  return t('commands.cred.ls.usage', undefined, locale)
+}
 
-  <标识>                     凭据唯一标识（小写字母、数字与 ._-，以字母或数字开头）
-  --kind <类型>              类型模板：secret / login / api / database / ssh
-  --label <名称>             显示名称（新建时必填，最多 ${LABEL_MAX} 字）
-  --desc <说明>              可选说明（最多 ${DESC_MAX} 字）
-  --clear-desc               清空说明
-  --primary <字段名>         设置默认注入字段
-  --realm <场域>             设置允许场域（可重复或逗号分隔）
-  --unscoped                 设为不限场域（允许场域置空）
-  -f, --field <键>[=<值>]    设置字段（可重复；省略 = 时在终端不回显输入）
-  --plain-field <键>=<值>    设置非机密展示属性字段（服务端仍加密存储）
-  --secret-field <键>[=<值>] 设置机密字段（可重复；省略 = 时在终端不回显输入）
-  --field-stdin <键>         从标准输入管道读取单字段密文（上限 16 KiB，拒含空字符）
-  --remove-field <键>        移除指定字段（可重复或逗号分隔）
-  --platform <平台>          指定使用哪个已配置客户端的身份
-  --json                     以 JSON 格式输出保存后的凭据元数据
-`
+export const CRED_LS_USAGE = getCredLsUsage('zh-CN')
 
-export const CRED_USAGE = `用法：kioku cred <操作> [参数…]
+export function getCredSetUsage(locale: Locale = getLocale()): string {
+  return t('commands.cred.set.usage', { labelMax: LABEL_MAX, descMax: DESC_MAX }, locale)
+}
 
-管理 Kioku 加密托管凭据（所有机密值仅在传输时写入，绝不回显或落盘明文）。
+export const CRED_SET_USAGE = getCredSetUsage('zh-CN')
 
-操作：
-  ls    列出可见的托管凭据目录、字段结构与允许场域
-  set   创建或局部更新托管加密凭据（支持复合字段、标准输入与交互式引导）
+export function getCredUsage(locale: Locale = getLocale()): string {
+  return t(
+    'commands.cred.usage',
+    {
+      lsUsage: getCredLsUsage(locale).trimEnd(),
+      setUsage: getCredSetUsage(locale).trimEnd(),
+    },
+    locale,
+  )
+}
 
-${CRED_LS_USAGE.trimEnd()}
-
-${CRED_SET_USAGE.trimEnd()}
-`
+export const CRED_USAGE = getCredUsage('zh-CN')
 
 function boxWidthFor(out: { columns?: number }): number {
   return Math.min(92, Math.max(54, (out.columns ?? 88) - 2))
@@ -186,74 +264,94 @@ function isCredentialKind(value: string): value is CredentialKind {
   return (CREDENTIAL_KINDS as readonly string[]).includes(value)
 }
 
-function parseKind(raw: string): CredentialKind {
+function parseKind(raw: string, locale: Locale): CredentialKind {
+  const tr = tFor(locale)
   const clean = raw.trim().toLowerCase()
   if (!isCredentialKind(clean)) {
-    throw new UsageError(`--kind 只收 ${CREDENTIAL_KINDS.join('、')}`)
-  }
-  return clean
-}
-
-function parseSlug(raw: string): string {
-  const clean = raw.trim().toLowerCase()
-  if (!SLUG_RE.test(clean)) {
-    throw new UsageError('标识只用小写字母、数字、.、_ 和 -，以字母或数字开头，最长 64 个字符')
-  }
-  return clean
-}
-
-function parseFieldName(raw: string, flag: string, hideInput = false): string {
-  const clean = raw.trim().toLowerCase()
-  if (!FIELD_RE.test(clean)) {
     throw new UsageError(
-      hideInput
-        ? `${flag} 格式不对：字段名只用小写字母、数字、_ 和 -，以字母或数字开头，最长 64 个字符`
-        : `${flag} 的字段名格式不对：只用小写字母、数字、_ 和 -，以字母或数字开头，最长 64 个字符`,
+      tr('commands.cred.invalidKind', {
+        kinds: CREDENTIAL_KINDS.join(tr('common.listSeparator')),
+      }),
     )
   }
   return clean
 }
 
-function parseLabel(raw: string): string {
-  const clean = raw.trim()
-  if (!clean) throw new UsageError('--label 不能为空')
-  if (clean.length > LABEL_MAX) throw new UsageError(`--label 最多 ${LABEL_MAX} 个字符`)
-  if (CONTROL_RE.test(clean)) throw new UsageError('--label 不能含换行等控制字符')
+function parseSlug(raw: string, locale: Locale): string {
+  const clean = raw.trim().toLowerCase()
+  if (!SLUG_RE.test(clean)) {
+    throw new UsageError(tFor(locale)('commands.cred.invalidSlug'))
+  }
   return clean
 }
 
-function parseDescription(raw: string): string {
-  const clean = raw.trim()
-  if (clean.length > DESC_MAX) throw new UsageError(`--desc 最多 ${DESC_MAX} 个字符`)
+function parseFieldName(
+  raw: string,
+  flag: string,
+  hideInput = false,
+  locale: Locale = getLocale(),
+): string {
+  const tr = tFor(locale)
+  const clean = raw.trim().toLowerCase()
+  if (!FIELD_RE.test(clean)) {
+    throw new UsageError(
+      hideInput
+        ? tr('commands.cred.invalidFieldHidden', { flag })
+        : tr('commands.cred.invalidFieldName', { flag }),
+    )
+  }
   return clean
 }
 
-function parseRealmList(raw: string, into: string[]): void {
+function parseLabel(raw: string, locale: Locale): string {
+  const tr = tFor(locale)
+  const clean = raw.trim()
+  if (!clean) throw new UsageError(tr('commands.cred.emptyLabel'))
+  if (clean.length > LABEL_MAX) {
+    throw new UsageError(tr('commands.cred.labelTooLong', { max: LABEL_MAX }))
+  }
+  if (CONTROL_RE.test(clean)) throw new UsageError(tr('commands.cred.labelControlChars'))
+  return clean
+}
+
+function parseDescription(raw: string, locale: Locale): string {
+  const clean = raw.trim()
+  if (clean.length > DESC_MAX) {
+    throw new UsageError(tFor(locale)('commands.cred.descTooLong', { max: DESC_MAX }))
+  }
+  return clean
+}
+
+function parseRealmList(raw: string, into: string[], locale: Locale): void {
+  const tr = tFor(locale)
   const parts = raw
     .split(',')
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean)
-  if (!parts.length) throw new UsageError('--realm 后面要写场域标识')
+  if (!parts.length) throw new UsageError(tr('commands.cred.missingRealm'))
   for (const part of parts) {
     if (!REALM_RE.test(part) || part.includes('{{cred:')) {
-      throw new UsageError(`--realm 场域格式不对：${plain(part)}`)
+      throw new UsageError(tr('commands.cred.invalidRealm', { value: plain(part) }))
     }
     if (!into.includes(part)) into.push(part)
   }
-  if (into.length > MAX_REALMS) throw new UsageError(`--realm 最多 ${MAX_REALMS} 个`)
+  if (into.length > MAX_REALMS) {
+    throw new UsageError(tr('commands.cred.tooManyRealms', { max: MAX_REALMS }))
+  }
 }
 
 // 未知选项报错时截断 = 及后续内容并过滤控制字符，避免拼写错误（如 --filed=password=...）泄露明文
-function unknownFlagError(arg: string): UsageError {
+function unknownFlagError(arg: string, locale: Locale): UsageError {
   const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
-  return new UsageError(`不认识的选项 ${plain(flagName)}`)
+  return new UsageError(tFor(locale)('commands.common.unknownOption', { arg: plain(flagName) }))
 }
 
-function validateFieldValue(name: string, value: string): void {
-  if (!value) throw new UsageError(`字段 ${name} 的值不能为空`)
-  if (value.includes('\0')) throw new UsageError(`字段 ${name} 的值不能包含空字符`)
+function validateFieldValue(name: string, value: string, locale: Locale): void {
+  const tr = tFor(locale)
+  if (!value) throw new UsageError(tr('commands.cred.emptyFieldValue', { name }))
+  if (value.includes('\0')) throw new UsageError(tr('commands.cred.nulFieldValue', { name }))
   if (Buffer.byteLength(value, 'utf8') > MAX_FIELD_BYTES) {
-    throw new UsageError(`字段 ${name} 的值超出大小上限（16 KiB）`)
+    throw new UsageError(tr('commands.cred.fieldTooLarge', { name }))
   }
 }
 
@@ -275,13 +373,19 @@ function maskSecrets(raw: unknown, key: string, secretValues: readonly string[] 
   return plain(str)
 }
 
-function readFlagValue(argv: string[], index: number, flag: string): [string, number] {
+function readFlagValue(
+  argv: string[],
+  index: number,
+  flag: string,
+  locale: Locale,
+): [string, number] {
   const arg = argv[index]
   if (arg.startsWith(`${flag}=`)) {
     return [arg.slice(flag.length + 1), index]
   }
   const next = argv[index + 1]
-  if (next === undefined) throw new UsageError(`${flag} 后面要写参数值`)
+  if (next === undefined)
+    throw new UsageError(tFor(locale)('commands.cred.missingFlagValue', { flag }))
   return [next, index + 1]
 }
 
@@ -292,7 +396,8 @@ export interface CredLsOptions {
   json: boolean
 }
 
-export function parseCredLsArgs(argv: string[]): CredLsOptions {
+export function parseCredLsArgs(argv: string[], locale: Locale = getLocale()): CredLsOptions {
+  const tr = tFor(locale)
   let kind: CredentialKind | undefined
   const realms: string[] = []
   let platform: string | undefined
@@ -308,22 +413,22 @@ export function parseCredLsArgs(argv: string[]): CredLsOptions {
     if (!endOfFlags && arg === '--json') {
       json = true
     } else if (!endOfFlags && (arg === '--kind' || arg.startsWith('--kind='))) {
-      const [val, next] = readFlagValue(argv, i, '--kind')
+      const [val, next] = readFlagValue(argv, i, '--kind', locale)
       i = next
-      kind = parseKind(val)
+      kind = parseKind(val, locale)
     } else if (!endOfFlags && (arg === '--realm' || arg.startsWith('--realm='))) {
-      const [val, next] = readFlagValue(argv, i, '--realm')
+      const [val, next] = readFlagValue(argv, i, '--realm', locale)
       i = next
-      parseRealmList(val, realms)
+      parseRealmList(val, realms, locale)
     } else if (!endOfFlags && (arg === '--platform' || arg.startsWith('--platform='))) {
-      const [val, next] = readFlagValue(argv, i, '--platform')
+      const [val, next] = readFlagValue(argv, i, '--platform', locale)
       i = next
-      if (!val.trim()) throw new UsageError('--platform 后面要写客户端名')
+      if (!val.trim()) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw unknownFlagError(arg)
+      throw unknownFlagError(arg, locale)
     } else {
-      throw new UsageError(`不认识的参数 ${plain(arg)}`)
+      throw new UsageError(tr('commands.common.unknownArg', { arg: plain(arg) }))
     }
   }
 
@@ -352,7 +457,8 @@ export interface CredSetOptions {
   json: boolean
 }
 
-export function parseCredSetArgs(argv: string[]): CredSetOptions {
+export function parseCredSetArgs(argv: string[], locale: Locale = getLocale()): CredSetOptions {
+  const tr = tFor(locale)
   let slug: string | undefined
   let kind: CredentialKind | undefined
   let label: string | undefined
@@ -374,7 +480,7 @@ export function parseCredSetArgs(argv: string[]): CredSetOptions {
   let endOfFlags = false
 
   const registerFieldName = (name: string) => {
-    if (seenFields.has(name)) throw new UsageError(`字段 ${name} 写了两次`)
+    if (seenFields.has(name)) throw new UsageError(tr('commands.cred.duplicateField', { name }))
     seenFields.add(name)
   }
 
@@ -382,9 +488,9 @@ export function parseCredSetArgs(argv: string[]): CredSetOptions {
     const eq = spec.indexOf('=')
     if (eq === -1) {
       if (mode === 'plain') {
-        throw new UsageError('--plain-field 须写成 <字段名>=<值>')
+        throw new UsageError(tr('commands.cred.plainFieldFormat'))
       }
-      const name = parseFieldName(spec, flag, true)
+      const name = parseFieldName(spec, flag, true, locale)
       registerFieldName(name)
       promptedFields.push({
         name,
@@ -396,8 +502,8 @@ export function parseCredSetArgs(argv: string[]): CredSetOptions {
     }
     const rawName = spec.slice(0, eq)
     const value = spec.slice(eq + 1)
-    const name = parseFieldName(rawName, flag, true)
-    validateFieldValue(name, value)
+    const name = parseFieldName(rawName, flag, true, locale)
+    validateFieldValue(name, value, locale)
     registerFieldName(name)
     fields.set(name, value)
     if (mode === 'plain') {
@@ -419,95 +525,99 @@ export function parseCredSetArgs(argv: string[]): CredSetOptions {
     if (!endOfFlags && arg === '--json') {
       json = true
     } else if (!endOfFlags && arg === '--clear-desc') {
-      if (descGiven) throw new UsageError('--desc 与 --clear-desc 不能同时指定')
+      if (descGiven) throw new UsageError(tr('commands.cred.descConflict'))
       clearDesc = true
       description = null
     } else if (!endOfFlags && arg === '--unscoped') {
-      if (realms !== undefined) throw new UsageError('--realm 与 --unscoped 不能同时指定')
+      if (realms !== undefined) throw new UsageError(tr('commands.cred.realmConflict'))
       unscoped = true
     } else if (!endOfFlags && (arg === '--kind' || arg.startsWith('--kind='))) {
-      const [val, next] = readFlagValue(argv, i, '--kind')
+      const [val, next] = readFlagValue(argv, i, '--kind', locale)
       i = next
-      kind = parseKind(val)
+      kind = parseKind(val, locale)
     } else if (!endOfFlags && (arg === '--label' || arg.startsWith('--label='))) {
-      const [val, next] = readFlagValue(argv, i, '--label')
+      const [val, next] = readFlagValue(argv, i, '--label', locale)
       i = next
-      label = parseLabel(val)
+      label = parseLabel(val, locale)
     } else if (!endOfFlags && (arg === '--desc' || arg.startsWith('--desc='))) {
-      if (clearDesc) throw new UsageError('--desc 与 --clear-desc 不能同时指定')
-      const [val, next] = readFlagValue(argv, i, '--desc')
+      if (clearDesc) throw new UsageError(tr('commands.cred.descConflict'))
+      const [val, next] = readFlagValue(argv, i, '--desc', locale)
       i = next
       descGiven = true
-      description = parseDescription(val)
+      description = parseDescription(val, locale)
     } else if (!endOfFlags && (arg === '--primary' || arg.startsWith('--primary='))) {
-      const [val, next] = readFlagValue(argv, i, '--primary')
+      const [val, next] = readFlagValue(argv, i, '--primary', locale)
       i = next
-      primaryField = parseFieldName(val, '--primary')
+      primaryField = parseFieldName(val, '--primary', false, locale)
     } else if (!endOfFlags && (arg === '--realm' || arg.startsWith('--realm='))) {
-      if (unscoped) throw new UsageError('--realm 与 --unscoped 不能同时指定')
-      const [val, next] = readFlagValue(argv, i, '--realm')
+      if (unscoped) throw new UsageError(tr('commands.cred.realmConflict'))
+      const [val, next] = readFlagValue(argv, i, '--realm', locale)
       i = next
       realms ??= []
-      parseRealmList(val, realms)
+      parseRealmList(val, realms, locale)
     } else if (
       !endOfFlags &&
       (arg === '-f' || arg.startsWith('-f=') || arg === '--field' || arg.startsWith('--field='))
     ) {
       const flag = arg === '-f' || arg.startsWith('-f=') ? '-f' : '--field'
-      const [val, next] = readFlagValue(argv, i, flag)
+      const [val, next] = readFlagValue(argv, i, flag, locale)
       i = next
       parseFieldEntry(val, flag, 'auto')
     } else if (!endOfFlags && (arg === '--plain-field' || arg.startsWith('--plain-field='))) {
-      const [val, next] = readFlagValue(argv, i, '--plain-field')
+      const [val, next] = readFlagValue(argv, i, '--plain-field', locale)
       i = next
       parseFieldEntry(val, '--plain-field', 'plain')
     } else if (!endOfFlags && (arg === '--secret-field' || arg.startsWith('--secret-field='))) {
-      const [val, next] = readFlagValue(argv, i, '--secret-field')
+      const [val, next] = readFlagValue(argv, i, '--secret-field', locale)
       i = next
       parseFieldEntry(val, '--secret-field', 'secret')
     } else if (!endOfFlags && (arg === '--field-stdin' || arg.startsWith('--field-stdin='))) {
-      if (stdinField !== undefined) throw new UsageError('--field-stdin 最多指定一次')
-      const [val, next] = readFlagValue(argv, i, '--field-stdin')
+      if (stdinField !== undefined) throw new UsageError(tr('commands.cred.duplicateStdinField'))
+      const [val, next] = readFlagValue(argv, i, '--field-stdin', locale)
       i = next
-      const name = parseFieldName(val, '--field-stdin')
+      const name = parseFieldName(val, '--field-stdin', false, locale)
       registerFieldName(name)
       stdinField = name
       sensitiveFieldNames.add(name)
     } else if (!endOfFlags && (arg === '--remove-field' || arg.startsWith('--remove-field='))) {
-      const [val, next] = readFlagValue(argv, i, '--remove-field')
+      const [val, next] = readFlagValue(argv, i, '--remove-field', locale)
       i = next
       const parts = val
         .split(',')
         .map((item) => item.trim())
         .filter(Boolean)
-      if (!parts.length) throw new UsageError('--remove-field 后面要写字段名')
+      if (!parts.length) throw new UsageError(tr('commands.cred.missingRemoveField'))
       for (const part of parts) {
-        const name = parseFieldName(part, '--remove-field')
+        const name = parseFieldName(part, '--remove-field', false, locale)
         if (!removeFields.includes(name)) removeFields.push(name)
       }
     } else if (!endOfFlags && (arg === '--platform' || arg.startsWith('--platform='))) {
-      const [val, next] = readFlagValue(argv, i, '--platform')
+      const [val, next] = readFlagValue(argv, i, '--platform', locale)
       i = next
-      if (!val.trim()) throw new UsageError('--platform 后面要写客户端名')
+      if (!val.trim()) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw unknownFlagError(arg)
+      throw unknownFlagError(arg, locale)
     } else if (slug !== undefined) {
-      throw new UsageError('每次只指定一个凭据标识')
+      throw new UsageError(tr('commands.cred.tooManySlugs'))
     } else {
-      slug = parseSlug(arg)
+      slug = parseSlug(arg, locale)
     }
   }
 
-  if (!slug) throw new UsageError('要指定凭据标识，例如 kioku cred set db-prod --label 生产库')
-  if (seenFields.size > MAX_FIELDS) throw new UsageError(`字段最多 ${MAX_FIELDS} 个`)
-  if (removeFields.length > MAX_FIELDS) throw new UsageError(`--remove-field 最多 ${MAX_FIELDS} 个`)
+  if (!slug) throw new UsageError(tr('commands.cred.missingSlug'))
+  if (seenFields.size > MAX_FIELDS) {
+    throw new UsageError(tr('commands.cred.tooManyFields', { max: MAX_FIELDS }))
+  }
+  if (removeFields.length > MAX_FIELDS) {
+    throw new UsageError(tr('commands.cred.tooManyRemoveFields', { max: MAX_FIELDS }))
+  }
   if (stdinField !== undefined && promptedFields.length > 0) {
-    throw new UsageError('--field-stdin 不能与交互式字段输入同时使用')
+    throw new UsageError(tr('commands.cred.stdinPromptConflict'))
   }
   for (const name of removeFields) {
-    if (seenFields.has(name)) throw new UsageError(`字段 ${name} 不能同时设置与移除`)
-    if (primaryField === name) throw new UsageError(`默认字段 ${name} 不能同时被移除`)
+    if (seenFields.has(name)) throw new UsageError(tr('commands.cred.fieldSetAndRemove', { name }))
+    if (primaryField === name) throw new UsageError(tr('commands.cred.primaryAndRemove', { name }))
   }
 
   return {
@@ -554,36 +664,49 @@ function wantsCredHelp(argv: string[], valueFlags: ReadonlySet<string>): boolean
   return false
 }
 
-async function readFieldFromStdin(stdin: Reader, fieldName: string): Promise<string> {
+async function readFieldFromStdin(
+  stdin: Reader,
+  fieldName: string,
+  locale: Locale,
+): Promise<string> {
+  const tr = tFor(locale)
   const chunks: Buffer[] = []
   let total = 0
   try {
     for await (const chunk of stdin) {
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
       if (buf.includes(0)) {
-        throw new KiokuFailure(`字段 ${fieldName} 的标准输入包含空字符，已拒绝读取`)
+        throw new KiokuFailure(tr('commands.cred.stdinContainsNul', { name: fieldName }))
       }
       total += buf.byteLength
       if (total > MAX_FIELD_BYTES + 2) {
-        throw new KiokuFailure(`字段 ${fieldName} 的标准输入超出大小上限（16 KiB）`)
+        throw new KiokuFailure(tr('commands.cred.stdinTooLarge', { name: fieldName }))
       }
       chunks.push(buf)
     }
   } catch (err) {
     if (err instanceof KiokuFailure) throw err
-    throw new KiokuFailure(`无法从标准输入读取字段 ${fieldName}`)
+    throw new KiokuFailure(tr('commands.cred.stdinReadFailed', { name: fieldName }))
   }
   const raw = Buffer.concat(chunks)
     .toString('utf8')
     .replace(/\r?\n$/, '')
-  if (!raw) throw new KiokuFailure(`字段 ${fieldName} 的标准输入为空`)
+  if (!raw) throw new KiokuFailure(tr('commands.cred.stdinEmpty', { name: fieldName }))
   if (raw.includes('\0')) {
-    throw new KiokuFailure(`字段 ${fieldName} 的标准输入包含空字符，已拒绝读取`)
+    throw new KiokuFailure(tr('commands.cred.stdinContainsNul', { name: fieldName }))
   }
   if (Buffer.byteLength(raw, 'utf8') > MAX_FIELD_BYTES) {
-    throw new KiokuFailure(`字段 ${fieldName} 的标准输入超出大小上限（16 KiB）`)
+    throw new KiokuFailure(tr('commands.cred.stdinTooLarge', { name: fieldName }))
   }
   return raw
+}
+
+function isLegacyNotFoundDetail(detail: string): boolean {
+  if (!detail || /^404\b|^not found$/i.test(detail)) return true
+  const lower = detail.toLowerCase()
+  return SUPPORTED_LOCALES.some(
+    (loc) => lower === t('commands.cred.serverEndpointNotFound', undefined, loc).toLowerCase(),
+  )
 }
 
 async function credRequest(
@@ -593,11 +716,14 @@ async function credRequest(
   {
     body,
     secretValues = [],
+    locale = getLocale(),
   }: {
     body?: unknown
     secretValues?: readonly string[]
+    locale?: Locale
   } = {},
 ): Promise<{ status: number; data: Record<string, unknown> | null }> {
+  const tr = tFor(locale)
   let res: Response
   let data: Record<string, unknown> | null = null
   try {
@@ -605,6 +731,7 @@ async function credRequest(
       method,
       headers: {
         authorization: `Bearer ${config.key}`,
+        ...acceptLanguageHeader(locale),
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -624,37 +751,42 @@ async function credRequest(
       }
     }
   } catch (err) {
-    throw new KiokuFailure(fetchFailure(err, TIMEOUT))
+    throw new KiokuFailure(fetchFailure(err, TIMEOUT, locale))
   }
   if (isRedirect(res.status)) {
-    throw new KiokuFailure(redirectError(res.status, res.headers.get('location'), config.url))
+    throw new KiokuFailure(
+      redirectError(res.status, res.headers.get('location'), config.url, locale),
+    )
   }
-  if (res.status === 401) throw new KeyRejected()
+  if (res.status === 401) throw new KeyRejected(locale)
   if (res.status === 503 && errorCodeOf(data) === DATABASE_UNAVAILABLE_CODE) {
     throw await explained(
       config.url,
-      new ServerMismatch(UNAVAILABLE_TEXT, {
+      new ServerMismatch(unavailableText(locale), {
         generation: SUPPORTED_API,
         state: 'unavailable',
         version: null,
       }),
+      locale,
     )
   }
   if (!res.ok) {
     const detail = maskSecrets(data?.error, config.key, secretValues)
     if (res.status === 404) {
-      const legacyNotFound =
-        method === 'GET' || !detail || detail === '接口不存在' || /^404\b|^not found$/i.test(detail)
+      const legacyNotFound = method === 'GET' || isLegacyNotFoundDetail(detail)
       throw await explained(
         config.url,
-        new KiokuFailure(legacyNotFound ? UNSUPPORTED_SERVER_TEXT : detail),
+        new KiokuFailure(legacyNotFound ? tr('commands.cred.unsupportedServer') : detail),
+        locale,
       )
     }
     if (res.status === 403) {
-      throw new KiokuFailure(detail || '当前访问密钥缺少凭据访问或写入权限')
+      throw new KiokuFailure(detail || tr('commands.cred.errForbidden'))
     }
-    const fallback = new KiokuFailure(detail || `Kioku 返回 HTTP ${res.status}`)
-    if (res.status >= 500) throw await explained(config.url, fallback)
+    const fallback = new KiokuFailure(
+      detail || tr('commands.common.httpStatus', { status: res.status }),
+    )
+    if (res.status >= 500) throw await explained(config.url, fallback, locale)
     throw fallback
   }
   return { status: res.status, data }
@@ -698,7 +830,7 @@ function parseCredentialMeta(raw: unknown): CredentialMeta | null {
     primaryField:
       typeof rec.primaryField === 'string' && rec.primaryField
         ? rec.primaryField
-        : CREDENTIAL_TEMPLATES[kind].defaultPrimaryField,
+        : TEMPLATE_SCHEMAS[kind].defaultPrimaryField,
     fieldMeta: normalizeFieldMetaList(rec.fieldMeta),
     provider: typeof rec.provider === 'string' ? rec.provider : 'builtin',
     externalRef: typeof rec.externalRef === 'string' ? rec.externalRef : null,
@@ -708,40 +840,47 @@ function parseCredentialMeta(raw: unknown): CredentialMeta | null {
   }
 }
 
-function formatFieldTokens(item: CredentialMeta): string[] {
+function formatFieldTokens(item: CredentialMeta, locale: Locale): string[] {
+  const tr = tFor(locale)
   const list = item.fieldMeta.length
     ? item.fieldMeta
     : [{ name: item.primaryField || 'value', secret: true }]
   return list.map((field) => {
     const name = plain(field.name)
     const displayLabel =
-      field.label && plain(field.label) !== name ? `（${plain(field.label)}）` : ''
+      field.label && plain(field.label) !== name
+        ? tr('commands.cred.fieldLabelParen', { label: plain(field.label) })
+        : ''
     const tags: string[] = []
-    if (field.name === item.primaryField) tags.push('[默认]')
-    if (field.secret) tags.push('[机密]')
+    if (field.name === item.primaryField) tags.push(tr('commands.cred.tagPrimary'))
+    if (field.secret) tags.push(tr('commands.cred.tagSecret'))
     return `${name}${displayLabel}${tags.join('')}`
   })
 }
 
-function formatFieldTags(item: CredentialMeta): string {
-  return formatFieldTokens(item).join('、')
+function formatFieldTags(item: CredentialMeta, locale: Locale): string {
+  const sep = tFor(locale)('common.listSeparator')
+  return formatFieldTokens(item, locale).join(sep)
 }
 
-function formatFieldLines(item: CredentialMeta, maxWidth: number): string[] {
-  const tokens = formatFieldTokens(item)
-  const firstPrefix = '字段：'
-  const contPrefix = '      '
+function formatFieldLines(item: CredentialMeta, maxWidth: number, locale: Locale): string[] {
+  const tr = tFor(locale)
+  const sepToken = tr('common.listSeparator')
+  const trailingToken = sepToken.trimEnd()
+  const tokens = formatFieldTokens(item, locale)
+  const firstPrefix = tr('commands.cred.fieldsPrefix')
+  const contPrefix = ' '.repeat(displayWidth(firstPrefix))
   const lines: string[] = []
   let current = firstPrefix
   let countOnLine = 0
 
   for (let idx = 0; idx < tokens.length; idx++) {
     const token = tokens[idx]
-    const sep = countOnLine > 0 ? '、' : ''
-    const trailingSep = idx < tokens.length - 1 ? '、' : ''
+    const sep = countOnLine > 0 ? sepToken : ''
+    const trailingSep = idx < tokens.length - 1 ? trailingToken : ''
     const candidate = `${current}${sep}${token}`
     if (countOnLine > 0 && displayWidth(`${candidate}${trailingSep}`) > maxWidth) {
-      lines.push(`${current}、`)
+      lines.push(`${current}${trailingToken}`)
       current = `${contPrefix}${token}`
       countOnLine = 1
     } else {
@@ -756,14 +895,15 @@ function formatFieldLines(item: CredentialMeta, maxWidth: number): string[] {
   )
 }
 
-function formatRealms(realms: string[] | null): string {
-  if (realms === null) return '不限场域'
-  if (!realms.length) return '未分配场域'
-  return realms.map((r) => plain(r)).join('、')
+function formatRealms(realms: string[] | null, locale: Locale): string {
+  const tr = tFor(locale)
+  if (realms === null) return tr('commands.cred.realmsUnscoped')
+  if (!realms.length) return tr('commands.cred.realmsEmpty')
+  return realms.map((r) => plain(r)).join(tr('common.listSeparator'))
 }
 
-function formatKindLabel(kind: CredentialKind): string {
-  return `${kind} · ${CREDENTIAL_TEMPLATES[kind].label}`
+function formatKindLabel(kind: CredentialKind, locale: Locale): string {
+  return `${kind} · ${getCredentialKindLabel(kind, locale)}`
 }
 
 function renderCredentialList(
@@ -772,13 +912,17 @@ function renderCredentialList(
   options: Pick<CredLsOptions, 'kind' | 'realms'>,
   out: { isTTY?: boolean; columns?: number },
   theme: CliTheme,
+  locale: Locale,
 ): string {
+  const tr = tFor(locale)
   const width = boxWidthFor(out)
   const filterParts: string[] = []
-  if (options.kind) filterParts.push(`类型 ${options.kind}`)
-  if (options.realms.length) filterParts.push(`场域 ${options.realms.join(',')}`)
+  if (options.kind) filterParts.push(tr('commands.cred.filterKind', { kind: options.kind }))
+  if (options.realms.length) {
+    filterParts.push(tr('commands.cred.filterRealms', { realms: options.realms.join(',') }))
+  }
   const filterSuffix = filterParts.length ? ` · ${filterParts.join(' · ')}` : ''
-  const title = `托管凭据（${items.length} 条${filterSuffix}）`
+  const title = tr('commands.cred.listTitle', { count: items.length, filterSuffix })
 
   if (!items.length) {
     return renderBox({
@@ -787,7 +931,11 @@ function renderCredentialList(
       theme,
       sections: [
         {
-          lines: [theme.muted(totalCount > 0 ? '暂无符合筛选条件的凭据' : '暂无托管凭据')],
+          lines: [
+            theme.muted(
+              totalCount > 0 ? tr('commands.cred.emptyFiltered') : tr('commands.cred.emptyList'),
+            ),
+          ],
         },
       ],
     })
@@ -797,17 +945,23 @@ function renderCredentialList(
   const sections = items.map((item) => {
     const lines: string[] = []
     lines.push(
-      `${theme.bold(plain(item.slug))}  ${plain(item.label)}  ${theme.muted(`[${formatKindLabel(item.kind)}]`)}`,
+      `${theme.bold(plain(item.slug))}  ${plain(item.label)}  ${theme.muted(`[${formatKindLabel(item.kind, locale)}]`)}`,
     )
     if (item.description) {
-      for (const wrapped of wrapWidth(`说明：${plain(item.description)}`, contentMax)) {
+      for (const wrapped of wrapWidth(
+        tr('commands.cred.descLine', { desc: plain(item.description) }),
+        contentMax,
+      )) {
         lines.push(`  ${theme.muted(wrapped)}`)
       }
     }
-    for (const line of formatFieldLines(item, contentMax)) {
+    for (const line of formatFieldLines(item, contentMax, locale)) {
       lines.push(`  ${line}`)
     }
-    for (const wrapped of wrapWidth(`允许场域：${formatRealms(item.allowedRealms)}`, contentMax)) {
+    for (const wrapped of wrapWidth(
+      tr('commands.cred.realmsLine', { realms: formatRealms(item.allowedRealms, locale) }),
+      contentMax,
+    )) {
       lines.push(`  ${theme.muted(wrapped)}`)
     }
     return { lines }
@@ -816,10 +970,17 @@ function renderCredentialList(
   return renderBox({ title, width, theme, sections })
 }
 
-async function fetchCredentialList(config: TargetConfig): Promise<CredentialMeta[]> {
-  const { data } = await credRequest(config, 'GET', '/v1/credentials')
+async function fetchCredentialList(
+  config: TargetConfig,
+  locale: Locale,
+): Promise<CredentialMeta[]> {
+  const { data } = await credRequest(config, 'GET', '/v1/credentials', { locale })
   if (!Array.isArray(data?.items)) {
-    throw await explained(config.url, new KiokuFailure('Kioku 的响应格式不对'))
+    throw await explained(
+      config.url,
+      new KiokuFailure(tFor(locale)('commands.common.invalidResponse')),
+      locale,
+    )
   }
   return data.items
     .map((item) => parseCredentialMeta(item))
@@ -838,15 +999,16 @@ export async function credLsCommand(
     stdin?: Reader
   } = {},
 ): Promise<number> {
+  const locale = resolveCliLocale(env)
   if (wantsCredHelp(argv, LS_VALUE_FLAGS)) {
-    out.write(CRED_LS_USAGE)
+    out.write(getCredLsUsage(locale))
     return 0
   }
-  const options = parseCredLsArgs(argv)
+  const options = parseCredLsArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
-  await assertServerSupported(config.url)
+  await assertServerSupported(config.url, locale)
 
-  const allItems = await fetchCredentialList(config)
+  const allItems = await fetchCredentialList(config, locale)
 
   const filtered = allItems.filter((item) => {
     if (options.kind && item.kind !== options.kind) return false
@@ -863,7 +1025,7 @@ export async function credLsCommand(
   }
 
   const theme = createTheme({ stream: out, env })
-  out.write(`${renderCredentialList(filtered, allItems.length, options, out, theme)}\n`)
+  out.write(`${renderCredentialList(filtered, allItems.length, options, out, theme, locale)}\n`)
   return 0
 }
 
@@ -875,16 +1037,18 @@ function buildExplicitFieldMeta({
   secretFlagByField,
   fieldValues,
   removeFields,
+  locale,
 }: {
   kind: CredentialKind | undefined
   existing: CredentialMeta | undefined
   secretFlagByField: Map<string, boolean>
   fieldValues: Record<string, string>
   removeFields: readonly string[]
+  locale: Locale
 }): CredentialFieldMeta[] | undefined {
   if (!secretFlagByField.size) return undefined
   const effectiveKind: CredentialKind = kind ?? existing?.kind ?? 'secret'
-  const templateList = CREDENTIAL_TEMPLATES[effectiveKind].fields
+  const templateList = getCredentialTemplate(effectiveKind, locale).fields
   const templateMap = new Map(templateList.map((field) => [field.name, field]))
   const removedSet = new Set(removeFields)
   const result: CredentialFieldMeta[] = []
@@ -946,18 +1110,20 @@ function buildExplicitFieldMeta({
 async function runInteractiveCredSetup(
   slug: string,
   ui: PromptsUi,
+  locale: Locale,
 ): Promise<{
   payload: Record<string, unknown>
   secretValues: string[]
 } | null> {
-  ui.intro(`配置加密凭据 · ${plain(slug)}`)
+  const tr = tFor(locale)
+  ui.intro(tr('commands.cred.interactive.intro', { slug: plain(slug) }))
 
   const pickedKind = await ui.select<CredentialKind>({
-    message: '选择凭据类型模板',
+    message: tr('commands.cred.interactive.selectKind'),
     options: CREDENTIAL_KINDS.map((kind) => ({
       value: kind,
-      label: CREDENTIAL_TEMPLATES[kind].label,
-      hint: CREDENTIAL_TEMPLATES[kind].hint,
+      label: getCredentialKindLabel(kind, locale),
+      hint: getCredentialKindHint(kind, locale),
     })),
     initialValue: 'secret',
   })
@@ -965,15 +1131,17 @@ async function runInteractiveCredSetup(
     return null
   }
 
-  const template = CREDENTIAL_TEMPLATES[pickedKind]
+  const template = getCredentialTemplate(pickedKind, locale)
   const enteredLabel = await ui.text({
-    message: '凭据名称',
+    message: tr('commands.cred.interactive.labelPrompt'),
     placeholder: slug,
     validate: (value) => {
       const clean = value.trim()
-      if (!clean) return '名称不能为空'
-      if (clean.length > LABEL_MAX) return `名称最多 ${LABEL_MAX} 个字符`
-      if (CONTROL_RE.test(clean)) return '名称不能含控制字符'
+      if (!clean) return tr('commands.cred.interactive.labelEmpty')
+      if (clean.length > LABEL_MAX) {
+        return tr('commands.cred.interactive.labelTooLong', { max: LABEL_MAX })
+      }
+      if (CONTROL_RE.test(clean)) return tr('commands.cred.interactive.labelControlChars')
       return undefined
     },
   })
@@ -981,9 +1149,11 @@ async function runInteractiveCredSetup(
   const label = enteredLabel.trim()
 
   const enteredDesc = await ui.text({
-    message: '说明（可选，直接回车跳过）',
+    message: tr('commands.cred.interactive.descPrompt'),
     validate: (value) =>
-      value.trim().length > DESC_MAX ? `说明最多 ${DESC_MAX} 个字符` : undefined,
+      value.trim().length > DESC_MAX
+        ? tr('commands.cred.interactive.descTooLong', { max: DESC_MAX })
+        : undefined,
   })
   if (isCancel(enteredDesc) || typeof enteredDesc !== 'string') return null
   const description = enteredDesc.trim()
@@ -994,15 +1164,19 @@ async function runInteractiveCredSetup(
   const singleRequired = template.fields.length === 1
 
   for (const tplField of template.fields) {
-    const title = tplField.label ? `${tplField.label}（${tplField.name}）` : tplField.name
-    const suffix = singleRequired ? '' : '（可选，直接回车跳过）'
+    const title = tplField.label
+      ? tr('commands.cred.interactive.fieldTitle', { label: tplField.label, name: tplField.name })
+      : tplField.name
+    const suffix = singleRequired ? '' : tr('commands.cred.interactive.optionalSuffix')
     const entered = tplField.secret
       ? await ui.password({
           message: `${title}${suffix}`,
           validate: (val) => {
-            if (singleRequired && !val) return '凭据值不能为空'
-            if (val.includes('\0')) return '不能包含空字符'
-            if (Buffer.byteLength(val, 'utf8') > MAX_FIELD_BYTES) return '超出大小上限（16 KiB）'
+            if (singleRequired && !val) return tr('commands.cred.interactive.secretEmpty')
+            if (val.includes('\0')) return tr('commands.cred.interactive.nulChar')
+            if (Buffer.byteLength(val, 'utf8') > MAX_FIELD_BYTES) {
+              return tr('commands.cred.interactive.tooLarge')
+            }
             return undefined
           },
         })
@@ -1010,9 +1184,11 @@ async function runInteractiveCredSetup(
           message: `${title}${suffix}`,
           validate: (val) => {
             const clean = val.trim()
-            if (singleRequired && !clean) return '字段值不能为空'
-            if (clean.includes('\0')) return '不能包含空字符'
-            if (Buffer.byteLength(clean, 'utf8') > MAX_FIELD_BYTES) return '超出大小上限（16 KiB）'
+            if (singleRequired && !clean) return tr('commands.cred.interactive.fieldEmpty')
+            if (clean.includes('\0')) return tr('commands.cred.interactive.nulChar')
+            if (Buffer.byteLength(clean, 'utf8') > MAX_FIELD_BYTES) {
+              return tr('commands.cred.interactive.tooLarge')
+            }
             return undefined
           },
         })
@@ -1027,15 +1203,22 @@ async function runInteractiveCredSetup(
   if (!Object.keys(fields).length) {
     const primaryTpl =
       template.fields.find((f) => f.name === template.defaultPrimaryField) ?? template.fields[0]
-    ui.log.warn('至少填写一个凭据字段值')
-    const title = primaryTpl.label ? `${primaryTpl.label}（${primaryTpl.name}）` : primaryTpl.name
+    ui.log.warn(tr('commands.cred.interactive.atLeastOneField'))
+    const title = primaryTpl.label
+      ? tr('commands.cred.interactive.fieldTitle', {
+          label: primaryTpl.label,
+          name: primaryTpl.name,
+        })
+      : primaryTpl.name
     const entered = primaryTpl.secret
       ? await ui.password({
           message: title,
           validate: (val) => {
-            if (!val) return '凭据值不能为空'
-            if (val.includes('\0')) return '不能包含空字符'
-            if (Buffer.byteLength(val, 'utf8') > MAX_FIELD_BYTES) return '超出大小上限（16 KiB）'
+            if (!val) return tr('commands.cred.interactive.secretEmpty')
+            if (val.includes('\0')) return tr('commands.cred.interactive.nulChar')
+            if (Buffer.byteLength(val, 'utf8') > MAX_FIELD_BYTES) {
+              return tr('commands.cred.interactive.tooLarge')
+            }
             return undefined
           },
         })
@@ -1043,9 +1226,11 @@ async function runInteractiveCredSetup(
           message: title,
           validate: (val) => {
             const clean = val.trim()
-            if (!clean) return '字段值不能为空'
-            if (clean.includes('\0')) return '不能包含空字符'
-            if (Buffer.byteLength(clean, 'utf8') > MAX_FIELD_BYTES) return '超出大小上限（16 KiB）'
+            if (!clean) return tr('commands.cred.interactive.fieldEmpty')
+            if (clean.includes('\0')) return tr('commands.cred.interactive.nulChar')
+            if (Buffer.byteLength(clean, 'utf8') > MAX_FIELD_BYTES) {
+              return tr('commands.cred.interactive.tooLarge')
+            }
             return undefined
           },
         })
@@ -1057,7 +1242,7 @@ async function runInteractiveCredSetup(
   }
 
   const enteredRealms = await ui.text({
-    message: '允许场域（逗号分隔，例如 work,personal；直接回车沿用默认或保持原样）',
+    message: tr('commands.cred.interactive.realmsPrompt'),
     validate: (val) => {
       const clean = val.trim()
       if (!clean) return undefined
@@ -1065,21 +1250,23 @@ async function runInteractiveCredSetup(
         .split(',')
         .map((p) => p.trim().toLowerCase())
         .filter(Boolean)
-      if (!parts.length) return '请输入有效的场域标识，或直接回车跳过'
+      if (!parts.length) return tr('commands.cred.interactive.realmsEmptyInvalid')
       const unique = new Set<string>()
       for (const part of parts) {
         if (!REALM_RE.test(part) || part.includes('{{cred:')) {
-          return `场域格式不对：${plain(part)}`
+          return tr('commands.cred.interactive.realmsInvalid', { value: plain(part) })
         }
         unique.add(part)
       }
-      if (unique.size > MAX_REALMS) return `允许场域最多 ${MAX_REALMS} 个`
+      if (unique.size > MAX_REALMS) {
+        return tr('commands.cred.interactive.realmsTooMany', { max: MAX_REALMS })
+      }
       return undefined
     },
   })
   if (isCancel(enteredRealms) || typeof enteredRealms !== 'string') return null
   const realms: string[] = []
-  if (enteredRealms.trim()) parseRealmList(enteredRealms, realms)
+  if (enteredRealms.trim()) parseRealmList(enteredRealms, realms, locale)
 
   const payload: Record<string, unknown> = {
     kind: pickedKind,
@@ -1093,23 +1280,39 @@ async function runInteractiveCredSetup(
   return { payload, secretValues }
 }
 
-function renderCredentialSaved(meta: CredentialMeta, created: boolean, theme: CliTheme): string {
-  const action = created ? '已创建加密凭据' : '已更新加密凭据'
+function renderCredentialSaved(
+  meta: CredentialMeta,
+  created: boolean,
+  theme: CliTheme,
+  locale: Locale,
+): string {
+  const tr = tFor(locale)
+  const action = created ? tr('commands.cred.savedCreated') : tr('commands.cred.savedUpdated')
   const slug = plain(meta.slug)
   const label = plain(meta.label)
   const lines = [
-    `${theme.ok('✓')} ${action}  ${theme.bold(label)}（${slug} · ${formatKindLabel(meta.kind)}）`,
-    `  字段：${formatFieldTags(meta)}`,
-    `  允许场域：${formatRealms(meta.allowedRealms)}`,
+    `${theme.ok('✓')} ${tr('commands.cred.savedHeader', {
+      action,
+      label: theme.bold(label),
+      slug,
+      kind: formatKindLabel(meta.kind, locale),
+    })}`,
+    `  ${tr('commands.cred.fieldsLine', { fields: formatFieldTags(meta, locale) })}`,
+    `  ${tr('commands.cred.realmsLine', { realms: formatRealms(meta.allowedRealms, locale) })}`,
   ]
   const extraField = meta.fieldMeta.find((f) => f.name !== meta.primaryField)?.name
   if (extraField) {
     const cleanField = plain(extraField)
-    lines.push(`  记忆引用：{{cred:${slug}}} 或 {{cred:${slug}#${cleanField}}}`)
-    lines.push(`  运行示例：kioku run -e CRED=${slug} -e FIELD=${slug}#${cleanField} -- <命令>`)
+    lines.push(
+      `  ${tr('commands.cred.memoryRefPair', {
+        primary: `{{cred:${slug}}}`,
+        field: `{{cred:${slug}#${cleanField}}}`,
+      })}`,
+    )
+    lines.push(`  ${tr('commands.cred.runExamplePair', { slug, field: cleanField })}`)
   } else {
-    lines.push(`  记忆引用：{{cred:${slug}}}`)
-    lines.push(`  运行示例：kioku run -e CRED=${slug} -- <命令>`)
+    lines.push(`  ${tr('commands.cred.memoryRefSingle', { primary: `{{cred:${slug}}}` })}`)
+    lines.push(`  ${tr('commands.cred.runExampleSingle', { slug })}`)
   }
   return `${lines.join('\n')}\n`
 }
@@ -1130,13 +1333,15 @@ export async function credSetCommand(
     ui?: PromptsUi
   } = {},
 ): Promise<number> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   if (wantsCredHelp(argv, SET_VALUE_FLAGS)) {
-    out.write(CRED_SET_USAGE)
+    out.write(getCredSetUsage(locale))
     return 0
   }
-  const options = parseCredSetArgs(argv)
+  const options = parseCredSetArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
-  await assertServerSupported(config.url)
+  await assertServerSupported(config.url, locale)
 
   const hasExplicitOptions =
     options.kind !== undefined ||
@@ -1155,22 +1360,20 @@ export async function credSetCommand(
   if (!hasExplicitOptions) {
     const interactive = Boolean(ui) || (!options.json && isInteractiveTty(stdin, out))
     if (!interactive) {
-      throw new UsageError(
-        '请至少指定一个要设置的字段或属性（例如 --label、--field、--field-stdin 或 --remove-field）',
-      )
+      throw new UsageError(tr('commands.cred.missingSetOptions'))
     }
     const promptUi = ui ?? (await loadPrompts({ input: stdin, output: out, env }))
     if (!promptUi) {
-      throw new UsageError('当前 Node.js 版本不支持交互式引导，请通过参数传入字段与属性')
+      throw new UsageError(tr('commands.cred.noPrompts'))
     }
-    const guided = await runInteractiveCredSetup(options.slug, promptUi)
+    const guided = await runInteractiveCredSetup(options.slug, promptUi, locale)
     if (!guided) return 0
     payload = guided.payload
     secretValues.push(...guided.secretValues)
   } else {
     let existing: CredentialMeta | undefined
     if (options.secretFlagByField.size > 0) {
-      const currentList = await fetchCredentialList(config)
+      const currentList = await fetchCredentialList(config, locale)
       existing = currentList.find((item) => item.slug === options.slug)
     }
 
@@ -1182,29 +1385,33 @@ export async function credSetCommand(
 
     if (options.stdinField !== undefined) {
       if (stdin.isTTY) {
-        throw new UsageError(
-          '--field-stdin 须配合管道或重定向标准输入使用；在终端安全输入请改用 -f <键> 或 --secret-field <键>',
-        )
+        throw new UsageError(tr('commands.cred.stdinRequiresPipe'))
       }
-      const val = await readFieldFromStdin(stdin, options.stdinField)
+      const val = await readFieldFromStdin(stdin, options.stdinField, locale)
       fieldValues[options.stdinField] = val
       secretValues.push(val)
     }
 
     if (options.promptedFields.length > 0) {
       if (!stdin.isTTY) {
-        throw new UsageError(
-          '非交互终端中须写成 <字段名>=<值>，或使用 --field-stdin <字段名> 从标准输入读取',
-        )
+        throw new UsageError(tr('commands.cred.nonInteractiveFieldFormat'))
       }
       const promptOut = options.json ? err : out
       for (const item of options.promptedFields) {
-        const val = await readHidden(stdin, promptOut, `字段 ${item.name}（不回显）：`, {
-          maxBytes: MAX_FIELD_BYTES,
-          subject: `字段 ${item.name}`,
-        })
-        if (!val) throw new KiokuFailure(`字段 ${item.name} 的值不能为空`)
-        if (val.includes('\0')) throw new KiokuFailure(`字段 ${item.name} 的值不能包含空字符`)
+        const val = await readHidden(
+          stdin,
+          promptOut,
+          tr('commands.cred.promptHiddenField', { name: item.name }),
+          {
+            maxBytes: MAX_FIELD_BYTES,
+            subject: tr('commands.cred.fieldSubject', { name: item.name }),
+            locale,
+          },
+        )
+        if (!val) throw new KiokuFailure(tr('commands.cred.emptyFieldValue', { name: item.name }))
+        if (val.includes('\0')) {
+          throw new KiokuFailure(tr('commands.cred.nulFieldValue', { name: item.name }))
+        }
         fieldValues[item.name] = val
         secretValues.push(val)
       }
@@ -1216,6 +1423,7 @@ export async function credSetCommand(
       secretFlagByField: options.secretFlagByField,
       fieldValues,
       removeFields: options.removeFields,
+      locale,
     })
     payload = {
       ...(options.label !== undefined ? { label: options.label } : {}),
@@ -1233,11 +1441,15 @@ export async function credSetCommand(
     config,
     'PUT',
     `/v1/credentials/${encodeURIComponent(options.slug)}`,
-    { body: payload, secretValues },
+    { body: payload, secretValues, locale },
   )
   const meta = parseCredentialMeta(data)
   if ((status !== 200 && status !== 201) || !meta) {
-    throw await explained(config.url, new KiokuFailure('Kioku 的响应格式不对'))
+    throw await explained(
+      config.url,
+      new KiokuFailure(tr('commands.common.invalidResponse')),
+      locale,
+    )
   }
 
   const created = status === 201
@@ -1247,7 +1459,7 @@ export async function credSetCommand(
   }
 
   const theme = createTheme({ stream: out, env })
-  out.write(renderCredentialSaved(meta, created, theme))
+  out.write(renderCredentialSaved(meta, created, theme, locale))
   return 0
 }
 
@@ -1261,13 +1473,15 @@ export async function credCommand(
     ui?: PromptsUi
   } = {},
 ): Promise<number> {
+  const locale = resolveCliLocale(io.env ?? process.env)
+  const tr = tFor(locale)
   const [action, ...rest] = argv
-  if (!action) throw new UsageError('请指定凭据操作：ls 或 set')
+  if (!action) throw new UsageError(tr('commands.cred.missingAction'))
   if (action === '-h' || action === '--help') {
-    ;(io.out ?? process.stdout).write(CRED_USAGE)
+    ;(io.out ?? process.stdout).write(getCredUsage(locale))
     return 0
   }
   if (action === 'ls') return credLsCommand(rest, io)
   if (action === 'set') return credSetCommand(rest, io)
-  throw new UsageError(`不认识的凭据操作 ${plain(action)}（支持 ls、set）`)
+  throw new UsageError(tr('commands.cred.unknownAction', { action: plain(action) }))
 }

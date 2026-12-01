@@ -5,16 +5,8 @@ import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/pro
 import { join } from 'node:path'
 
 import { agyHome, bundledAgyDir, clearAgyPluginConfig, ensureAgyPluginEnabled } from './agy.ts'
-import { whoami } from './api.ts'
-import {
-  capture,
-  failureText,
-  hasCommand,
-  listTools,
-  plain,
-  profileDir,
-  writeToolCache,
-} from './core.ts'
+import { fetchMcpTools, whoami } from './api.ts'
+import { capture, failureText, hasCommand, plain, profileDir, writeToolCache } from './core.ts'
 import {
   detectPlatformPresence,
   formatPlatformCmd,
@@ -26,8 +18,9 @@ import {
 import { existingDshProfiles, installedProfiles } from './dsh.ts'
 import { hasInlineSecret, readSettings, safeWrite, serialize } from './files.ts'
 import { bundledGeminiDir, geminiHome } from './gemini.ts'
+import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { OPENCODE_PLUGIN, opencodeHome } from './opencode.ts'
-import { PLATFORMS } from './platforms.ts'
+import { getPlatformInstallGuide, PLATFORMS } from './platforms.ts'
 import type { Env, TargetConfig, WhoamiResponse } from './types.ts'
 import { stripAnsi } from './ui/width.ts'
 import { bundledZcodeDir } from './zcode.ts'
@@ -68,6 +61,7 @@ async function copyManagedBundle({
   id,
   upgrade = false,
   keepManual = false,
+  locale,
 }: {
   srcDir: string
   targetDir: string
@@ -75,7 +69,9 @@ async function copyManagedBundle({
   id: string
   upgrade?: boolean
   keepManual?: boolean
+  locale: Locale
 }): Promise<PluginInstallResult> {
+  const tr = tFor(locale)
   const st = await lstat(targetDir).catch(() => null)
   const marker = st?.isDirectory() ? await readManagedMarker(targetDir) : null
 
@@ -83,14 +79,17 @@ async function copyManagedBundle({
     return {
       id,
       status: 'already',
-      message: `${label}目录已存在（手动管理：${plain(targetDir)}）`,
+      message: tr('common.installer.manualDirExists', { label, dir: plain(targetDir) }),
     }
   }
   if (marker && !upgrade) {
     return {
       id,
       status: 'already',
-      message: `${label}已安装（版本 ${plain(marker.version ?? CLI_VERSION)}）`,
+      message: tr('common.installer.alreadyInstalledVersion', {
+        label,
+        version: plain(marker.version ?? CLI_VERSION),
+      }),
     }
   }
 
@@ -107,7 +106,9 @@ async function copyManagedBundle({
   return {
     id,
     status: marker ? 'upgraded' : 'installed',
-    message: `${marker ? '已更新' : '已安装'}${label}到 ${plain(targetDir)}`,
+    message: marker
+      ? tr('common.installer.bundleUpgraded', { label, dir: plain(targetDir) })
+      : tr('common.installer.bundleInstalled', { label, dir: plain(targetDir) }),
   }
 }
 
@@ -118,13 +119,16 @@ async function copyBundledAgy({
   env: Env
   upgrade?: boolean
 }): Promise<PluginInstallResult> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const res = await copyManagedBundle({
     srcDir: bundledAgyDir(),
     targetDir: join(agyHome(env), 'plugins', 'kioku'),
-    label: ' Antigravity 插件',
+    label: tr('common.installer.labelAgy'),
     id: 'agy',
     upgrade,
     keepManual: true,
+    locale,
   })
   const reenabled = await ensureAgyPluginEnabled(env).catch(() => false)
   if (reenabled) {
@@ -132,37 +136,43 @@ async function copyBundledAgy({
       return {
         id: 'agy',
         status: upgrade ? 'upgraded' : 'installed',
-        message: '已重新启用 Antigravity 插件（已解除 config.json 中的禁用状态）',
+        message: tr('common.installer.agyReenabled'),
       }
     }
     return {
       ...res,
-      message: `${res.message}（并已在 config.json 中启用）`,
+      message: tr('common.installer.agyEnabledSuffix', { message: res.message }),
     }
   }
   return res
 }
 
 export async function persistentGeminiDir(env: Env): Promise<string> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const targetDir = join(profileDir(env), 'plugins', 'gemini')
   await copyManagedBundle({
     srcDir: bundledGeminiDir(),
     targetDir,
-    label: ' Gemini CLI 扩展',
+    label: tr('common.installer.labelGemini'),
     id: 'gemini',
     upgrade: true,
+    locale,
   })
   return targetDir
 }
 
 export async function persistentZcodeDir(env: Env): Promise<string> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const targetDir = join(profileDir(env), 'plugins', 'zcode')
   await copyManagedBundle({
     srcDir: bundledZcodeDir(),
     targetDir,
-    label: ' ZCode 插件',
+    label: tr('common.installer.labelZcode'),
     id: 'zcode',
     upgrade: true,
+    locale,
   })
   return targetDir
 }
@@ -209,14 +219,22 @@ export async function installPlugin(
   id: string,
   { env, cwd = process.cwd(), upgrade = false }: { env: Env; cwd?: string; upgrade?: boolean },
 ): Promise<PluginInstallResult> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const platform = PLATFORMS[id]
   if (!platform) {
-    return { id, status: 'failed', message: `不认识的平台 ${id}` }
+    return { id, status: 'failed', message: tr('common.installer.unknownPlatform', { id }) }
   }
+  const guide = getPlatformInstallGuide(id, locale)
 
   const currentStatus = await platform.status({ env, cwd }).catch(() => ({ plugin: null }))
   if (currentStatus.plugin === true && !upgrade && id !== 'agy' && id !== 'dsh') {
-    return { id, status: 'already', message: `${platform.name} 插件已安装` }
+    return {
+      id,
+      status: 'already',
+      message: tr('common.installer.alreadyInstalled', { name: platform.name }),
+    }
   }
 
   if (id === 'agy') {
@@ -227,7 +245,7 @@ export async function installPlugin(
     if (upgrade) {
       let upgradedFiles = 0
       for (const file of [join(opencodeHome(env), 'opencode.json'), join(cwd, 'opencode.json')]) {
-        const loaded = await readSettings(file).catch(() => null)
+        const loaded = await readSettings(file, locale).catch(() => null)
         if (!loaded || loaded.text === null || !Array.isArray(loaded.settings.plugin)) continue
         let changed = false
         const replaced = loaded.settings.plugin.map((entry) => {
@@ -243,7 +261,7 @@ export async function installPlugin(
           file,
           serialize({ ...loaded.settings, plugin: deduped }, loaded.text),
           loaded.text,
-          { backup: !hasInlineSecret(loaded.text) },
+          { backup: !hasInlineSecret(loaded.text), locale },
         )
         upgradedFiles++
       }
@@ -281,26 +299,34 @@ export async function installPlugin(
         return {
           id,
           status: 'upgraded',
-          message: `已更新 ${upgradedFiles} 处 OpenCode 插件配置为 ${OPENCODE_PLUGIN}${clearedCache ? '，并已清理旧缓存' : ''}`,
+          message: clearedCache
+            ? tr('common.installer.opencodeUpgradedWithCache', {
+                count: upgradedFiles,
+                plugin: OPENCODE_PLUGIN,
+              })
+            : tr('common.installer.opencodeUpgraded', {
+                count: upgradedFiles,
+                plugin: OPENCODE_PLUGIN,
+              }),
         }
       }
       if (clearedCache) {
         return {
           id,
           status: 'upgraded',
-          message: '已清理旧版 OpenCode 插件缓存，重启 OpenCode（桌面端或 CLI）后将自动拉取最新版',
+          message: tr('common.installer.opencodeCacheCleared'),
         }
       }
     }
-    const commands = platform.install.commands.filter((cmd) => cmd !== 'opencode')
+    const commands = guide.commands.filter((cmd) => cmd !== 'opencode')
     return {
       id,
       status: currentStatus.plugin ? 'already' : 'manual',
       message: currentStatus.plugin
-        ? 'OpenCode 已在 opencode.json 中登记插件（重启桌面端或 CLI 生效）'
-        : '运行 kioku connect opencode（或 kioku setup opencode）自动写入 opencode.json',
+        ? tr('common.installer.opencodeRegistered')
+        : tr('common.installer.opencodeRunConnect'),
       ...(commands.length ? { commands } : {}),
-      after: platform.install.after,
+      after: guide.after,
     }
   }
 
@@ -321,24 +347,28 @@ export async function installPlugin(
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新' : '已安装'} Claude Code 插件`,
+        message: upgrade
+          ? tr('common.installer.claudeUpgraded')
+          : tr('common.installer.claudeInstalled'),
       }
     }
     const presence = await detectPlatformPresence(id, env)
     const isAppOrIde = presence.surfaces.includes('desktop') || presence.surfaces.includes('ide')
     const commands = upgrade
       ? ['/plugin marketplace update', '/plugin update kioku@kioku']
-      : platform.install.commands
+      : guide.commands
     return {
       id,
       status: 'manual',
       message: res.found
-        ? `未能自动${upgrade ? '更新' : '安装'} Claude Code 插件，请在 Claude Code 会话内手动执行`
+        ? upgrade
+          ? tr('common.installer.claudeAutoUpgradeFailed')
+          : tr('common.installer.claudeAutoInstallFailed')
         : isAppOrIde
-          ? '未找到可执行 claude 命令，请在 Claude Code（IDE 扩展或桌面端 Code 标签页）会话内运行以下命令'
-          : '未找到 claude 命令，请在 Claude Code 会话内运行以下命令',
+          ? tr('common.installer.claudeNoCmdApp')
+          : tr('common.installer.claudeNoCmd'),
       commands,
-      after: platform.install.after,
+      after: guide.after,
     }
   }
 
@@ -393,8 +423,10 @@ export async function installPlugin(
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新' : '已安装'} Codex 插件（打开 Codex 在 /hooks 或桌面端 Settings > Hooks 中信任钩子）`,
-        after: platform.install.after,
+        message: upgrade
+          ? tr('common.installer.codexUpgraded')
+          : tr('common.installer.codexInstalled'),
+        after: guide.after,
       }
     }
     const presence = await detectPlatformPresence(id, env)
@@ -404,25 +436,29 @@ export async function installPlugin(
           `${displayCmd} plugin marketplace add lonelyman0108/kioku-plugins`,
           `${displayCmd} plugin add kioku@kioku`,
         ]
-    const embeddedPrefix =
-      detailed?.embeddedSurface === 'ide'
-        ? '通过 IDE 扩展内置 Codex CLI'
-        : '通过桌面端内置 Codex CLI'
     const message = found
       ? detailed?.source === 'embedded'
-        ? `未能${embeddedPrefix} 自动${upgrade ? '更新' : '安装'}插件，请手动运行`
-        : `未能自动${upgrade ? '更新' : '安装'} Codex 插件，手动运行`
+        ? detailed.embeddedSurface === 'ide'
+          ? upgrade
+            ? tr('common.installer.codexEmbeddedIdeUpgradeFailed')
+            : tr('common.installer.codexEmbeddedIdeInstallFailed')
+          : upgrade
+            ? tr('common.installer.codexEmbeddedDesktopUpgradeFailed')
+            : tr('common.installer.codexEmbeddedDesktopInstallFailed')
+        : upgrade
+          ? tr('common.installer.codexAutoUpgradeFailed')
+          : tr('common.installer.codexAutoInstallFailed')
       : presence.surfaces.includes('desktop')
-        ? '未找到可用的 codex 命令（桌面端未检出内置 CLI），请安装 Codex CLI 后手动运行'
+        ? tr('common.installer.codexNoCmdDesktop')
         : presence.surfaces.includes('ide')
-          ? '未找到可用的 codex 命令（IDE 扩展未检出内置 CLI），请安装 Codex CLI 后手动运行'
-          : '未找到 codex 命令，手动运行'
+          ? tr('common.installer.codexNoCmdIde')
+          : tr('common.installer.codexNoCmd')
     return {
       id,
       status: 'manual',
       message,
       commands,
-      after: platform.install.after,
+      after: guide.after,
     }
   }
 
@@ -434,27 +470,29 @@ export async function installPlugin(
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已重新链接' : '已链接'} Gemini CLI 扩展（${plain(targetDir)}）`,
+        message: upgrade
+          ? tr('common.installer.geminiRelinked', { dir: plain(targetDir) })
+          : tr('common.installer.geminiLinked', { dir: plain(targetDir) }),
       }
     }
     if (upgrade && (await isGeminiLinkedTo(env, targetDir))) {
       return {
         id,
         status: 'upgraded',
-        message: `已原地更新 Gemini CLI 扩展（${plain(targetDir)}）`,
+        message: tr('common.installer.geminiInPlaceUpgraded', { dir: plain(targetDir) }),
       }
     }
     const quotedTarget = /\s/.test(targetDir) ? `"${targetDir}"` : targetDir
     const after =
       process.platform === 'win32'
-        ? `${platform.install.after}（Windows 下创建目录链接需开启系统「开发者模式」或改用目录复制）`
-        : platform.install.after
+        ? tr('common.installer.geminiWinAfter', { after: guide.after })
+        : guide.after
     return {
       id,
       status: 'manual',
       message: res.found
-        ? '未能自动链接 Gemini CLI 扩展，手动运行'
-        : '未找到 gemini 命令，手动运行',
+        ? tr('common.installer.geminiLinkFailed')
+        : tr('common.installer.geminiNoCmd'),
       commands: [`gemini extensions link ${quotedTarget}`],
       after,
     }
@@ -470,15 +508,15 @@ export async function installPlugin(
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新' : '已安装'} pi 扩展`,
+        message: upgrade ? tr('common.installer.piUpgraded') : tr('common.installer.piInstalled'),
       }
     }
     return {
       id,
       status: 'manual',
-      message: res.found ? '未能自动安装 pi 扩展，请手动运行' : '未找到 pi 命令，请手动运行',
-      commands: platform.install.commands,
-      after: platform.install.after,
+      message: res.found ? tr('common.installer.piInstallFailed') : tr('common.installer.piNoCmd'),
+      commands: guide.commands,
+      after: guide.after,
     }
   }
 
@@ -494,7 +532,9 @@ export async function installPlugin(
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新' : '已安装'} Hermes 记忆提供方`,
+        message: upgrade
+          ? tr('common.installer.hermesUpgraded')
+          : tr('common.installer.hermesInstalled'),
       }
     }
     const presence = await detectPlatformPresence(id, env)
@@ -502,12 +542,12 @@ export async function installPlugin(
       id,
       status: 'manual',
       message: res.found
-        ? '未能自动安装 Hermes 插件，手动运行'
+        ? tr('common.installer.hermesInstallFailed')
         : presence.surfaces.includes('desktop')
-          ? '未找到 hermes 命令（Hermes 桌面端安装记忆提供方需使用 hermes CLI，安装后手动运行）'
-          : '未找到 hermes 命令，手动运行',
-      commands: platform.install.commands,
-      after: platform.install.after,
+          ? tr('common.installer.hermesNoCmdDesktop')
+          : tr('common.installer.hermesNoCmd'),
+      commands: guide.commands,
+      after: guide.after,
     }
   }
 
@@ -527,13 +567,15 @@ export async function installPlugin(
       : await runCliSteps(bin, [['plugins', 'install', 'npm:@kioku-memory/openclaw']], env, 120_000)
     if (installRes.ok) {
       const restartRes = await capture(bin, ['gateway', 'restart'], env, { timeout: 30_000 })
-      const restartNote = restartRes.ok
-        ? '并重启网关'
-        : '（若网关正在运行，手动执行 openclaw gateway restart）'
+      const note = restartRes.ok
+        ? tr('common.installer.openclawRestarted')
+        : tr('common.installer.openclawRestartHint')
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新' : '已安装'} OpenClaw 插件${restartNote}`,
+        message: upgrade
+          ? tr('common.installer.openclawUpgraded', { note })
+          : tr('common.installer.openclawInstalled', { note }),
       }
     }
     const presence = await detectPlatformPresence(id, env)
@@ -541,12 +583,12 @@ export async function installPlugin(
       id,
       status: 'manual',
       message: installRes.found
-        ? '未能自动安装 OpenClaw 插件，手动运行'
+        ? tr('common.installer.openclawInstallFailed')
         : presence.surfaces.includes('desktop')
-          ? '未找到 openclaw 命令（OpenClaw 桌面端需通过 openclaw 命令行安装插件，安装后手动运行）'
-          : '未找到 openclaw 命令，手动运行',
-      commands: platform.install.commands,
-      after: platform.install.after,
+          ? tr('common.installer.openclawNoCmdDesktop')
+          : tr('common.installer.openclawNoCmd'),
+      commands: guide.commands,
+      after: guide.after,
     }
   }
 
@@ -567,12 +609,12 @@ export async function installPlugin(
         id,
         status: 'manual',
         message: isDesktop
-          ? `未找到 zcode 命令（已准备本地插件目录 ${safeTarget}）：可在 ZCode 桌面端插件市场添加该本地路径并启用 kioku，或安装 zcode CLI 后手动运行`
-          : '未找到 zcode 命令，手动运行',
+          ? tr('common.installer.zcodeNoCmdDesktop', { dir: safeTarget })
+          : tr('common.installer.zcodeNoCmd'),
         commands: manualCommands,
         after: isDesktop
-          ? `纯桌面端可在 ZCode「插件市场」添加本地路径 ${safeTarget} 安装并启用 kioku@kioku；${platform.install.after}`
-          : `也可在 ZCode 桌面端插件市场添加本地路径 ${safeTarget} 安装并启用 kioku；${platform.install.after}`,
+          ? tr('common.installer.zcodeAfterDesktop', { dir: safeTarget, after: guide.after })
+          : tr('common.installer.zcodeAfterCli', { dir: safeTarget, after: guide.after }),
       }
     }
     await capture(bin, ['plugins', 'marketplace', 'remove', 'kioku'], env, { timeout: 30_000 })
@@ -583,9 +625,9 @@ export async function installPlugin(
       return {
         id,
         status: 'manual',
-        message: '未能自动注册 ZCode 插件市场，手动运行',
+        message: tr('common.installer.zcodeMarketFailed'),
         commands: manualCommands,
-        after: platform.install.after,
+        after: guide.after,
       }
     }
     const listed = await capture(bin, ['plugins', 'list'], env, { timeout: 30_000 })
@@ -615,15 +657,17 @@ export async function installPlugin(
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新并启用' : '已安装并启用'} ZCode 插件（${plain(targetDir)}）`,
+        message: upgrade
+          ? tr('common.installer.zcodeUpgraded', { dir: plain(targetDir) })
+          : tr('common.installer.zcodeInstalled', { dir: plain(targetDir) }),
       }
     }
     return {
       id,
       status: 'manual',
-      message: '未能自动安装或启用 ZCode 插件，手动运行',
+      message: tr('common.installer.zcodeInstallFailed'),
       commands: manualCommands,
-      after: platform.install.after,
+      after: guide.after,
     }
   }
 
@@ -645,7 +689,7 @@ export async function installPlugin(
     return {
       id,
       status: 'already',
-      message: `DeepSeek Harness 插件已安装（profile：${installed.map(plain).join('、')}）`,
+      message: tr('common.installer.dshAlready', { profiles: installed.map(plain).join(sep) }),
     }
   }
 
@@ -655,7 +699,7 @@ export async function installPlugin(
       ? profiles.map(
           (p) => `dsh plugin --profile ${plain(p)} add github:lonelyman0108/kioku-plugins`,
         )
-      : platform.install.commands
+      : guide.commands
 
   if (bin && targets.length && hasCommand(bin, env)) {
     const succeeded: string[] = []
@@ -674,22 +718,32 @@ export async function installPlugin(
       return {
         id,
         status: upgrade ? 'upgraded' : 'installed',
-        message: `${upgrade ? '已更新' : '已安装'} DeepSeek Harness 插件（profile：${succeeded.map(plain).join('、')}）`,
+        message: upgrade
+          ? tr('common.installer.dshUpgraded', { profiles: succeeded.map(plain).join(sep) })
+          : tr('common.installer.dshInstalled', { profiles: succeeded.map(plain).join(sep) }),
       }
     }
     const desktopFailed = failed.includes('desktop')
-    const doneNote = succeeded.length ? `（已完成：${succeeded.map(plain).join('、')}）` : ''
-    const lockHint = desktopFailed
-      ? '；若桌面端正在运行，请先退出 DeepSeek Harness 桌面端后重试'
+    const doneNote = succeeded.length
+      ? tr('common.installer.dshDoneNote', { profiles: succeeded.map(plain).join(sep) })
       : ''
+    const lockHint = desktopFailed ? tr('common.installer.dshLockHint') : ''
     return {
       id,
       status: 'manual',
-      message: `未能自动${upgrade ? '更新' : '安装'} DeepSeek Harness 的 ${failed.map(plain).join('、')} profile 插件${doneNote}${lockHint}`,
+      message: upgrade
+        ? tr('common.installer.dshAutoUpgradeFailed', {
+            profiles: failed.map(plain).join(sep),
+            doneNote,
+            lockHint,
+          })
+        : tr('common.installer.dshAutoInstallFailed', {
+            profiles: failed.map(plain).join(sep),
+            doneNote,
+            lockHint,
+          }),
       commands: commandsFor(failed),
-      after: desktopFailed
-        ? '请先退出 DeepSeek Harness 桌面端，运行上述命令后重启生效'
-        : platform.install.after,
+      after: desktopFailed ? tr('common.installer.dshDesktopAfter') : guide.after,
     }
   }
 
@@ -697,22 +751,18 @@ export async function installPlugin(
     return {
       id,
       status: 'manual',
-      message:
-        '未找到 dsh 命令，请在 DeepSeek Harness 桌面端菜单点击「Manage dsh Command…」安装命令行后，退出桌面端再运行',
+      message: tr('common.installer.dshNoCmdDesktop'),
       commands: commandsFor(targets.length ? targets : ['desktop']),
-      after:
-        '桌面端使用 desktop profile（执行前请先退出桌面端避免锁冲突），CLI 使用 web、tui 等 profile',
+      after: tr('common.installer.dshNoCmdDesktopAfter'),
     }
   }
 
   return {
     id,
     status: 'manual',
-    message: !bin
-      ? '未找到 dsh 命令，请安装 dsh 后在目标 profile 上运行'
-      : 'DeepSeek Harness 需按 profile 分别安装扩展，请在要使用的 profile 上运行',
+    message: !bin ? tr('common.installer.dshNoCmd') : tr('common.installer.dshPerProfile'),
     commands: commandsFor(targets),
-    after: platform.install.after,
+    after: guide.after,
   }
 }
 
@@ -729,11 +779,12 @@ export async function verifyConnectionHandshake(
   config: TargetConfig,
   { env }: { env: Env },
 ): Promise<HandshakeReport> {
+  const locale = resolveCliLocale(env)
   try {
-    const who = await whoami(config)
+    const who = await whoami(config, locale)
     let tools: Array<{ name: string; description?: string }> = []
     try {
-      tools = (await listTools(config)) as Array<{ name: string; description?: string }>
+      tools = await fetchMcpTools(config, undefined, locale)
       if (id === 'openclaw' && tools.length) {
         await writeToolCache('openclaw', { url: config.url, tools }, env).catch(() => {})
       }
@@ -743,29 +794,48 @@ export async function verifyConnectionHandshake(
     }
     return { ok: true, who, tools, toolCount: tools.length }
   } catch (err) {
-    return { ok: false, problem: failureText(err) }
+    return { ok: false, problem: failureText(err, locale) }
   }
 }
 
-export function formatHandshakeLines(report: HandshakeReport): string[] {
+export function formatHandshakeLines(
+  report: HandshakeReport,
+  locale: Locale = getLocale(),
+): string[] {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   if (!report.ok || !report.who) {
-    return [`✗ 连通测试失败：${report.problem ?? '未知错误'}`]
+    return [
+      tr('common.installer.handshakeFailed', {
+        problem: report.problem ?? tr('common.installer.unknownError'),
+      }),
+    ]
   }
   const { who, toolCount } = report
-  const writeText = who.key.canWrite ? '可写' : '只读'
-  const credText = who.key.canResolveCredentials ? '允许凭据注入' : '禁止凭据注入'
+  const writeText = who.key.canWrite ? tr('common.doctor.writable') : tr('common.doctor.readonly')
+  const credText = who.key.canResolveCredentials
+    ? tr('common.installer.credAllowed')
+    : tr('common.installer.credDenied')
   const realmText =
     who.key.allowedRealms === null
-      ? '全部场域'
+      ? tr('common.installer.allRealms')
       : who.key.allowedRealms.length
-        ? `场域 ${who.key.allowedRealms.map((r) => plain(r)).join('、')}`
-        : '仅通用记忆'
+        ? tr('common.installer.someRealms', {
+            realms: who.key.allowedRealms.map((r) => plain(r)).join(sep),
+          })
+        : tr('common.installer.generalOnly')
   const envNote = who.key.envs.length
-    ? ` · 环境 ${who.key.envs.map((e) => plain(e)).join('、')}`
+    ? tr('common.installer.envNote', { envs: who.key.envs.map((e) => plain(e)).join(sep) })
     : ''
-  const mcpNote = typeof toolCount === 'number' ? ` · MCP 工具 ${toolCount} 个` : ''
+  const mcpNote =
+    typeof toolCount === 'number' ? tr('common.installer.mcpNote', { count: toolCount }) : ''
   return [
-    `✓ 握手成功：${plain(who.key.name)}（${plain(who.key.prefix)}） · 账号 ${plain(who.accountName)}${mcpNote}`,
+    tr('common.installer.handshakeOk', {
+      name: plain(who.key.name),
+      prefix: plain(who.key.prefix),
+      account: plain(who.accountName),
+      mcpNote,
+    }),
     `  ${writeText} · ${credText} · ${realmText}${envNote}`,
   ]
 }

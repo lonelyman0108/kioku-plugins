@@ -9,6 +9,7 @@ import { assertServerSupported } from './api.ts'
 import { KiokuFailure, plain, profileDir } from './core.ts'
 import { detectPlatformPresence, formatPlatformCmd } from './detection.ts'
 import { existingDshProfiles, installedProfiles } from './dsh.ts'
+import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import {
   deviceLogin,
   deviceLoginMany,
@@ -16,7 +17,7 @@ import {
   MAX_PLATFORMS,
   type DeviceAuthPrompt,
 } from './login.ts'
-import { PLATFORMS } from './platforms.ts'
+import { getPlatformInstallGuide, PLATFORMS } from './platforms.ts'
 import type { Env, TargetConfig, Writer } from './types.ts'
 
 export interface ConnectClient {
@@ -32,9 +33,12 @@ export interface ConnectResult {
 }
 
 // 访问密钥已经签发、却没有写下来：说清楚，别让它悄悄留着。kioku login 也用它
-export function orphanHint(client?: ConnectClient | null): string {
-  const name = client?.name ? `（客户端 ${plain(client.name)}）` : ''
-  return `访问密钥已经签发、但没有写下：到管理界面的「设置 → 终端与密钥」吊销它${name}，解决上面的问题后重新运行`
+export function orphanHint(client?: ConnectClient | null, locale: Locale = getLocale()): string {
+  const tr = tFor(locale)
+  const name = client?.name
+    ? tr('common.connect.orphanClientSuffix', { name: plain(client.name) })
+    : ''
+  return tr('common.connect.orphanHint', { client: name })
 }
 
 // 用给定的地址与访问密钥配好一个平台。setup 的输出写到 out；hints 为假时不打印「接下来装上」，
@@ -46,7 +50,11 @@ export function configure(
   { hints = false }: { hints?: boolean } = {},
 ): Promise<number> {
   const setupFn = PLATFORMS[id]?.setup
-  if (!setupFn) throw new KiokuFailure(`平台 ${id} 不支持自动写入配置`)
+  if (!setupFn) {
+    throw new KiokuFailure(
+      tFor(resolveCliLocale(env))('common.connect.unsupportedConfigure', { id }),
+    )
+  }
   return setupFn(
     { serverUrl: url, dryRun: false, undo: false, check: true, requireTarget: true },
     { env, out, cwd, readKey: async () => key, plain, login: null, hints },
@@ -59,6 +67,7 @@ async function settle(
   key: string,
   client: ConnectClient | null | undefined,
   io: { env: Env; out: Writer; cwd: string; url: string },
+  locale: Locale,
 ): Promise<ConnectResult> {
   io.out.write(`\n${PLATFORMS[id].name}\n`)
   try {
@@ -67,7 +76,14 @@ async function settle(
   } catch (err) {
     // 别的错误照旧抛出（由入口报内部错误），不当成一个平台的失败吞掉
     if (!(err instanceof KiokuFailure)) throw err
-    return { id, status: 'failed', reason: `${err.message}。${orphanHint(client)}` }
+    return {
+      id,
+      status: 'failed',
+      reason: tFor(locale)('common.login.withHint', {
+        message: err.message,
+        hint: orphanHint(client, locale),
+      }),
+    }
   }
 }
 
@@ -97,7 +113,10 @@ export async function connectPlatforms(
     authPrompt?: DeviceAuthPrompt
   },
 ): Promise<ConnectResult[]> {
-  await assertServerSupported(url)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  await assertServerSupported(url, locale)
   const io = { env, out, cwd, url }
   const login = {
     out,
@@ -105,6 +124,7 @@ export async function connectPlatforms(
     browser,
     sleep,
     now,
+    locale,
     ...(clientName ? { clientName } : {}),
     ...(authPrompt ? { authPrompt } : {}),
   }
@@ -126,12 +146,17 @@ export async function connectPlatforms(
     batches.push(ready.slice(i, i + MAX_PLATFORMS))
   }
   if (batches.length > 1) {
-    out.write(`一次最多申请 ${MAX_PLATFORMS} 个平台：分 ${batches.length} 批，每批确认一次\n`)
+    out.write(
+      `${tr('common.connect.batchNotice', { max: MAX_PLATFORMS, batches: batches.length })}\n`,
+    )
   }
   let legacy = false
   for (const batch of batches) {
     out.write(
-      `这次申请 ${batch.length} 个平台：${batch.map((id) => PLATFORMS[id].name).join('、')}\n`,
+      `${tr('common.connect.batchRequest', {
+        count: batch.length,
+        names: batch.map((id) => PLATFORMS[id].name).join(sep),
+      })}\n`,
     )
     let answers
     try {
@@ -152,16 +177,26 @@ export async function connectPlatforms(
     for (const id of batch) {
       const answer = answers.find((item) => item.runtimeFamily === PLATFORMS[id].runtimeFamily)
       if (answer?.status === 'issued')
-        results.set(id, await settle(id, answer.key, answer.client, io))
+        results.set(id, await settle(id, answer.key, answer.client, io, locale))
       else if (answer?.status === 'denied') {
-        results.set(id, { id, status: 'denied', reason: answer.reason || '没有签发' })
-      } else results.set(id, { id, status: 'skipped', reason: '确认页上没有勾选' })
+        results.set(id, {
+          id,
+          status: 'denied',
+          reason: answer.reason || tr('common.connect.notIssued'),
+        })
+      } else {
+        results.set(id, {
+          id,
+          status: 'skipped',
+          reason: tr('common.connect.notSelectedOnPage'),
+        })
+      }
     }
   }
   if (legacy) {
     // 旧的服务端：尚未有结果的平台逐个申请，每个确认一次；一个不成不影响下一个
     for (const id of ready.filter((item) => !results.has(item))) {
-      out.write(`\n${PLATFORMS[id].name}：浏览器授权\n`)
+      out.write(`\n${tr('common.connect.legacyPlatformAuth', { name: PLATFORMS[id].name })}\n`)
       let key: string
       try {
         key = await deviceLogin({ url, runtimeFamily: PLATFORMS[id].runtimeFamily }, login)
@@ -170,31 +205,48 @@ export async function connectPlatforms(
         results.set(id, { id, status: 'failed', reason: err.message })
         continue
       }
-      results.set(id, await settle(id, key, null, io))
+      results.set(id, await settle(id, key, null, io, locale))
     }
   }
   return ids.map((id) => results.get(id)!)
 }
 
-const STATUS_NAMES: Record<ConnectResult['status'], string> = {
-  connected: '已接入',
-  manual: '待完成',
-  skipped: '跳过',
-  denied: '被拒绝',
-  failed: '失败',
+const STATUS_KEYS: Record<
+  ConnectResult['status'],
+  | 'common.connect.status.connected'
+  | 'common.connect.status.manual'
+  | 'common.connect.status.skipped'
+  | 'common.connect.status.denied'
+  | 'common.connect.status.failed'
+> = {
+  connected: 'common.connect.status.connected',
+  manual: 'common.connect.status.manual',
+  skipped: 'common.connect.status.skipped',
+  denied: 'common.connect.status.denied',
+  failed: 'common.connect.status.failed',
 }
 
 // 结果的文字：按状态分组，一组一行，原因跟在平台名后面
-export function resultsText(results: ConnectResult[]): string {
+export function resultsText(results: ConnectResult[], locale: Locale = getLocale()): string {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const lines: string[] = []
-  for (const status of Object.keys(STATUS_NAMES) as ConnectResult['status'][]) {
+  for (const status of Object.keys(STATUS_KEYS) as ConnectResult['status'][]) {
     const group = results.filter((item) => item.status === status)
     if (!group.length) continue
     const names = group.map((item) => {
-      const detail = item.reason ?? (item.client?.name ? `客户端 ${plain(item.client.name)}` : '')
-      return detail ? `${PLATFORMS[item.id].name}（${detail}）` : PLATFORMS[item.id].name
+      const detail =
+        item.reason ??
+        (item.client?.name
+          ? tr('common.connect.resultClient', { name: plain(item.client.name) })
+          : '')
+      return detail
+        ? tr('common.connect.resultWithDetail', { name: PLATFORMS[item.id].name, detail })
+        : PLATFORMS[item.id].name
     })
-    lines.push(`${STATUS_NAMES[status]}：${names.join('、')}`)
+    lines.push(
+      tr('common.connect.resultLine', { status: tr(STATUS_KEYS[status]), names: names.join(sep) }),
+    )
   }
   return lines.join('\n')
 }
@@ -204,17 +256,20 @@ export async function pluginSteps(
   ids: string[],
   { env, cwd, url }: { env: Env; cwd: string; url?: string },
 ): Promise<string> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const blocks: string[] = []
   for (const id of ids) {
     const platform = PLATFORMS[id]
+    const guide = getPlatformInstallGuide(id, locale)
     const [status, presence] = await Promise.all([
       platform.status({ env, cwd }).catch(() => ({ plugin: null })),
       detectPlatformPresence(id, env),
     ])
 
-    let where = platform.install.where ?? '在终端里'
-    let commands = [...platform.install.commands]
-    let after = platform.install.after
+    let where = guide.where ?? tr('common.connect.defaultWhere')
+    let commands = [...guide.commands]
+    let after = guide.after
 
     if (id === 'dsh') {
       const [existing, installed] = await Promise.all([
@@ -231,10 +286,9 @@ export async function pluginSteps(
         )
       }
       if (hasDesktop && !presence.hasCli) {
-        where =
-          '先在 DeepSeek Harness 桌面端菜单点击「Manage dsh Command…」安装命令，退出桌面端后在终端里'
+        where = tr('common.connect.dshWhereInstallCmd')
       } else if (missing.includes('desktop')) {
-        where = '先退出 DeepSeek Harness 桌面端后在终端里'
+        where = tr('common.connect.dshWhereQuitDesktop')
       }
     } else {
       if (status.plugin === true) continue
@@ -244,8 +298,8 @@ export async function pluginSteps(
       commands = commands.filter((cmd) => cmd !== 'opencode')
       if (!commands.length) {
         const lines = [platform.name]
-        if (!platform.setup && url) lines.push(`  服务地址填：${url}`)
-        lines.push(`  然后：${after}`)
+        if (!platform.setup && url) lines.push(tr('common.connect.stepServerUrl', { url }))
+        lines.push(tr('common.connect.stepAfter', { after }))
         blocks.push(lines.join('\n'))
         continue
       }
@@ -259,8 +313,8 @@ export async function pluginSteps(
       if (presence.cmdSource === 'embedded' && !presence.surfaces.includes('cli')) {
         where =
           presence.embeddedSurface === 'ide'
-            ? '在终端里（使用 IDE 扩展内置 CLI）'
-            : '在终端里（使用桌面端内置 CLI）'
+            ? tr('common.connect.codexWhereIde')
+            : tr('common.connect.codexWhereDesktop')
       }
     }
 
@@ -274,15 +328,18 @@ export async function pluginSteps(
           'zcode plugins install kioku@kioku',
           'zcode plugins enable kioku@kioku',
         ]
-        after = `纯桌面端也可在 ZCode 插件市场添加本地路径 ${safePath} 安装并启用 kioku@kioku；${after}`
+        after = tr('common.connect.zcodeDesktopAfter', { path: safePath, after })
       }
     }
 
-    const lines = [`${platform.name}（${where}运行）`, ...commands.map((line) => `  ${line}`)]
-    if (!platform.setup && url) lines.push(`  服务地址填：${url}`)
-    lines.push(`  然后：${after}`)
+    const lines = [
+      tr('common.connect.stepHeader', { name: platform.name, where }),
+      ...commands.map((line) => `  ${line}`),
+    ]
+    if (!platform.setup && url) lines.push(tr('common.connect.stepServerUrl', { url }))
+    lines.push(tr('common.connect.stepAfter', { after }))
     blocks.push(lines.join('\n'))
   }
   if (!blocks.length) return ''
-  return `接下来自己装插件，装好之后再运行 kioku 看状态：\n\n${blocks.join('\n\n')}`
+  return `${tr('common.connect.pluginStepsHeader')}\n\n${blocks.join('\n\n')}`
 }

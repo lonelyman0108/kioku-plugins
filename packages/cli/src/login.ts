@@ -10,24 +10,24 @@ import { assertServerSupported } from './api.ts'
 import { ensureNoConflicts } from './conflicts.ts'
 import { configure, orphanHint } from './connect.ts'
 import { KiokuFailure, UsageError, fetchFailure, isRedirect, plain, redirectError } from './core.ts'
+import {
+  acceptLanguageHeader,
+  getLocale,
+  resolveCliLocale,
+  tFor,
+  type Locale,
+} from './i18n/index.ts'
 import { readCliPreferences, rememberServerUrl } from './identity.ts'
 import { platformNames, PLATFORMS } from './platforms.ts'
 import { startDeviceAuthWait, type DeviceWaitHandle } from './prompts.ts'
 import { resolveServerUrl } from './target.ts'
 import type { Env, Reader, Writer } from './types.ts'
 
-export const LOGIN_USAGE = `用法：kioku login <平台> [--server-url <地址>] [--no-browser] [--remove-conflicts]
+export function getLoginUsage(locale: Locale = getLocale()): string {
+  return tFor(locale)('common.login.usage', { platforms: platformNames(locale) })
+}
 
-用浏览器授权给这个平台签发一个访问密钥并配好，不用手动复制：终端显示一个确认码，
-在 Kioku 管理界面的确认页输入它，选好场域、环境与权限后确认。
-
-  <平台>               ${platformNames()}
-  --server-url <地址>  Kioku 的服务地址，例如 https://kioku.example.com（也可以用 KIOKU_SERVER_URL；配过的沿用上次的）
-  --no-browser         不自动打开浏览器，只显示地址
-  --remove-conflicts   先卸载平台上已有的冲突记忆工具（Lore 及常见记忆 MCP）再继续
-
-只在自己刚运行了这条命令时确认：确认之后，这台机器会拿到一个能按所选权限读写记忆的访问密钥。
-`
+export const LOGIN_USAGE = getLoginUsage('zh-CN')
 
 const TIMEOUT = 8000
 // 连着这么多次没得到回答（连不上、服务端 5xx）才放弃：等确认的这几分钟里抖一下不算失败
@@ -42,16 +42,14 @@ const MAX_INTERVAL = 60
 // 地址返回了跳转：配置的问题，重试没有用
 class Redirected extends KiokuFailure {}
 
-// 取走访问密钥这一步之后出的问题：访问密钥可能已经签发、却没有落到这台机器上
-const ORPHAN_HINT =
-  '如果确认页上已经点了确认，可能已经签发了一个没被取走的访问密钥：到管理界面的「设置 → 终端与密钥」吊销它，再重新运行'
-
 async function post(
   url: string,
   path: string,
   body: unknown,
   signal?: AbortSignal,
+  locale: Locale = getLocale(),
 ): Promise<{ status: number; data: Record<string, unknown> | null }> {
+  const tr = tFor(locale)
   let res: Response
   let data: Record<string, unknown> | null
   const combined = signal
@@ -60,7 +58,7 @@ async function post(
   try {
     res = await fetch(`${url}${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...acceptLanguageHeader(locale) },
       body: JSON.stringify(body),
       // 不跟着跳转走：设备码只发给配置的地址
       redirect: 'manual',
@@ -68,11 +66,11 @@ async function post(
     })
     data = (await res.json().catch(() => null)) as Record<string, unknown> | null
   } catch (err) {
-    if (signal?.aborted) throw new KiokuFailure('已取消')
-    throw new KiokuFailure(fetchFailure(err, TIMEOUT))
+    if (signal?.aborted) throw new KiokuFailure(tr('common.secret.cancelled'))
+    throw new KiokuFailure(fetchFailure(err, TIMEOUT, locale))
   }
   if (isRedirect(res.status)) {
-    throw new Redirected(redirectError(res.status, res.headers.get('location'), url))
+    throw new Redirected(redirectError(res.status, res.headers.get('location'), url, locale))
   }
   return { status: res.status, data }
 }
@@ -112,27 +110,35 @@ export async function requestGrant(
     platforms?: Array<{ runtimeFamily: string }>
     clientName?: string
   },
+  locale: Locale = getLocale(),
 ): Promise<DeviceGrant> {
-  await assertServerSupported(url)
+  const tr = tFor(locale)
+  await assertServerSupported(url, locale)
   const { clientName, ...rest } = body
-  const { status, data } = await post(url, '/v1/device/authorize', {
-    ...rest,
-    ...(clientName ? { clientName } : {}),
-  })
+  const { status, data } = await post(
+    url,
+    '/v1/device/authorize',
+    {
+      ...rest,
+      ...(clientName ? { clientName } : {}),
+    },
+    undefined,
+    locale,
+  )
   if (status === 400 && Array.isArray(body.platforms) && legacyRejection(data)) {
-    throw new LegacyServer('服务端版本较旧，需要逐个确认')
+    throw new LegacyServer(tr('common.login.legacyServer'))
   }
   if (status === 400) {
     const reason = typeof data?.error === 'string' ? plain(data.error) : ''
-    throw new KiokuFailure(`Kioku 拒绝了这次申请${reason ? `：${reason}` : ''}`)
-  }
-  if (status === 404) {
     throw new KiokuFailure(
-      '这个 Kioku 还不支持浏览器授权：升级服务端，或者用 kioku setup 手动填访问密钥',
+      reason ? tr('common.login.rejectedWithReason', { reason }) : tr('common.login.rejected'),
     )
   }
-  if (status === 429) throw new KiokuFailure('待确认的申请太多，稍后再试')
-  if (status !== 201) throw new KiokuFailure(`Kioku 返回 HTTP ${status}`)
+  if (status === 404) {
+    throw new KiokuFailure(tr('common.login.unsupportedByServer'))
+  }
+  if (status === 429) throw new KiokuFailure(tr('common.login.tooManyPending'))
+  if (status !== 201) throw new KiokuFailure(tr('common.api.httpStatus', { status }))
   if (
     typeof data?.deviceCode !== 'string' ||
     !data.deviceCode ||
@@ -140,7 +146,7 @@ export async function requestGrant(
     typeof data.verificationPath !== 'string' ||
     !VERIFICATION_PATH.test(data.verificationPath)
   ) {
-    throw new KiokuFailure('Kioku 的响应格式不对')
+    throw new KiokuFailure(tr('common.api.invalidResponse'))
   }
   return {
     deviceCode: data.deviceCode,
@@ -155,17 +161,20 @@ export interface WaitTimingOptions {
   sleep?: (ms: number) => Promise<void>
   now?: () => number
   signal?: AbortSignal
+  locale?: Locale
 }
 
 function abortableSleep(
   ms: number,
   sleep: (ms: number) => Promise<void>,
   signal?: AbortSignal,
+  locale: Locale = getLocale(),
 ): Promise<void> {
+  const cancelled = tFor(locale)('common.secret.cancelled')
   if (!signal) return sleep(ms)
-  if (signal.aborted) return Promise.reject(new KiokuFailure('已取消'))
+  if (signal.aborted) return Promise.reject(new KiokuFailure(cancelled))
   return new Promise<void>((resolve, reject) => {
-    const onAbort = () => reject(new KiokuFailure('已取消'))
+    const onAbort = () => reject(new KiokuFailure(cancelled))
     signal.addEventListener('abort', onAbort, { once: true })
     sleep(ms).then(
       () => {
@@ -189,24 +198,29 @@ async function waitForApproval(
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now = () => performance.now(),
     signal,
+    locale = getLocale(),
   }: WaitTimingOptions = {},
 ): Promise<Record<string, unknown>> {
+  const tr = tFor(locale)
+  const hint = tr('common.login.orphanHint')
   const deadline = now() + grant.expiresIn * 1000
   let interval = grant.interval * 1000
   let failures = 0
   // 有过没得到回答的轮询：那一次服务端可能已经把访问密钥签出来了
   let missed = false
   while (now() < deadline) {
-    if (signal?.aborted) throw new KiokuFailure('已取消')
-    await abortableSleep(interval, sleep, signal)
+    if (signal?.aborted) throw new KiokuFailure(tr('common.secret.cancelled'))
+    await abortableSleep(interval, sleep, signal, locale)
     let answer: { status: number; data: Record<string, unknown> | null }
     try {
-      answer = await post(url, '/v1/device/token', { deviceCode: grant.deviceCode }, signal)
+      answer = await post(url, '/v1/device/token', { deviceCode: grant.deviceCode }, signal, locale)
     } catch (err) {
       if (err instanceof Redirected || signal?.aborted) throw err
       missed = true
       if (++failures >= MAX_FAILURES) {
-        throw new KiokuFailure(`${(err as Error).message}。${ORPHAN_HINT}`)
+        throw new KiokuFailure(
+          tr('common.login.withHint', { message: (err as Error).message, hint }),
+        )
       }
       continue
     }
@@ -220,24 +234,27 @@ async function waitForApproval(
     if (status >= 500) {
       missed = true
       if (++failures >= MAX_FAILURES) {
-        throw new KiokuFailure(`Kioku 返回 HTTP ${status}。${ORPHAN_HINT}`)
+        throw new KiokuFailure(
+          tr('common.login.withHint', {
+            message: tr('common.api.httpStatus', { status }),
+            hint,
+          }),
+        )
       }
       continue
     }
-    if (status !== 200) throw new KiokuFailure(`Kioku 返回 HTTP ${status}`)
+    if (status !== 200) throw new KiokuFailure(tr('common.api.httpStatus', { status }))
     failures = 0
     if (data?.status === 'pending') continue
     if (data?.status === 'denied') {
-      throw new KiokuFailure('申请被拒绝了，或者确认之后确认人的权限变了：没有签发访问密钥')
+      throw new KiokuFailure(tr('common.login.denied'))
     }
     if (data?.status === 'approved') return data
     if (data?.status === 'expired') break
-    throw new KiokuFailure('Kioku 的响应格式不对')
+    throw new KiokuFailure(tr('common.api.invalidResponse'))
   }
   throw new KiokuFailure(
-    missed
-      ? `申请已经不在了，没有取到访问密钥。${ORPHAN_HINT}`
-      : '申请过期了，没有等到确认：重新运行 kioku login',
+    missed ? tr('common.login.expiredAfterMissed', { hint }) : tr('common.login.expired'),
   )
 }
 
@@ -247,8 +264,11 @@ export async function waitForKey(
   grant: Pick<DeviceGrant, 'deviceCode' | 'expiresIn' | 'interval'>,
   options?: WaitTimingOptions,
 ): Promise<{ key: string; client: { name?: string; slug?: string } }> {
+  const locale = options?.locale ?? getLocale()
   const data = await waitForApproval(url, grant, options)
-  if (typeof data.key !== 'string' || !data.key) throw new KiokuFailure('Kioku 的响应格式不对')
+  if (typeof data.key !== 'string' || !data.key) {
+    throw new KiokuFailure(tFor(locale)('common.api.invalidResponse'))
+  }
   return {
     key: data.key,
     client: (data.client as { name?: string; slug?: string } | undefined) ?? {},
@@ -274,9 +294,17 @@ export async function waitForKeys(
   families: string[],
   options?: WaitTimingOptions,
 ): Promise<MultiKeyItem[]> {
+  const locale = options?.locale ?? getLocale()
+  const tr = tFor(locale)
   const data = await waitForApproval(url, grant, options)
   // 已经确认了：响应读不懂时，服务端可能已经签发了几个没人拿着的访问密钥
-  const malformed = () => new KiokuFailure(`Kioku 的响应格式不对。${ORPHAN_HINT}`)
+  const malformed = () =>
+    new KiokuFailure(
+      tr('common.login.withHint', {
+        message: tr('common.api.invalidResponse'),
+        hint: tr('common.login.orphanHint'),
+      }),
+    )
   if (!Array.isArray(data.keys)) throw malformed()
   const byFamily = new Map<string, MultiKeyItem>()
   for (const rawItem of data.keys) {
@@ -344,6 +372,7 @@ export type DeviceAuthPrompt = (params: {
 export interface DeviceLoginOptions extends WaitTimingOptions {
   out: Writer & { isTTY?: boolean; columns?: number }
   stdin?: Reader
+  env?: Env
   open?: (url: string) => void
   browser?: boolean
   clientName?: string
@@ -356,21 +385,25 @@ async function beginAuthWait(
   {
     out,
     stdin,
+    env,
     open,
     browser,
     interactive,
     authPrompt,
     sleep,
     now,
+    locale,
   }: {
     out: Writer & { isTTY?: boolean; columns?: number }
     stdin: Reader
+    env?: Env
     open: (url: string) => void
     browser: boolean
     interactive?: boolean
     authPrompt?: DeviceAuthPrompt
     sleep?: (ms: number) => Promise<void>
     now?: () => number
+    locale?: Locale
   },
   onCancel: () => void,
 ): Promise<DeviceWaitHandle> {
@@ -390,6 +423,8 @@ async function beginAuthWait(
     expiresIn: grant.expiresIn,
     out,
     stdin,
+    ...(env ? { env } : {}),
+    ...(locale ? { locale } : {}),
     open,
     browser,
     interactive: interactive ?? (sleep || now ? false : undefined),
@@ -403,6 +438,7 @@ export async function deviceLogin(
   {
     out,
     stdin = process.stdin,
+    env,
     open = openBrowser,
     browser = true,
     clientName = hostname(),
@@ -410,19 +446,36 @@ export async function deviceLogin(
     now,
     interactive,
     authPrompt,
+    locale: explicitLocale,
   }: DeviceLoginOptions,
 ): Promise<string> {
-  const grant = await requestGrant(url, { runtimeFamily, clientName: machineName(clientName) })
+  const locale = explicitLocale ?? (env ? resolveCliLocale(env) : getLocale())
+  const tr = tFor(locale)
+  const grant = await requestGrant(
+    url,
+    { runtimeFamily, clientName: machineName(clientName) },
+    locale,
+  )
   const controller = new AbortController()
   const waitUi = await beginAuthWait(
     grant,
-    { out, stdin, open, browser, interactive, authPrompt, sleep, now },
+    { out, stdin, env, open, browser, interactive, authPrompt, sleep, now, locale },
     () => controller.abort(),
   )
   try {
-    const { key, client } = await waitForKey(url, grant, { sleep, now, signal: controller.signal })
+    const { key, client } = await waitForKey(url, grant, {
+      sleep,
+      now,
+      signal: controller.signal,
+      locale,
+    })
     waitUi.stop()
-    out.write(`✓ 已确认：客户端 ${plain(client.name ?? '')}（${plain(client.slug ?? '')}）\n`)
+    out.write(
+      `${tr('common.login.approvedClient', {
+        name: plain(client.name ?? ''),
+        slug: plain(client.slug ?? ''),
+      })}\n`,
+    )
     return key
   } catch (err) {
     waitUi.stop()
@@ -437,6 +490,7 @@ export async function deviceLoginMany(
   {
     out,
     stdin = process.stdin,
+    env,
     open = openBrowser,
     browser = true,
     clientName = hostname(),
@@ -444,20 +498,27 @@ export async function deviceLoginMany(
     now,
     interactive,
     authPrompt,
+    locale: explicitLocale,
   }: DeviceLoginOptions,
 ): Promise<MultiKeyItem[]> {
+  const locale = explicitLocale ?? (env ? resolveCliLocale(env) : getLocale())
+  const tr = tFor(locale)
   const families = [...new Set(runtimeFamilies)]
   if (!families.length || families.length > MAX_PLATFORMS) {
-    throw new KiokuFailure(`一次申请 1 到 ${MAX_PLATFORMS} 个平台`)
+    throw new KiokuFailure(tr('common.login.batchLimit', { max: MAX_PLATFORMS }))
   }
-  const grant = await requestGrant(url, {
-    platforms: families.map((runtimeFamily) => ({ runtimeFamily })),
-    clientName: machineName(clientName),
-  })
+  const grant = await requestGrant(
+    url,
+    {
+      platforms: families.map((runtimeFamily) => ({ runtimeFamily })),
+      clientName: machineName(clientName),
+    },
+    locale,
+  )
   const controller = new AbortController()
   const waitUi = await beginAuthWait(
     grant,
-    { out, stdin, open, browser, interactive, authPrompt, sleep, now },
+    { out, stdin, env, open, browser, interactive, authPrompt, sleep, now, locale },
     () => controller.abort(),
   )
   try {
@@ -465,11 +526,16 @@ export async function deviceLoginMany(
       sleep,
       now,
       signal: controller.signal,
+      locale,
     })
     waitUi.stop()
     // 确认了也可能一个都没签发：取走时照签发规则再核对，全都没过（例如确认人已停用）
     const issued = results.filter((item) => item.status === 'issued').length
-    out.write(issued ? `✓ 已确认，签发了 ${issued} 个访问密钥\n` : '✗ 已确认，但没有签发访问密钥\n')
+    out.write(
+      issued
+        ? `${tr('common.login.approvedMany', { count: issued })}\n`
+        : `${tr('common.login.approvedNone')}\n`,
+    )
     return results
   } catch (err) {
     waitUi.stop()
@@ -477,12 +543,16 @@ export async function deviceLoginMany(
   }
 }
 
-export function parseLoginArgs(argv: string[]): {
+export function parseLoginArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   serverUrl: string | undefined
   browser: boolean
   removeConflicts: boolean
   platform: string
 } {
+  const tr = tFor(locale)
   const options: { serverUrl: string | undefined; browser: boolean; removeConflicts: boolean } = {
     serverUrl: undefined,
     browser: true,
@@ -495,18 +565,21 @@ export function parseLoginArgs(argv: string[]): {
     else if (arg === '--remove-conflicts') options.removeConflicts = true
     else if (arg === '--server-url') {
       options.serverUrl = argv[++i]
-      if (!options.serverUrl) throw new UsageError('--server-url 后面要写地址')
-    } else if (arg.startsWith('-')) throw new UsageError(`不认识的选项 ${arg}`)
+      if (!options.serverUrl) throw new UsageError(tr('common.setup.missingServerUrlValue'))
+    } else if (arg.startsWith('-')) throw new UsageError(tr('common.clean.unknownOption', { arg }))
     else names.push(arg)
   }
-  if (names.length !== 1) throw new UsageError('要写一个平台')
+  if (names.length !== 1) throw new UsageError(tr('common.setup.needOnePlatform'))
   if (!Object.hasOwn(PLATFORMS, names[0])) {
-    throw new UsageError(`不认识的平台 ${names[0]}，可以用的：${platformNames()}`)
+    throw new UsageError(
+      tr('common.clean.unknownPlatform', {
+        platform: names[0],
+        platforms: platformNames(locale),
+      }),
+    )
   }
   if (!PLATFORMS[names[0]].setup) {
-    throw new UsageError(
-      `${PLATFORMS[names[0]].name} 的访问密钥在它自己的插件配置里填，不走 kioku login`,
-    )
+    throw new UsageError(tr('common.login.pluginManagedKey', { name: PLATFORMS[names[0]].name }))
   }
   return { ...options, platform: names[0] }
 }
@@ -533,7 +606,9 @@ export async function login(
     clientName?: string
   } = {},
 ): Promise<number> {
-  const options = parseLoginArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseLoginArgs(argv, locale)
   const platform = PLATFORMS[options.platform]
   const saved = await Promise.resolve(platform.readConfig?.(env)).catch(() => null)
   const prefs = saved?.url ? null : await readCliPreferences(env).catch(() => null)
@@ -541,6 +616,7 @@ export async function login(
     options,
     env,
     saved ?? (prefs?.serverUrl ? { url: prefs.serverUrl } : null),
+    locale,
   )
   // 申请之前先看这个平台的配置写不写得进去、有没有冲突：访问密钥只在签发时给一次
   await platform.preflight?.({ env, cwd })
@@ -554,7 +630,17 @@ export async function login(
   if (conflictStatus === 'cancelled') return 0
   const key = await deviceLogin(
     { url, runtimeFamily: platform.runtimeFamily },
-    { out, open, browser: options.browser, sleep, now, ...(clientName ? { clientName } : {}) },
+    {
+      out,
+      stdin,
+      env,
+      open,
+      browser: options.browser,
+      sleep,
+      now,
+      locale,
+      ...(clientName ? { clientName } : {}),
+    },
   )
   // 拿到的访问密钥交给这个平台的 setup：核对、写文件都照它的规矩
   try {
@@ -564,6 +650,11 @@ export async function login(
   } catch (err) {
     if (!(err instanceof KiokuFailure)) throw err
     // 访问密钥已经签发、却没有写下来：说清楚，别让它悄悄留着
-    throw new KiokuFailure(`${err.message}。${orphanHint()}`)
+    throw new KiokuFailure(
+      tr('common.login.withHint', {
+        message: err.message,
+        hint: orphanHint(null, locale),
+      }),
+    )
   }
 }

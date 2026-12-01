@@ -9,6 +9,13 @@ import { join, resolve } from 'node:path'
 
 import { probeServer, type ServerProbe } from './api.ts'
 import { KiokuFailure, capture, errorKind, plain } from './core.ts'
+import {
+  acceptLanguageHeader,
+  getLocale,
+  resolveCliLocale,
+  tFor,
+  type Locale,
+} from './i18n/index.ts'
 import type { Env } from './types.ts'
 
 const REPO = 'lonelyman0108/kioku'
@@ -31,7 +38,9 @@ export interface ReleaseInfo {
 // 返回 { ref, imageTag, release, problem? }
 export async function latestRelease({
   fetchImpl = fetch,
-}: { fetchImpl?: typeof fetch } = {}): Promise<ReleaseInfo> {
+  locale = getLocale(),
+}: { fetchImpl?: typeof fetch; locale?: Locale } = {}): Promise<ReleaseInfo> {
+  const tr = tFor(locale)
   let problem: string
   try {
     const res = await fetchImpl(LATEST_RELEASE_URL, {
@@ -44,19 +53,22 @@ export async function latestRelease({
     const tag = typeof data?.tag_name === 'string' ? data.tag_name : ''
     const match = /^v?(\d+\.\d+\.\d+)$/.exec(tag)
     if (match) return { ref: tag, imageTag: match[1], release: true }
-    problem = res.ok ? '版本号认不出' : `HTTP ${res.status}`
+    problem = res.ok ? tr('common.local.unrecognizedVersion') : `HTTP ${res.status}`
   } catch (err) {
-    problem = networkReason(err)
+    problem = networkReason(err, locale)
   }
   return { ref: 'main', imageTag: 'edge', release: false, problem }
 }
 
 // fetch 失败的原因：超时、错误码，或者笼统的网络错误
-function networkReason(err: unknown): string {
+function networkReason(err: unknown, locale: Locale = getLocale()): string {
+  const tr = tFor(locale)
   const e = err as { name?: string; cause?: { code?: unknown } } | null
   const code = e?.cause?.code
-  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return '超时'
-  return typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : '网络错误'
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return tr('common.local.timeout')
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code)
+    ? code
+    : tr('common.local.networkError')
 }
 
 export const LOCAL_PORT = 18920
@@ -119,10 +131,11 @@ export function envValue(text: string, name: string): string | null {
 }
 
 // .env 里 KIOKU_TAG 上面的说明
-function tagNote(imageTag: string): string {
+function tagNote(imageTag: string, locale: Locale = getLocale()): string {
+  const tr = tFor(locale)
   return imageTag === 'edge'
-    ? '# 没取到最新的正式版，用的是 main 上最新的提交（edge），不保证稳定；改成版本号（如 0.1.0）固定下来'
-    : `# 固定在 ${imageTag}（生成时的最新正式版）。升级时改这里，再 docker compose pull && docker compose up -d`
+    ? tr('common.local.tagNoteEdge')
+    : tr('common.local.tagNoteRelease', { imageTag })
 }
 
 // 写 .env：只给本人读写，已有的不覆盖。imageTag 给了时 KIOKU_TAG 写成它，上面加一行说明。
@@ -130,12 +143,19 @@ function tagNote(imageTag: string): string {
 export async function writeEnvFile(
   dir: string,
   template: string,
-  { random, imageTag }: { random?: typeof randomBytes; imageTag?: string } = {},
+  {
+    random,
+    imageTag,
+    locale = getLocale(),
+  }: { random?: typeof randomBytes; imageTag?: string; locale?: Locale } = {},
 ): Promise<{ written: boolean; file: string; setupCode: string | null }> {
+  const tr = tFor(locale)
   const file = join(dir, '.env')
   const existing = await readFile(file, 'utf8').catch((err: unknown) => {
     if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
-    throw new KiokuFailure(`无法读取 ${plain(file)}（${errorKind(err)}）`)
+    throw new KiokuFailure(
+      tr('common.files.readFailed', { file: plain(file), kind: errorKind(err, locale) }),
+    )
   })
   if (existing !== null) {
     return { written: false, file, setupCode: envValue(existing, 'KIOKU_SETUP_CODE') || null }
@@ -146,7 +166,7 @@ export async function writeEnvFile(
     ...LOCAL_SETTINGS,
     ...(imageTag ? { KIOKU_TAG: imageTag } : {}),
   })
-  if (imageTag) body = body.replace(/^KIOKU_TAG=/m, `${tagNote(imageTag)}\nKIOKU_TAG=`)
+  if (imageTag) body = body.replace(/^KIOKU_TAG=/m, `${tagNote(imageTag, locale)}\nKIOKU_TAG=`)
   try {
     // wx：写的这一刻别人刚建了也不覆盖
     await writeFile(file, body, { mode: 0o600, flag: 'wx' })
@@ -155,15 +175,19 @@ export async function writeEnvFile(
     if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
       const info = await lstat(file).catch(() => null)
       if (!info || info.isSymbolicLink() || !info.isFile()) {
-        throw new KiokuFailure(`无法写入 ${plain(file)}（目标已存在且不可读取）`)
+        throw new KiokuFailure(tr('common.local.targetExistsUnreadable', { file: plain(file) }))
       }
       const retried = await readFile(file, 'utf8').catch((readErr: unknown) => {
-        throw new KiokuFailure(`无法读取 ${plain(file)}（${errorKind(readErr)}）`)
+        throw new KiokuFailure(
+          tr('common.files.readFailed', { file: plain(file), kind: errorKind(readErr, locale) }),
+        )
       })
       return { written: false, file, setupCode: envValue(retried, 'KIOKU_SETUP_CODE') || null }
     }
     await rm(file, { force: true }).catch(() => {})
-    throw new KiokuFailure(`无法写入 ${plain(file)}（${errorKind(err)}）`)
+    throw new KiokuFailure(
+      tr('common.files.writeFailed', { file: plain(file), kind: errorKind(err, locale) }),
+    )
   }
   return { written: true, file, setupCode: secrets.KIOKU_SETUP_CODE }
 }
@@ -172,8 +196,9 @@ export async function writeEnvFile(
 export async function download(
   url: string,
   file: string,
-  { fetchImpl = fetch }: { fetchImpl?: typeof fetch } = {},
+  { fetchImpl = fetch, locale = getLocale() }: { fetchImpl?: typeof fetch; locale?: Locale } = {},
 ): Promise<'kept' | 'downloaded'> {
+  const tr = tFor(locale)
   if (
     await readFile(file).then(
       () => true,
@@ -185,17 +210,25 @@ export async function download(
   let text: string
   try {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(20_000) })
-    if (!res.ok) throw new KiokuFailure(`下载 ${url} 失败（HTTP ${res.status}）`)
+    if (!res.ok) {
+      throw new KiokuFailure(
+        tr('common.local.downloadFailed', { url, reason: `HTTP ${res.status}` }),
+      )
+    }
     text = await res.text()
   } catch (err) {
     if (err instanceof KiokuFailure) throw err
-    throw new KiokuFailure(`下载 ${url} 失败（${networkReason(err)}）`)
+    throw new KiokuFailure(
+      tr('common.local.downloadFailed', { url, reason: networkReason(err, locale) }),
+    )
   }
   try {
     await writeFile(file, text, { flag: 'wx' })
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') return 'kept'
-    throw new KiokuFailure(`无法写入 ${plain(file)}（${errorKind(err)}）`)
+    throw new KiokuFailure(
+      tr('common.files.writeFailed', { file: plain(file), kind: errorKind(err, locale) }),
+    )
   }
   return 'downloaded'
 }
@@ -221,15 +254,22 @@ export function manualDownload(dir: string, ref = 'main', platform = process.pla
 export async function prepareDir(
   dir: string,
   release: ReleaseInfo,
-  { fetchImpl, random }: { fetchImpl?: typeof fetch; random?: typeof randomBytes } = {},
+  {
+    fetchImpl,
+    random,
+    locale = getLocale(),
+  }: { fetchImpl?: typeof fetch; random?: typeof randomBytes; locale?: Locale } = {},
 ) {
+  const tr = tFor(locale)
   try {
     await mkdir(dir, { recursive: true })
   } catch (err) {
-    throw new KiokuFailure(`无法创建目录 ${plain(dir)}（${errorKind(err)}）`)
+    throw new KiokuFailure(
+      tr('common.local.mkdirFailed', { dir: plain(dir), kind: errorKind(err, locale) }),
+    )
   }
   const fetchFile = (name: string, file: string) =>
-    download(rawUrl(release.ref, name), file, { fetchImpl })
+    download(rawUrl(release.ref, name), file, { fetchImpl, locale })
   const compose = await fetchFile('compose.yaml', join(dir, 'compose.yaml'))
   const example = await fetchFile('.env.example', join(dir, '.env.example'))
   const examplePath = join(dir, '.env.example')
@@ -237,9 +277,11 @@ export async function prepareDir(
   try {
     template = await readFile(examplePath, 'utf8')
   } catch (err) {
-    throw new KiokuFailure(`无法读取 ${plain(examplePath)}（${errorKind(err)}）`)
+    throw new KiokuFailure(
+      tr('common.files.readFailed', { file: plain(examplePath), kind: errorKind(err, locale) }),
+    )
   }
-  const env = await writeEnvFile(dir, template, { random, imageTag: release.imageTag })
+  const env = await writeEnvFile(dir, template, { random, imageTag: release.imageTag, locale })
   return { files: { compose, example }, env }
 }
 
@@ -295,16 +337,17 @@ export async function portBusy(port: number, host = '127.0.0.1'): Promise<boolea
 
 // docker compose up -d：用这个目录的 compose.yaml 与 .env。失败时抛 KiokuFailure，输出只取最后几行
 export async function composeUp(dir: string, env: Env): Promise<void> {
+  const tr = tFor(resolveCliLocale(env))
   const result = await capture(
     'docker',
     ['compose', '-f', join(dir, 'compose.yaml'), '--project-directory', dir, 'up', '-d'],
     env,
     { timeout: 30 * 60_000 },
   )
-  if (!result.found) throw new KiokuFailure('没有找到 docker 命令')
+  if (!result.found) throw new KiokuFailure(tr('common.local.dockerNotFound'))
   if (!result.ok) {
     const tail = plain(result.output.trim().split(/\r?\n/).slice(-5).join('\n'))
-    throw new KiokuFailure(`docker compose up 没有成功：\n${tail}`)
+    throw new KiokuFailure(tr('common.local.composeUpFailed', { tail }))
   }
 }
 
@@ -361,9 +404,10 @@ export async function waitUntil(
 }
 
 // /v1/health 回 200
-export async function healthy(url: string): Promise<boolean> {
+export async function healthy(url: string, locale: Locale = getLocale()): Promise<boolean> {
   try {
     const res = await fetch(`${url}/v1/health`, {
+      headers: { ...acceptLanguageHeader(locale) },
       redirect: 'manual',
       signal: AbortSignal.timeout(3000),
     })
@@ -373,14 +417,15 @@ export async function healthy(url: string): Promise<boolean> {
   }
 }
 
-export function probeLocalHealth(url: string): Promise<ServerProbe> {
-  return probeServer(url)
+export function probeLocalHealth(url: string, locale: Locale = getLocale()): Promise<ServerProbe> {
+  return probeServer(url, locale)
 }
 
 // 第一个管理员建好了没有（/v1/setup/status 的 needsSetup 变成 false）
-export async function setupDone(url: string): Promise<boolean> {
+export async function setupDone(url: string, locale: Locale = getLocale()): Promise<boolean> {
   try {
     const res = await fetch(`${url}/v1/setup/status`, {
+      headers: { ...acceptLanguageHeader(locale) },
       redirect: 'manual',
       signal: AbortSignal.timeout(3000),
     })
