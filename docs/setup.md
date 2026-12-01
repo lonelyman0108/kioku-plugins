@@ -9,7 +9,7 @@ Update this document in the same PR whenever repository or platform settings cha
 | Hosting | GitHub, public; license in `LICENSE` |
 | Merge strategy | Squash-only, defaulting commit title to PR title and body to PR description; delete branch automatically on merge |
 | Auto-merge | Enabled (`scripts/pr.sh` runs `gh pr merge --auto`) |
-| Actions token permissions | Read-only by default; release workflows explicitly declare `contents: write` (plus `packages: write` when pushing to GHCR) |
+| Actions token permissions | Read-only by default; `release.yml` explicitly declares `contents: write` and `id-token: write` (for npm OIDC Trusted Publishing); `edge.yml` separates `publish` (`id-token: write`) and `release` (`contents: write`) jobs |
 | Commit email | GitHub noreply address (configured in local `git config user.email`) with "Keep my email addresses private" enabled |
 
 One-time merge configuration:
@@ -51,9 +51,7 @@ JSON
 
 | Name | Scope | Purpose | Used In |
 |---|---|---|---|
-| — | — | No extra secrets required: releases and GHCR pushes use `github.token` | — |
-
-<!-- For Docker Hub publishing, add repository secrets `REGISTRY_USER` and `REGISTRY_TOKEN` and configure `IMAGE` in release.yml -->
+| — | — | No extra secrets required: GitHub Releases use `github.token` (`contents: write`) and npm publishing uses OIDC Trusted Publishing (`id-token: write`) | — |
 
 ## Runners
 
@@ -62,8 +60,8 @@ JSON
 | `ci.yml` | `ubuntu-24.04` | Required check `gate` |
 | `ci.yml` | `windows-2025` | `test-windows`: runs JS test suites on Windows (non-required) |
 | `e2e.yml` | `ubuntu-24.04`, `windows-2025` | Installs real platforms for end-to-end checks (non-required); runs on plugin/core/e2e PRs, Mondays, and manual dispatch |
-| `release.yml` | `ubuntu-24.04` | Publishes npm packages and creates the GitHub Release when a version tag is pushed |
-| `edge.yml` | `ubuntu-24.04` | Publishes the npm `edge` preview dist-tag and updates the rolling `edge` prerelease after `main` CI passes (or on manual dispatch) |
+| `release.yml` | `ubuntu-24.04` | Triggered on `v*` tag push; publishes npm packages via OIDC (`scripts/ci/publish-npm.sh`) and creates the GitHub Release (`scripts/ci/release-page.sh`) |
+| `edge.yml` | `ubuntu-24.04` | Triggered after `main` CI passes (or on manual dispatch): `publish` (`id-token: write`) publishes the npm `edge` dist-tag via OIDC, then `release` (`contents: write`) runs `scripts/ci/edge-release.sh` to update the rolling `edge` Pre-release and `refs/tags/edge` |
 
 ## Local Credentials
 
@@ -73,22 +71,25 @@ JSON
 
 ## Deployment Targets
 
-<!-- Hosts, registries, store listings, or pinned release locations -->
+| Target | Location | Notes |
+|---|---|---|
+| npm Registry (`@kioku-memory`) | `@kioku-memory/cli`, `@kioku-memory/openclaw`, `@kioku-memory/plugin-opencode` | Published via OIDC Trusted Publishing (`latest` from `release.yml`, `edge` from `edge.yml`) |
+| GitHub Releases | `https://github.com/lonelyman0108/kioku-plugins/releases` | Versioned releases from `release.yml` (`v*` tags) and rolling `edge` Pre-release from `edge.yml` (`refs/tags/edge`) |
+| Repository-installed plugins | This repository's `main` branch | Claude Code, Codex, Gemini CLI, Antigravity, pi, Hermes, DeepSeek Harness, and ZCode plugins install directly from GitHub |
 
 ## External Dependency Expirations
 
-<!-- Expiration dates and renewal procedures for tokens, certificates, or domains; write "None" if none -->
+None — npm publishing uses OIDC Trusted Publishing without long-lived tokens; GitHub Actions uses `github.token`.
 
 ## Rebuild Steps
 
 1. Restore the repository from backup or any clone and push to the new remote.
-2. Re-apply the repository settings, rulesets, and secrets documented above.
+2. Re-apply the repository settings, rulesets, and npm Trusted Publishers documented in this file.
 3. Clone the repository and run `scripts/bootstrap.sh`, followed by `scripts/check.sh`.
 
 ## Drill Log
 
-| Date | Scope | Outcome |
-|---|---|---|
+No rebuild drills recorded yet. After running a recovery or repository rebuild drill, append a dated entry here (`YYYY-MM-DD` / scope / result).
 
 ## npm Publishing
 

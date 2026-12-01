@@ -5,11 +5,12 @@ Connects Antigravity to Kioku long-term memory:
 - `SessionStart`: injects startup boot context (`injectSteps.systemMessage`).
 - `PreInvocation`: injects recall candidates on each new user prompt (deduplicating tool calls within the same turn).
 - `Stop`: reads the final assistant reply from the conversation transcript and reports the turn to Kioku for session summaries.
-- Automatically configures `mcpServers.kioku` (Streamable HTTP) in `~/.gemini/config/mcp_config.json`.
+- Automatically configures `mcpServers.kioku` (Streamable HTTP, exposing Kioku's 9 `kioku_*` MCP tools including `kioku_history`) in `~/.gemini/config/mcp_config.json`.
+- Lifecycle hooks honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Installation & Setup
 
-Issue an access key for `Antigravity` (`agy`) in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
+Issue an access key for `Antigravity` (`agy`) in the Kioku web console under **Settings › Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
 # 1. Configure server URL, access key, and global mcp_config.json

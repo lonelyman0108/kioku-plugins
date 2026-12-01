@@ -1,3 +1,5 @@
+<p align="right"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | 繁體中文</p>
+
 <p align="center"><img src="https://raw.githubusercontent.com/lonelyman0108/kioku/main/apps/web/public/favicon.svg" width="72" alt="Kioku"></p>
 
 <h1 align="center">kioku-plugins</h1>
@@ -8,13 +10,17 @@
 </p>
 
 <p align="center">
-<a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | 繁體中文
-</p>
-
-<p align="center">
 <a href="https://www.npmjs.com/package/@kioku-memory/cli"><img src="https://img.shields.io/npm/v/@kioku-memory/cli?style=flat-square&label=%40kioku-memory%2Fcli&color=2A2B26" alt="@kioku-memory/cli"></a>
 <a href="https://www.npmjs.com/package/@kioku-memory/openclaw"><img src="https://img.shields.io/npm/v/@kioku-memory/openclaw?style=flat-square&label=%40kioku-memory%2Fopenclaw&color=2A2B26" alt="@kioku-memory/openclaw"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2A2B26?style=flat-square" alt="Apache-2.0"></a>
+</p>
+
+<p align="center">
+<a href="#一條命令接入">一條命令接入</a> ·
+<a href="#支援平台">支援平台</a> ·
+<a href="#命令列工具">命令列工具</a> ·
+<a href="docs/README.md">文件索引</a> ·
+<a href="https://github.com/lonelyman0108/kioku">Kioku 服務端</a>
 </p>
 
 ## 一條命令接入
@@ -23,7 +29,7 @@
 npx @kioku-memory/cli
 ```
 
-在終端機中不帶參數執行，會開啟全螢幕用戶端管理控制台（左側為用戶端清單，右側為接入／權限／診斷詳情，單鍵發起批次接入、外掛安裝、診斷與本機遷移，按 `L` 切換介面語言；`TERM=dumb` 自動退回至流式精靈）：先掃描本機已安裝的用戶端並非同步檢查服務端連線，同時接入多個平台時於瀏覽器僅須確認一次，確認後自動寫入設定、停用內建長期記憶、嘗試自動安裝對應外掛並執行 `whoami` 與 MCP 工具清單交握驗證，本機記憶亦可一併遷入。尚未部署服務端時可直接在本機以 Docker 啟動一套實例（`kioku local up`），記憶編輯、託管憑證與存取金鑰管理可在控制台內按 `o` 開啟網頁管理介面。需要 Node.js 20.12 以上版本（命令列內建介面完全零外部相依）。
+在終端機中不帶參數執行，會開啟全螢幕用戶端管理控制台（左側為用戶端清單，右側為接入／權限／診斷詳情，單鍵發起批次接入、外掛安裝、診斷與本機遷移，按 `L` 切換介面語言；`TERM=dumb` 自動退回至流式精靈）：先掃描本機已安裝的用戶端並非同步檢查服務端連線，同時接入多個平台時於瀏覽器僅須確認一次，確認後自動寫入設定、停用內建長期記憶、嘗試自動安裝對應外掛並執行 `whoami` 與 MCP 工具清單交握驗證，本機記憶亦可一併遷入。尚未部署服務端時可直接在本機以 Docker 啟動一套實例（`kioku local up`），記憶編輯、託管憑證與存取金鑰管理可在控制台內按 `o` 開啟網頁管理介面。需要 Node.js 22.12 以上版本（命令列內建介面完全零外部相依）。
 
 僅接入特定平台，或用於非互動腳本：
 
@@ -45,12 +51,12 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [Antigravity](plugins/agy/README.md) | 外掛 | ● | ● | ● | MCP |
 | [OpenCode](plugins/opencode/README.md) | npm 外掛 | ● | ● | ● | MCP |
 | [pi](plugins/pi/README.md) | 擴充套件 | ● | ● | ● | MCP |
-| [Hermes](plugins/hermes/README.md) | 記憶提供方 | ● | ● | ● | ● |
-| [OpenClaw](plugins/openclaw/README.md) | 記憶插槽 | ● | ● | ● | ● |
+| [Hermes](plugins/hermes/README.md) | 記憶提供方 | ● | ● | ● | 原生轉發\* |
+| [OpenClaw](plugins/openclaw/README.md) | 記憶插槽 | ● | ● | ● | 原生轉發\* |
 | [DeepSeek Harness](plugins/dsh/README.md) | 生命週期外掛 | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | 外掛市集 | ● | ● | ● | MCP |
 
-Hermes 與 OpenClaw 僅在本機入口的工作階段中生效。各外掛的詳細設定請見各自的 README。
+\* `Hermes` 與 `OpenClaw` 僅在本機入口下透過外掛原生轉發 `/v1/mcp` 的 9 個工具；其餘 8 個平台直接經由 MCP 接入。各外掛的詳細設定與行為請見各自的 README。
 
 <details>
 <summary>各平台的安裝步驟</summary>
@@ -126,13 +132,27 @@ KIOKU_LANG=zh-TW kioku doctor # 透過環境變數暫時覆寫
 
 ## 從舊版升級
 
-- 新版 Kioku 採用單人扁平模型（介面代際 `api: 3`）與 9 個 MCP 工具（`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。既有舊庫資料或 Lore 備份可在管理介面「設定 → 帳號與資料」依兩步驟引導匯入。
+- 新版 Kioku 採用單人扁平模型（介面代際 `api: 3`）與 9 個 MCP 工具（`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。既有舊庫資料或 Lore 備份可在管理介面 **設定 › 備份與遷移** 依兩步驟引導匯入。
 - 服務端升級完成後，在終端機執行 `npx @kioku-memory/cli migrate`（或在互動控制台按 `M`）：自動清理舊外掛市集來源與包含已移除工具的舊工具清單快取、更新外掛、於瀏覽器一次批次重新授權，並以 `kioku doctor` 驗證。
 - 若服務端介面代際舊於目前命令列，新版命令列會明確提示先升級服務端。
 
 ## 設計取向
 
 外掛僅負責轉發，不含記憶邏輯與提示詞：召回如何排序、啟動載入納入哪些內容、使用指引怎麼撰寫，全以 Kioku 服務端為準，升級服務端即自動生效。
+
+## 常見問題
+
+**`@kioku-memory/cli` 與外掛內隨附的 `kioku` 有什麼差別？**
+各外掛目錄僅隨附精簡的 `packages/core` 執行階段，用於生命週期掛鉤轉發與 `kioku run`。`@kioku-memory/cli`（`npx @kioku-memory/cli`）在此基礎上提供全螢幕互動控制台、一鍵接入、診斷檢查、舊版遷移以及記憶與託管憑證命令列（`boot`、`search`、`get`、`ls`、`add`、`edit`、`delete`、`cred`、`lang`、`local`）。
+
+**`kioku` 會修改 `AGENTS.md` / `CLAUDE.md`，或刪除原有的本機記憶檔案嗎？**
+不會。`AGENTS.md`、`CLAUDE.md` 等指令檔案既不會被匯入，也不會被改寫；唯一例外是在執行 `kioku clean` 移除 Lore 時，精確移除其託管寫入的 `@~/.claude/lore-guidance.md` 匯入行。`kioku import` 從不修改或刪除原有的本機記憶檔案。
+
+**為什麼 Hermes 和 OpenClaw 僅在本機入口下啟用？**
+它們的工具呼叫直接轉發至 Kioku 的 `/v1/mcp` 端點，使用存取金鑰的全部權限範圍，不依外部聊天工作階段隔離。限制僅於本機入口啟用，可避免外部聊天管道或閘道傳送方存取個人記憶或呼叫 Kioku 工具。
+
+**`kioku run` 如何將託管憑證明文擋在 AI Agent 的上下文之外？**
+Agent 透過 `kioku_list_credentials` 只能看到憑證識別碼與欄位中繼資料。執行 `kioku run -e 變數=<識別碼>[#<欄位>] -- <命令>` 時，`kioku` 經 `POST /v1/credentials/resolve` 一次性原子取值並直接注入子程序環境變數，同時自子程序環境移除 `KIOKU_API_KEY` 與 `KIOKU_API_KEY_FILE`，並對標準輸出與標準錯誤中的明文值自動遮罩去敏。
 
 ## 開發
 
@@ -141,7 +161,9 @@ scripts/bootstrap.sh && pnpm install
 scripts/check.sh              # 門禁檢查，與 CI 一致
 ```
 
-需要 Node.js 22、pnpm 與 uv。Hermes 記憶提供方在 `plugins/hermes` 目錄中執行 `uv run pytest`。規範見 [CONTRIBUTING.md](CONTRIBUTING.md)、[AGENTS.md](AGENTS.md)，文件索引見 [docs/README.md](docs/README.md)，版本變更見 [CHANGELOG.md](CHANGELOG.md)。
+需要 Node.js 22、pnpm 與 uv。Hermes 記憶提供方在 `plugins/hermes` 目錄中執行 `uv run pytest`。
+
+> **給貢獻者：** 提交、PR 與協作規範見 [CONTRIBUTING.md](CONTRIBUTING.md) 與 [AGENTS.md](AGENTS.md)，完整文件索引見 [docs/README.md](docs/README.md)，版本異動見 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 授權條款
 

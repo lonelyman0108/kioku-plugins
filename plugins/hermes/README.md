@@ -1,6 +1,6 @@
 # Kioku Memory Provider for Hermes
 
-Replaces Hermes's built-in long-term memory with Kioku: places Kioku startup boot context into the system prompt at session start (pinned memories, recent session summaries, project-relevant memories, and usage guidance), injects recall candidates before each turn, submits completed turns to Kioku for batched session summaries, and exposes `kioku_*` tools for reading/writing memories and listing available credential slugs.
+Replaces Hermes's built-in long-term memory with Kioku: places Kioku startup boot context into the system prompt at session start (pinned memories, recent session summaries, project-relevant memories, and usage guidance), injects recall candidates before each turn, submits completed turns to Kioku for batched session summaries, and exposes all 9 `kioku_*` tools for reading/writing memories, inspecting version history (`kioku_history`), and listing available credential slugs.
 
 The provider is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect without reinstalling. It uses only the Python standard library and requires zero external dependencies.
 
@@ -12,7 +12,7 @@ Activates exclusively on local entry points: CLI, TUI, GUI, ACP, and desktop (`c
 
 Requires Hermes 0.19 or later (earlier versions have not been verified).
 
-Issue an access key for `hermes` in the Kioku web console under **Settings → Clients & Keys** (or use browser authorization below without creating one manually), then run:
+Issue an access key for `hermes` in the Kioku web console under **Settings › Clients & Keys** (or use browser authorization below without creating one manually), then run:
 
 ```bash
 # 1. Save server URL & access key, select Kioku as memory provider, and disable built-in MEMORY.md / USER.md
@@ -43,13 +43,14 @@ To migrate existing built-in memories into Kioku, preview with `npx @kioku-memor
 
 ## Differences from Other Platforms
 
-- Tools are exposed directly by the memory provider rather than via MCP config, using the same tool names (`kioku_get`, `kioku_search`, `kioku_create`, etc.). The tool list is fetched once at provider registration and calls are forwarded to Kioku. Do **not** register a separate MCP server in Hermes, or messaging gateway sessions would gain tool access.
+- Tools are exposed directly by the memory provider rather than via MCP config, using the same 9 tool names (`kioku_get`, `kioku_search`, `kioku_history`, `kioku_create`, etc.). The tool list is fetched once at provider registration and calls are forwarded to Kioku. Do **not** register a separate MCP server in Hermes, or messaging gateway sessions would gain tool access.
 - Because Hermes registers tool ownership when loading the provider, if Kioku is unreachable at startup, `kioku_*` tools are unavailable for that run (logged once); boot context, recall, and turn reporting remain unaffected.
 - Turn reports are dispatched sequentially on background threads so prompts are never blocked; shutdown waits for pending reports to finish.
 - HTTP requests bypass environment proxy variables (`http_proxy`, etc.) so access keys are sent only to the configured Kioku origin. Deployments reachable only through an HTTP proxy are not supported by this provider.
 - Per-turn recall runs synchronously before the model call (4-second timeout, bounded by Hermes's own timeout); trivial prompts ("ok", "continue", etc.) skip recall.
 - Boot context is fetched once at session start and placed in the system prompt; if the session ID changes mid-run (`/resume`, `/new`), subsequent reports follow the new ID.
-- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials.
+- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
+- Supports `en`, `zh-CN`, and `zh-TW` (honoring `KIOKU_LANG` / `KIOKU_LOCALE`, `~/.config/kioku/config.json` from `kioku lang`, and system locale) and forwards `Accept-Language` on all lifecycle and tool requests.
 
 ## Troubleshooting
 
@@ -63,4 +64,4 @@ uv run pytest          # Uses stubs in tests/stubs for Hermes base classes
 uv run ruff check .
 ```
 
-`kioku_bridge.py` holds the Hermes-independent logic (HTTP requests, session state, i18n); `__init__.py` wires Hermes callbacks into the bridge.
+`kioku_bridge.py` holds the Hermes-independent logic (HTTP requests, session state); `i18n.py` handles trilingual localization (`en`, `zh-CN`, `zh-TW`) and locale detection; `__init__.py` wires Hermes callbacks into the bridge.

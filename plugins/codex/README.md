@@ -1,6 +1,6 @@
 # Kioku Plugin for Codex
 
-Injects Kioku boot context at session start: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt and reports completed turns to Kioku for batched session summaries. MCP tools (`kioku_*`) for reading/writing memories and listing available credential slugs are configured in Codex by `kioku setup codex`.
+Injects Kioku boot context at session start: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt and reports completed turns to Kioku for batched session summaries. All 9 Kioku MCP tools (`kioku_*`, for reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs) are configured in Codex by `kioku setup codex`.
 
 The plugin is a thin forwarder—prompts and output formats are controlled by the Kioku server, so server upgrades take effect without reinstalling the plugin.
 
@@ -8,7 +8,7 @@ The plugin is a thin forwarder—prompts and output formats are controlled by th
 
 Requires Node.js 18 or later in `PATH` and Codex CLI 0.167 or later (earlier versions have not been verified).
 
-Issue an access key for `codex` in the Kioku web console under **Settings → Clients & Keys** (or skip this step and use browser authorization below), then run:
+Issue an access key for `codex` in the Kioku web console under **Settings › Clients & Keys** (or skip this step and use browser authorization below), then run:
 
 ```bash
 # 1. Save server URL & access key, register the Kioku MCP server in Codex, and disable built-in Memories
@@ -41,7 +41,8 @@ Re-run Step 1 whenever rotating the access key or changing the server URL.
 
 - Codex's `Stop` hook supplies only the assistant's final reply and omits the user prompt. The plugin caches each prompt on `UserPromptSubmit` inside its data directory (mode `600`) and consumes/deletes it on `Stop`; stale files from crashed sessions are pruned after 24 hours on session start.
 - Boot context exceeds Codex's default inline injection cap (~2,500 tokens), which otherwise writes context to a file and shows only the head and tail. The plugin raises `additionalContextLimit` in `hooks.json` to 12,000 tokens to accommodate the server's 9,500-character Codex budget.
-- No bundled `kioku run`: Codex does not add plugin binaries to `PATH`. To use managed credentials in Codex, install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY`.
+- No bundled `kioku run`: Codex does not add plugin binaries to `PATH`. To use managed credentials (`<slug>` or `<slug>#<field>`) in Codex, install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY`.
+- Lifecycle hooks honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Troubleshooting
 
