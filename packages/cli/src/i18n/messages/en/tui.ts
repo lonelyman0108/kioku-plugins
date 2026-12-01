@@ -346,6 +346,7 @@ export const tuiMessages = {
   'tui.key.uninstalled': 'Hidden',
   'tui.key.refresh': 'Refresh',
   'tui.key.lang': 'Language',
+  'tui.key.langShort': 'Lang',
   'tui.key.help': 'Help',
   'tui.key.quit': 'Quit',
 
@@ -359,9 +360,9 @@ export const tuiMessages = {
   'tui.modal.keyOpenBrowser': 'Open browser',
   'tui.modal.keyCopySetupCode': 'Copy code',
   'tui.modal.keyAbortWait': 'Stop waiting',
-  'tui.modal.onboardingFooter': '↑/↓ Select · Enter Confirm · [s] Server · [l] Local · Esc Skip',
-  'tui.modal.onboardingFooterCompact': '↑↓/Enter · [s]URL [l]Local · Esc Skip',
-  'tui.modal.onboardingFooterTiny': 'Enter · [s]URL · Esc Skip',
+  'tui.modal.onboardingFooter': '↑↓/Enter · [s] Server · [l] Local · [L] Lang · Esc Skip',
+  'tui.modal.onboardingFooterCompact': '↑↓/Enter · [s] URL [l] Local [L] Lang · Esc Skip',
+  'tui.modal.onboardingFooterTiny': 'Enter · [s] URL · [L] Lang · Esc Skip',
   'tui.modal.scrollFooter': '↑/↓ · PgUp/PgDn Scroll ({range}) · Esc/Enter Close',
 
   'tui.help.title': 'Shortcuts & Scope',
@@ -394,6 +395,7 @@ export const tuiMessages = {
   'tui.onboarding.optServerHint': 'remote or local server',
   'tui.onboarding.optLocal': 'Start Kioku locally',
   'tui.onboarding.optLocalHint': 'deploy with Docker Compose',
+  'tui.onboarding.optLanguage': 'Language / 语言',
   'tui.onboarding.optSkip': 'Skip for now, view console',
 
   'tui.server.modalTitle': 'Set Server URL',

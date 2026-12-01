@@ -336,6 +336,7 @@ export const tuiMessages = {
   'tui.key.uninstalled': '未偵測',
   'tui.key.refresh': '重整',
   'tui.key.lang': '語言',
+  'tui.key.langShort': '語言',
   'tui.key.help': '說明',
   'tui.key.quit': '結束',
 
@@ -349,9 +350,9 @@ export const tuiMessages = {
   'tui.modal.keyOpenBrowser': '開啟瀏覽器',
   'tui.modal.keyCopySetupCode': '複製初始化碼',
   'tui.modal.keyAbortWait': '中止等待',
-  'tui.modal.onboardingFooter': '↑/↓ 選擇 · Enter 確認 · [s] 填位址 · [l] 本機啟動 · Esc 略過',
-  'tui.modal.onboardingFooterCompact': '↑↓/Enter · [s]位址 [l]本機 · Esc 略過',
-  'tui.modal.onboardingFooterTiny': 'Enter · [s]位址 · Esc 略過',
+  'tui.modal.onboardingFooter': '↑↓/Enter · [s] 填位址 · [l] 本機 · [L] 語言 · Esc 略過',
+  'tui.modal.onboardingFooterCompact': '↑↓/Enter · [s] 位址 [l] 本機 [L] 語言 · Esc 略過',
+  'tui.modal.onboardingFooterTiny': 'Enter · [s] 位址 · [L] 語言 · Esc 略過',
   'tui.modal.scrollFooter': '↑/↓ · PgUp/PgDn 翻頁（{range}）· Esc/Enter 關閉',
 
   'tui.help.title': '操作說明與職責分工',
@@ -383,6 +384,7 @@ export const tuiMessages = {
   'tui.onboarding.optServerHint': '已有遠端或本機服務',
   'tui.onboarding.optLocal': '於本機啟動 Kioku',
   'tui.onboarding.optLocalHint': '以 Docker Compose 部署',
+  'tui.onboarding.optLanguage': '切換語言 / Language',
   'tui.onboarding.optSkip': '暫不設定，先檢視面板',
 
   'tui.server.modalTitle': '設定服務位址',

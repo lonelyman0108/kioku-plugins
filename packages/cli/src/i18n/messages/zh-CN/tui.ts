@@ -334,6 +334,7 @@ export const tuiMessages = {
   'tui.key.uninstalled': '未检出',
   'tui.key.refresh': '刷新',
   'tui.key.lang': '语言',
+  'tui.key.langShort': '语言',
   'tui.key.help': '帮助',
   'tui.key.quit': '退出',
 
@@ -347,9 +348,9 @@ export const tuiMessages = {
   'tui.modal.keyOpenBrowser': '打开浏览器',
   'tui.modal.keyCopySetupCode': '复制初始化码',
   'tui.modal.keyAbortWait': '中止等待',
-  'tui.modal.onboardingFooter': '↑/↓ 选择 · Enter 确认 · [s] 填地址 · [l] 本机启动 · Esc 跳过',
-  'tui.modal.onboardingFooterCompact': '↑↓/Enter · [s]地址 [l]本机 · Esc 跳过',
-  'tui.modal.onboardingFooterTiny': 'Enter · [s]地址 · Esc 跳过',
+  'tui.modal.onboardingFooter': '↑↓/Enter · [s] 填地址 · [l] 本机 · [L] 语言 · Esc 跳过',
+  'tui.modal.onboardingFooterCompact': '↑↓/Enter · [s] 地址 [l] 本机 [L] 语言 · Esc 跳过',
+  'tui.modal.onboardingFooterTiny': 'Enter · [s] 地址 · [L] 语言 · Esc 跳过',
   'tui.modal.scrollFooter': '↑/↓ · PgUp/PgDn 翻页（{range}）· Esc/Enter 关闭',
 
   'tui.help.title': '操作说明与分工边界',
@@ -381,6 +382,7 @@ export const tuiMessages = {
   'tui.onboarding.optServerHint': '已有远端或本机服务',
   'tui.onboarding.optLocal': '在本机启动 Kioku',
   'tui.onboarding.optLocalHint': '用 Docker Compose 部署',
+  'tui.onboarding.optLanguage': '切换语言 / Language',
   'tui.onboarding.optSkip': '暂不配置，先查看面板',
 
   'tui.server.modalTitle': '设置服务地址',

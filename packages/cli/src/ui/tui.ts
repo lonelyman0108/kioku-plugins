@@ -176,7 +176,11 @@ export type TuiModal =
       title: string
       prompt: string
       hint?: string | null
-      options: Array<{ value: 'server' | 'local' | 'skip'; label: string; hint?: string }>
+      options: Array<{
+        value: 'server' | 'local' | 'language' | 'skip'
+        label: string
+        hint?: string
+      }>
       cursor: number
     }
   | {
@@ -1025,12 +1029,10 @@ function renderBottomBar(
   if (uninstalledCount > 0) items.push(theme.keycap('Tab', tr('tui.key.uninstalled')))
   items.push(theme.keycap('r', tr('tui.key.refresh')))
 
-  const showLangInTail = cols >= 68
-  if (!showLangInTail) items.push(theme.keycap('L', tr('tui.key.lang')))
-
-  const tail = showLangInTail
-    ? ` ${theme.keycap('L', tr('tui.key.lang'))}  ${theme.keycap('?', tr('tui.key.help'))}  ${theme.keycap('q', tr('tui.key.quit'))} `
-    : ` ${theme.keycap('?', tr('tui.key.help'))}  ${theme.keycap('q', tr('tui.key.quit'))} `
+  const tail =
+    cols >= 68
+      ? ` ${theme.keycap('L', tr('tui.key.lang'))}  ${theme.keycap('?', tr('tui.key.help'))}  ${theme.keycap('q', tr('tui.key.quit'))} `
+      : ` ${theme.keycap('L', tr('tui.key.langShort'))} ${theme.keycap('?', tr('tui.key.help'))} ${theme.keycap('q', tr('tui.key.quit'))} `
   const tailW = displayWidth(tail)
   const budget = Math.max(8, cols - tailW - 1)
   let bar = ' '
@@ -2204,9 +2206,13 @@ export async function runTui({
 
   const openOnboardingModal = (
     promptOverride?: string,
-  ): Promise<'server' | 'local' | 'skip' | 'quit'> =>
+  ): Promise<'server' | 'local' | 'language' | 'skip' | 'quit'> =>
     new Promise((resolve) => {
-      const options: Array<{ value: 'server' | 'local' | 'skip'; label: string; hint?: string }> = [
+      const options: Array<{
+        value: 'server' | 'local' | 'language' | 'skip'
+        label: string
+        hint?: string
+      }> = [
         {
           value: 'server',
           label: tr()('tui.onboarding.optServer'),
@@ -2216,6 +2222,11 @@ export async function runTui({
           value: 'local',
           label: tr()('tui.onboarding.optLocal'),
           hint: tr()('tui.onboarding.optLocalHint'),
+        },
+        {
+          value: 'language',
+          label: tr()('tui.onboarding.optLanguage'),
+          hint: LOCALE_NATIVE_NAMES[activeLocale],
         },
         { value: 'skip', label: tr()('tui.onboarding.optSkip') },
       ]
@@ -2229,7 +2240,7 @@ export async function runTui({
       }
       state.modal = modal
       paint()
-      const finish = (choice: 'server' | 'local' | 'skip' | 'quit') => {
+      const finish = (choice: 'server' | 'local' | 'language' | 'skip' | 'quit') => {
         modalHandler = null
         state.modal = null
         if (choice !== 'quit') paint()
@@ -2248,8 +2259,12 @@ export async function runTui({
           finish('server')
           return
         }
-        if (str === 'l' || str === 'L') {
+        if (str === 'l') {
           finish('local')
+          return
+        }
+        if (str === 'L') {
+          finish('language')
           return
         }
         if (key.name === 'up' || str === 'k') {
@@ -2358,24 +2373,35 @@ export async function runTui({
 
   const actionServer = () => doAction(runServerSetup)
 
-  const runOnboardingInternal = async (promptOverride?: string) => {
+  const runOnboardingInternal = async (clientName?: string) => {
     onboardingPrompted = true
-    const choice = await openOnboardingModal(promptOverride)
-    if (choice === 'quit') {
-      onRequestExit?.(0)
+    for (;;) {
+      const promptText = clientName
+        ? tr()('tui.onboarding.promptForClient', { name: clientName })
+        : tr()('tui.onboarding.defaultPrompt')
+      const choice = await openOnboardingModal(promptText)
+      if (choice === 'language') {
+        await runLanguageSwitch()
+        if (settled || state.url) return
+        continue
+      }
+      if (choice === 'quit') {
+        onRequestExit?.(0)
+        return
+      }
+      if (choice === 'server') {
+        await runServerSetup()
+        return
+      }
+      if (choice === 'local') {
+        await runLocalSetup()
+      }
       return
-    }
-    if (choice === 'server') {
-      await runServerSetup()
-      return
-    }
-    if (choice === 'local') {
-      await runLocalSetup()
     }
   }
 
-  const actionOnboarding = (promptOverride?: string) =>
-    doAction(() => runOnboardingInternal(promptOverride))
+  const actionOnboarding = (clientName?: string) =>
+    doAction(() => runOnboardingInternal(clientName))
 
   const formatPlanLines = (plan: MigrationPlan): string[] => {
     const sep = tr()('common.listSeparator')
@@ -2488,9 +2514,7 @@ export async function runTui({
       const row = selectedRowOf(state)
       if (!state.url || !state.server) {
         if (!row || row.connection === 'none' || row.connection === 'manual') {
-          await runOnboardingInternal(
-            row ? tr()('tui.onboarding.promptForClient', { name: row.name }) : undefined,
-          )
+          await runOnboardingInternal(row?.name)
           return
         }
         setToast('warn', tr()('tui.action.setServerFirst'))

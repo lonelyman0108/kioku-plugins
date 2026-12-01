@@ -3,6 +3,7 @@
 import { UsageError, plain } from '../core.ts'
 import {
   LOCALE_NATIVE_NAMES,
+  detectLocale,
   getLocale,
   localeConfigFile,
   normalizeLocale,
@@ -149,7 +150,7 @@ export async function langCommand(
 
   const applyPreference = async (choice: LocalePreference): Promise<number> => {
     await writeLocalePreference(choice, env)
-    const nextLocale = choice === 'auto' ? resolveCliLocale(env) : choice
+    const nextLocale = choice === 'auto' ? detectLocale(env, { flag: 'auto' }) : choice
     setLocale(nextLocale)
     if (json) {
       out.write(

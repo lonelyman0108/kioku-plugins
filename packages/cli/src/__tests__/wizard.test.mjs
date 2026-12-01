@@ -1302,6 +1302,12 @@ describe('向导', () => {
         (text) => text.includes(`已保存服务地址：${base}`) && text.includes('继续接入客户端'),
       ),
     ).toBe(true)
+    const menus = ui.shown.filter((item) => item.kind === 'select')
+    expect(menus[0].options.map((o) => o.value).slice(0, 3)).toEqual(['local', 'server', 'lang'])
+    expect(menus[0].options[2].label).toBe('切换语言 / Language')
+    const afterSavedMenu = menus.at(-1).options
+    expect(afterSavedMenu.map((o) => o.value).slice(-2)).toEqual(['lang', 'exit'])
+    expect(afterSavedMenu.find((o) => o.value === 'lang')?.label).toBe('切换语言')
   })
 
   it('输出接在竖线下面', () => {
