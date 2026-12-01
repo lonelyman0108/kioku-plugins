@@ -2,18 +2,646 @@
 
 export const commandMessages = {
   'commands.noWizard': '交互式的向导需要 Node.js 20.12 以上版本。',
-  'commands.lang.usage': `用法：kioku lang [auto | zh-CN | zh-TW | en]
+
+  // lang.ts
+  'commands.lang.usage': `用法：kioku lang [auto | zh-CN | zh-TW | en] [--json]
 
 查看或设置 Kioku 命令行与插件的显示语言（保存至 config.json）。
 
-  kioku lang          查看当前语言与配置来源
+  kioku lang          查看当前语言与配置来源（终端下可交互选择）
   kioku lang zh-CN    设为简体中文
   kioku lang zh-TW    设为繁體中文
   kioku lang en       设为 English
   kioku lang auto     恢复跟随系统环境自动检测
+  --json              以 JSON 格式输出结果
 `,
   'commands.lang.current': '当前语言：{name}（{locale}）',
   'commands.lang.saved': '已将语言偏好设为 {name}（{value}），保存至 {file}',
   'commands.lang.savedAuto':
     '已将语言偏好设为跟随系统（auto），当前解析为 {name}（{locale}），保存至 {file}',
+  'commands.lang.tooManyArgs': '最多指定一个语言选项',
+  'commands.lang.selectPrompt': '选择显示语言',
+  'commands.lang.preferenceAuto': '跟随系统（auto）',
+  'commands.lang.preferenceExplicit': '{name}（{value}）',
+  'commands.lang.preferenceLine': '已保存偏好：{preference}',
+  'commands.lang.sourceLine': '当前来源：{source}',
+  'commands.lang.configFileLine': '配置文件：{file}',
+  'commands.lang.source.flag': '命令行参数（--lang / --locale）',
+  'commands.lang.source.env': '环境变量（KIOKU_LANG / KIOKU_LOCALE）',
+  'commands.lang.source.config': '本机配置文件（config.json）',
+  'commands.lang.source.system': '系统环境自动检测',
+  'commands.lang.source.default': '默认语言',
+
+  // 子命令共用文案
+  'commands.common.missingServerUrl': '--server-url 后面要写地址',
+  'commands.common.unknownOption': '不认识的选项 {arg}',
+  'commands.common.unknownArg': '不认识的参数 {arg}',
+  'commands.common.unknownPlatform': '不认识的平台 {arg}，可以用的：{platforms}',
+  'commands.common.serverUrlRequired': '要给服务地址：--server-url https://kioku.example.com',
+  'commands.common.unknownError': '未知错误',
+  'commands.common.httpStatus': 'Kioku 返回 HTTP {status}',
+  'commands.common.invalidResponse': 'Kioku 的响应格式不对',
+  'commands.common.missingPlatformFlag': '--platform 后面要写客户端名',
+  'commands.common.mcpToolsRefreshed': '已刷新 MCP 工具清单（{count} 个工具）',
+  'commands.common.mcpHandshakeOk': 'MCP 握手正常（{count} 个工具）',
+  'commands.common.mcpToolsFailed': '无法获取 MCP 工具清单（{reason}）',
+
+  // status.ts
+  'commands.status.usage': `用法：kioku status [--server-url <地址>] [--json]
+
+查看 Kioku 服务端连接状态与本机各客户端的接入、插件、自带记忆停用现状。
+
+  --server-url <地址>  指定要核对的 Kioku 地址
+  --json               以 JSON 格式输出（不含访问密钥）
+`,
+  'commands.status.noServerUrl':
+    '尚未配置服务地址（运行 kioku 进入控制台配置、kioku local up 本机启动，或传入 --server-url）',
+  'commands.status.unreachable': '无法连接（{problem}）',
+  'commands.status.reachable': '可连接',
+  'commands.status.version': '版本 {version}',
+  'commands.status.needsSetup': '尚未初始化（在管理界面建立第一个管理员）',
+  'commands.status.noPlatforms': '暂未检测到已安装或已配置的受支持客户端',
+  'commands.status.connected': '已接入',
+  'commands.status.configOnly': '未找到程序',
+  'commands.status.absent': '客户端不在',
+  'commands.status.surface': '形态 {surfaces}',
+  'commands.status.canWrite': '可写',
+  'commands.status.readOnly': '只读',
+  'commands.status.credentialsAllowed': '允许凭据注入',
+  'commands.status.credentialsDenied': '禁止凭据注入',
+  'commands.status.envs': '环境 {envs}',
+  'commands.status.allRealms': '全部场域',
+  'commands.status.realms': '场域 {realms}',
+  'commands.status.generalOnly': '仅通用记忆',
+  'commands.status.configOnlyTag': '{name}（仅配置）',
+  'commands.status.uninstalledSummary': '未检测到客户端（{count} 个）：{names}',
+  'commands.status.boxTitle': 'Kioku 状态',
+  'commands.status.sectionServer': '服务端',
+  'commands.status.sectionClients': '本机客户端',
+
+  // manage.ts: connect
+  'commands.connect.usage': `用法：kioku connect [平台…] [--server-url <地址>] [--no-browser] [--no-install] [--remove-conflicts]
+
+一站式把平台接入 Kioku：浏览器授权签发访问密钥、写入本机配置与停用自带长期记忆、
+自动尝试安装对应平台插件，并完成 whoami 与 MCP 工具清单握手验证。
+
+  [平台…]             {platforms}；在终端里不写时交互式多选已安装的平台
+  --server-url <地址>  Kioku 的服务地址（也可以用 KIOKU_SERVER_URL；配过的沿用上次的）
+  --no-browser         不自动打开浏览器，只显示确认码与地址
+  --no-install         跳过自动安装插件步骤，仅写入配置与停用自带记忆
+  --remove-conflicts   先卸载平台上已有的冲突记忆工具（Lore 及常见记忆 MCP）再继续
+`,
+  'commands.connect.missingPlatform':
+    '要指定要接入的客户端（{platforms}），或在终端里运行以交互选择',
+  'commands.connect.wizardUnavailable': '交互式向导不可用',
+  'commands.connect.serverUrlPrompt': 'Kioku 的服务地址',
+  'commands.connect.selectPlatformsPrompt': '接入哪些平台',
+  'commands.connect.hintConfigOnly': '仅发现配置，未找到程序',
+  'commands.connect.hintAbsent': '本机未检测到',
+  'commands.connect.verifyHeader': '插件与连通性验证：',
+
+  // manage.ts: disconnect
+  'commands.disconnect.usage': `用法：kioku disconnect <平台> [--dry-run] [-y|--yes]
+
+断开平台与 Kioku 的接入：恢复平台自带长期记忆设置、删除本机凭据配置文件，
+并安全清理由 kioku 托管安装的插件文件。
+
+  <平台>     {platforms}
+  --dry-run  只预览要清理的配置，不修改文件
+  -y, --yes  跳过交互确认直接执行
+`,
+  'commands.disconnect.tooManyPlatforms': '每次只写一个平台',
+  'commands.disconnect.missingPlatform': '要写一个平台（{platforms}）',
+  'commands.disconnect.nonInteractiveRequiresYes':
+    '不在终端里运行时要带 --yes 才断开；先用 --dry-run 预览',
+  'commands.disconnect.confirmPrompt': '确认断开 {name} 与 Kioku 的连接？[y/N] ',
+  'commands.disconnect.noChanges': '没有改动',
+  'commands.disconnect.removedManagedAgy': '已移除托管安装的 Antigravity 插件目录',
+
+  // manage.ts: upgrade
+  'commands.upgrade.usage': `用法：kioku upgrade [平台…]
+
+更新已接入平台的 Kioku 插件（如同步内置 Antigravity / Gemini / ZCode 插件、调用客户端插件更新命令），
+并刷新本机 MCP 工具清单缓存。
+
+  [平台…]  {platforms}；不写时检查并更新所有已接入或已安装插件的平台
+`,
+  'commands.upgrade.noTargets': '没有找到已接入或已安装 Kioku 插件的平台',
+  'commands.upgrade.noMcpTools': '未获取到任何 MCP 工具',
+
+  // manage.ts: open
+  'commands.open.usage': `用法：kioku open [--server-url <地址>]
+
+在默认浏览器中打开 Kioku 管理界面（地址取自 --server-url、KIOKU_SERVER_URL 或已接入平台配置）。
+
+  --server-url <地址>  指定要打开的 Kioku 地址
+`,
+  'commands.open.hintSuffix': '（{hint}）',
+  'commands.open.noServerUrl':
+    '尚未配置 Kioku 服务地址：运行 kioku 设置服务地址、用 --server-url 指定，或先运行 kioku connect{suffix}',
+  'commands.open.opening': '正在浏览器打开 {url}',
+
+  // manage.ts: local
+  'commands.local.usage': `用法：kioku local [up|down|status|logs] [--dir <目录>]
+
+使用 Docker Compose 在本机运行与管理 Kioku 服务端（只监听 127.0.0.1:{port}）。
+
+  up      准备 compose.yaml / .env 并后台启动服务，等待健康检查通过（不带子命令时默认为 up）
+  down    停止本机 Docker Compose 服务
+  status  查看容器运行、健康检查与管理员初始化状态
+  logs    查看 kioku 容器最近 50 行日志
+  --dir   指定部署目录（默认为 ~/kioku）
+`,
+  'commands.local.missingDir': '--dir 后面要写目录',
+  'commands.local.tooManyActions': '最多写一个动作',
+  'commands.local.unknownAction': '不认识的动作 {arg}（支持 up、down、status、logs）',
+  'commands.local.versionUnknown': '版本未知',
+  'commands.local.statusOlderGen': '旧版服务端（{version}），需要先升级服务端镜像',
+  'commands.local.statusNewerGen': '服务端接口（第 {generation} 代）比当前命令行新，需升级命令行',
+  'commands.local.statusDbUnavailable': '数据库暂时无法连接',
+  'commands.local.statusReady': '{url}（就绪）',
+  'commands.local.statusNotReady': '未就绪',
+  'commands.local.boxTitle': '本机 Kioku 服务',
+  'commands.local.fieldDir': '目录：{dir}',
+  'commands.local.fieldContainer': '容器：{state}',
+  'commands.local.containerRunning': '运行中',
+  'commands.local.containerStopped': '已停止',
+  'commands.local.containerNone': '未创建',
+  'commands.local.fieldHealth': '健康：{health}',
+  'commands.local.fieldInit': '初始化：{state}',
+  'commands.local.initDone': '已完成',
+  'commands.local.initPending': '待建立第一个管理员',
+  'commands.local.noCompose': '没有找到 docker compose',
+  'commands.local.noComposeFile': '{dir} 里没有 compose.yaml',
+  'commands.local.downFailed': 'docker compose down 没有成功',
+  'commands.local.stopped': '已停止 {dir} 中的 Kioku',
+  'commands.local.logsFailed': '读取 logs 失败',
+  'commands.local.alreadyRunning': '本机 {port} 端口上已经有 Kioku 在运行：{url}',
+  'commands.local.noComposeInstallHint':
+    '没有找到 docker compose：先装好 Docker（含 compose 插件）再来',
+  'commands.local.portBusy':
+    '端口 {port} 被别的程序占用：先停掉它，或者改 compose.yaml 里的端口后启动',
+  'commands.local.preparedDir': '已准备目录 {dir}（版本 {tag}）',
+  'commands.local.starting': '正在运行 docker compose up -d…',
+  'commands.local.startTimeout':
+    'Kioku 在 3 分钟内没有就绪：运行 kioku local logs --dir {dir} 查看原因',
+  'commands.local.ready': 'Kioku 已就绪：{url}',
+  'commands.local.setupPendingTitle': '待完成初始化',
+  'commands.local.setupCodeLine': '初始化码：{code}',
+  'commands.local.setupOpenLine': '在浏览器中打开 {url} 完成初始化',
+  'commands.local.setupLogsHint': '查看初始化码日志：kioku local logs --dir {dir}',
+
+  // memory.ts
+  'commands.memory.dim.topic': '主题',
+  'commands.memory.dim.project': '项目',
+  'commands.memory.dim.env': '环境',
+  'commands.memory.dim.realm': '场域',
+  'commands.memory.dim.runtime': '客户端',
+  'commands.memory.dim.kind': '类型',
+  'commands.memory.kind.entry': '正式记忆',
+  'commands.memory.kind.episode': '会话摘要',
+  'commands.memory.kind.episodeAlt': '会话摘要',
+  'commands.memory.clearKeyword': '清除',
+  'commands.memory.via.semantic': '语义',
+  'commands.memory.via.fulltext': '全文',
+  'commands.memory.via.link': '双链',
+  'commands.memory.missingTopic': '--topic 后面要写主题标签',
+  'commands.memory.invalidTopic': '主题标签格式不对：{value}',
+  'commands.memory.missingSceneTag': '{flag} 后面要写标签标识',
+  'commands.memory.invalidSceneTag': '{flag} 标签格式不对：{value}',
+  'commands.memory.expectedVersionInt': '--expected-version 须为整数',
+  'commands.memory.expectedVersionPositive': '--expected-version 须为正整数',
+  'commands.memory.invalidValidTo':
+    '--valid-to 须为带时区的 ISO 8601 时间（例如 2026-12-31T23:59:00+08:00 或 2026-12-31T15:59:00Z）',
+  'commands.memory.errForbidden': '当前访问密钥无权执行此操作',
+  'commands.memory.errNotFound': '记忆不存在，或当前访问密钥无权读取',
+  'commands.memory.errConflict': '版本已变更或发生冲突，请重新读取后再试',
+  'commands.memory.errFailed': '操作未能完成',
+  'commands.memory.missingFlagValue': '{flag} 后面要写值',
+  'commands.memory.tooManyIds': '每次只指定一个记忆短 ID 或标题',
+  'commands.memory.missingId': '要指定记忆短 ID 或标题，例如 m-234567',
+  'commands.memory.stdinTooLarge': '标准输入超出 {kb} KB 限制',
+  'commands.memory.editorLaunchFailed': '无法启动编辑器：{editor}',
+  'commands.memory.editorNonZeroExit': '编辑器未正常退出，已取消操作',
+  'commands.memory.sceneInline.project': '项目 {values}',
+  'commands.memory.sceneInline.env': '环境 {values}',
+  'commands.memory.sceneInline.realm': '场域 {values}',
+  'commands.memory.sceneInline.runtime': '客户端 {values}',
+  'commands.memory.pinned': '常驻',
+  'commands.memory.card.pinnedPart': ' · 常驻',
+  'commands.memory.card.metaLine': '短 ID：{shortId} · 类型：{kind}{pinnedPart} · 版本：v{version}',
+  'commands.memory.card.projects': '项目：{values}',
+  'commands.memory.card.envs': '环境：{values}',
+  'commands.memory.card.realms': '场域：{values}',
+  'commands.memory.card.runtimes': '客户端：{values}',
+  'commands.memory.card.topics': '主题：{values}',
+  'commands.memory.card.disclosure': '触发场景：{value}',
+  'commands.memory.card.validTo': '有效期：{value}',
+  'commands.memory.card.createdAt': '创建 {value}',
+  'commands.memory.card.updatedAt': '更新 {value}',
+  'commands.memory.card.sectionProps': '属性',
+  'commands.memory.card.sectionBody': '正文',
+  'commands.memory.card.sectionLinks': '双链',
+  'commands.memory.card.sectionCredRefs': '凭据引用',
+  'commands.memory.card.credAvailable': '可用',
+  'commands.memory.card.credUnavailable': '不可用',
+  'commands.memory.card.untitled': '未命名记忆',
+
+  'commands.memory.search.usage': `用法：kioku search <查询> [--env <环境>] [--realm <场域>] [--project <项目>]
+                    [--runtime <客户端>] [--limit <条数>] [--platform <平台>] [--json]
+
+从 Kioku 召回与查询相关的记忆（综合语义、全文、场景亲和与双链）。交互式终端中可直接选择某条记忆展开详情。
+
+  <查询>               要检索的关键词或问题
+  --env <环境>         按环境焦点调制排序（例如 mac、linux、win）
+  --realm <场域>       按场域焦点调制排序（例如 work、personal）
+  --project <项目>     按项目焦点调制排序
+  --runtime <客户端>   按客户端焦点调制排序
+  --limit <条数>       最多返回的条数（1 到 50，默认沿用服务端设置）
+  --platform <平台>    指定使用哪个已配置客户端的身份（默认自动识别）
+  --json               以 JSON 格式输出候选列表
+`,
+  'commands.memory.search.missingEnv': '--env 后面要写环境标识',
+  'commands.memory.search.missingRealm': '--realm 后面要写场域标识',
+  'commands.memory.search.missingProject': '--project 后面要写项目标识',
+  'commands.memory.search.missingRuntime': '--runtime 后面要写客户端标识',
+  'commands.memory.search.missingLimit': '--limit 后面要写条数',
+  'commands.memory.search.invalidLimit': '--limit 须为 1 到 50 之间的整数',
+  'commands.memory.search.missingQueryExample': '要指定检索内容，例如 kioku search 部署流程',
+  'commands.memory.search.missingQuery': '要指定检索内容',
+  'commands.memory.search.promptMessage': '检索记忆',
+  'commands.memory.search.promptPlaceholder': '输入关键词或问题',
+  'commands.memory.search.emptyQueryValidation': '检索内容不能为空',
+  'commands.memory.search.emptyBoxTitle': '检索：{query}',
+  'commands.memory.search.noMatches': '暂无匹配记忆',
+  'commands.memory.search.metaScore': '{kind}{pinnedPart} · 相关度 {score}',
+  'commands.memory.search.disclosureLine': '触发场景：{value}',
+  'commands.memory.search.viaNote': ' · 命中 {via}',
+  'commands.memory.search.shortIdLine': '短 ID：{shortId}{viaNote}',
+  'commands.memory.search.sceneLine': '场景：{scene}',
+  'commands.memory.search.cuesLine': '线索：{cues}',
+  'commands.memory.search.boxTitle': '检索：{query}（{count} 条）',
+  'commands.memory.search.sectionCandidates': '候选记忆（{count}）',
+  'commands.memory.search.selectPrompt': '选择一条记忆查看正文',
+  'commands.memory.search.exitView': '退出查看',
+
+  'commands.memory.get.usage': `用法：kioku get <短ID或标题> [--platform <平台>] [--json]
+
+读取单条记忆的完整正文、属性、关联双链与凭据引用状态。
+
+  <短ID或标题>         例如 m-234567 或记忆标题
+  --platform <平台>    指定使用哪个已配置客户端的身份
+  --json               以 JSON 格式输出记忆详情对象
+`,
+
+  'commands.memory.ls.usage': `用法：kioku ls [分组维度] [--group-by <维度>] [--kind <类型>] [--topic <主题>]
+                [--project <项目>] [--env <环境>] [--realm <场域>] [--runtime <客户端>]
+                [--pinned] [--query <关键词>] [--limit <条数>] [--platform <平台>] [--json]
+
+按维度分组浏览可见的记忆目录，默认按主题（topic）分组。
+
+  [分组维度]         topic / project / env / realm / runtime / kind（也收中文名）
+  --group-by <维度>  指定分组维度（与位置参数二选一）
+  --kind <类型>      只看 正式记忆 / 会话摘要（entry / episode）
+  --topic <主题>     按主题标签过滤
+  --project <项目>   按项目标签过滤
+  --env <环境>       按环境标签过滤
+  --realm <场域>     按场域标签过滤
+  --runtime <客户端> 按客户端标签过滤
+  --pinned           只看常驻记忆
+  --query <关键词>   按标题或短 ID 关键词过滤
+  --limit <条数>     最多返回的记忆数（1 到 200）
+  --platform <平台>  指定使用哪个已配置客户端的身份
+  --json             以 JSON 格式输出分组结果
+`,
+  'commands.memory.ls.unknownGroupBy': '不认识的分组维度 {raw}，可选：{choices}',
+  'commands.memory.ls.missingGroupBy': '--group-by 后面要写分组维度',
+  'commands.memory.ls.tooManyGroupBy': '最多指定一个分组维度',
+  'commands.memory.ls.missingKind': '--kind 后面要写类型',
+  'commands.memory.ls.invalidKind': '--kind 只收 entry、episode（或 正式记忆、会话摘要）',
+  'commands.memory.ls.missingQuery': '--query 后面要写关键词',
+  'commands.memory.ls.invalidLimit': '--limit 须为 1 到 200 之间的整数',
+  'commands.memory.ls.noMemories': '暂无记忆',
+  'commands.memory.ls.noVisibleMemories': '暂无可见记忆',
+  'commands.memory.ls.boxTitleGrouped': '记忆目录（按 {groupBy} 分组）',
+  'commands.memory.ls.boxTitle': '记忆目录',
+  'commands.memory.ls.groupHeader': '{title}（{count}）',
+  'commands.memory.ls.truncated': '（结果已截断，可加 --project / --topic / --query 缩小范围）',
+
+  'commands.memory.add.usage': `用法：kioku add [标题] [--title <标题>] [--content <正文>] [--topic <标签>...]
+                [--env <环境>...] [--realm <场域>...] [--project <项目>...]
+                [--runtime <客户端>...] [--pinned] [--disclosure <说明>]
+                [--valid-to <时间>] [--platform <平台>] [--json]
+
+写入一条新正式记忆（也可以经标准输入管道传入正文，或在交互式终端打开编辑器填写）。
+
+  [标题]               记忆标题（也可改用 --title；省略时取正文首个一级标题或短 ID）
+  --content <正文>     记忆正文；省略时读取管道标准输入或打开编辑器
+  --topic <标签>       主题标签（可重复传入或逗号分隔）
+  --env <环境>         适用环境或自定义主机标识，如 mac、linux、win、home-24（可重复或逗号分隔；多标签任一命中，单机隔离仅标主机标识）
+  --realm <场域>       适用场域标签，例如 work、personal（可重复或逗号分隔）
+  --project <项目>     适用项目标识（可重复或逗号分隔）
+  --runtime <客户端>   适用客户端标识（可重复或逗号分隔）
+  --pinned             设为常驻记忆（会话启动时自动加载）
+  --disclosure <说明>  触发场景：说明何时需要想起这条记忆
+  --valid-to <时间>    有效期（带时区 ISO 8601，例如 2026-12-31T23:59:00+08:00）
+  --platform <平台>    指定使用哪个已配置客户端的身份
+  --json               以 JSON 格式输出创建的记忆
+`,
+  'commands.memory.add.tooManyTitles': '最多指定一个标题',
+  'commands.memory.add.duplicateTitle': '不能同时传入位置标题和 --title',
+  'commands.memory.add.promptTitle': '记忆标题（留空则自动生成）',
+  'commands.memory.add.promptTitlePlaceholder': '可留空，自动取正文一级标题或短 ID',
+  'commands.memory.add.cancelled': '已取消写入',
+  'commands.memory.add.missingContentFlag': '要用 --content 指定记忆正文',
+  'commands.memory.add.promptContent': '记忆正文',
+  'commands.memory.add.emptyContentValidation': '正文不能为空',
+  'commands.memory.add.emptyContent': '记忆正文不能为空（可用 --content 传入或经标准输入管道提供）',
+  'commands.memory.add.created': '已创建记忆  {label}',
+  'commands.memory.add.createdWithId': '已创建记忆  {label}（{shortId}）',
+
+  'commands.memory.edit.usage': `用法：kioku edit <短ID或标题> [--title <标题>] [--content <正文> | --stdin]
+                  [--topic <标签>...] [--env <环境>...] [--realm <场域>...]
+                  [--project <项目>...] [--runtime <客户端>...]
+                  [--pinned | --unpinned] [--disclosure <说明|clear>]
+                  [--valid-to <时间|clear>] [--expected-version <版本号>]
+                  [--platform <平台>] [--json]
+
+修改单条记忆的标题、正文、场景标签、常驻状态或有效期。
+
+  <短ID或标题>            例如 m-234567 或记忆标题
+  --title <标题>          更新记忆标题
+  --content <正文>        更新记忆正文
+  --stdin                 从管道标准输入读取新正文
+  --topic <标签>          覆盖主题标签列表（可重复或逗号分隔，传 clear 清空）
+  --env <环境>            覆盖环境或自定义主机标识列表（如 mac、home-24；可重复或逗号分隔，传 clear 清空）
+  --realm <场域>          覆盖场域标签列表（可重复或逗号分隔，传 clear 清空）
+  --project <项目>        覆盖项目标签列表（可重复或逗号分隔，传 clear 清空）
+  --runtime <客户端>      覆盖客户端标签列表（可重复或逗号分隔，传 clear 清空）
+  --pinned / --unpinned   开启或取消常驻状态
+  --disclosure <说明>     更新触发场景说明，传入 clear 清空
+  --valid-to <时间>       更新有效期（ISO 8601），传入 clear 设为长期有效
+  --expected-version <号> 乐观锁版本号
+  --platform <平台>       指定使用哪个已配置客户端的身份
+  --json                  以 JSON 格式输出更新后的记忆
+`,
+  'commands.memory.edit.pinnedConflict': '--pinned 与 --unpinned 不能同时传入',
+  'commands.memory.edit.contentStdinConflict': '--content 与 --stdin 不能同时传入',
+  'commands.memory.edit.stdinRequiresPipe': '--stdin 只能配合管道或重定向标准输入使用',
+  'commands.memory.edit.cancelled': '已取消更新',
+  'commands.memory.edit.noFields': '至少指定一项要修改的内容（如 --title、--content、--topic 等）',
+  'commands.memory.edit.updated': '已更新记忆  {label}',
+  'commands.memory.edit.updatedWithId': '已更新记忆  {label}（{shortId}{verNote}）',
+
+  'commands.memory.delete.usage': `用法：kioku delete <短ID或标题> [--expected-version <版本号>]
+                    [--yes | -y] [--platform <平台>] [--json]
+别称：kioku rm
+
+软删除单条记忆（移入回收站，可在管理界面恢复）。
+
+  <短ID或标题>            例如 m-234567 或记忆标题
+  --expected-version <号> 乐观锁版本号
+  --yes, -y               免交互确认（非终端且未传 --json 时必需）
+  --platform <平台>       指定使用哪个已配置客户端的身份
+  --json                  以 JSON 格式输出删除结果
+`,
+  'commands.memory.delete.missingExpectedVersion': '--expected-version 后面要写整数',
+  'commands.memory.delete.nonInteractiveRequiresYes': '不在终端里运行时要加 --yes 才删除记忆',
+  'commands.memory.delete.noPromptsRequiresYes': '无法打开确认提示：加 --yes 确认删除',
+  'commands.memory.delete.confirmPrompt': '确认删除记忆 {id}？',
+  'commands.memory.delete.cancelled': '已取消删除',
+  'commands.memory.delete.deleted': '已删除记忆  {id}',
+
+  'commands.memory.boot.usage': `用法：kioku boot [--project <项目>] [--platform <平台>] [--json]
+
+预览会话启动时自动加载的常驻记忆与近期会话摘要。
+
+  --project <项目>   按指定项目标识预览（省略时按默认透镜编译）
+  --platform <平台>  指定使用哪个已配置客户端的身份
+  --json             以 JSON 格式输出启动加载内容
+`,
+  'commands.memory.boot.extraArg': '多余的参数 {arg}',
+  'commands.memory.boot.emptyBoxTitle': '启动加载',
+  'commands.memory.boot.emptyBody': '暂无启动加载内容',
+  'commands.memory.boot.sectionPinned': '常驻记忆（{count}）',
+  'commands.memory.boot.sectionCatalog': '常驻目录（{count}）',
+  'commands.memory.boot.sectionEpisodes': '近期会话摘要（{count}）',
+  'commands.memory.boot.sectionOverflow': '字数预算外（{count}）',
+  'commands.memory.boot.reasonOversized': '单条超限',
+  'commands.memory.boot.reasonBudget': '预算外',
+  'commands.memory.boot.titlePinned': '启动加载预览 · 常驻记忆（{count}）',
+  'commands.memory.boot.titleCatalog': '启动加载预览 · 常驻目录（{count}）',
+  'commands.memory.boot.titleEpisodes': '启动加载预览 · 近期会话摘要（{count}）',
+  'commands.memory.boot.titleOverflow': '启动加载预览 · 字数预算外（{count}）',
+  'commands.memory.boot.titleDefault': '启动加载预览',
+
+  // migrate.ts
+  'commands.migrate.usage': `用法：kioku migrate [平台…] [--server-url <地址>] [-y|--yes] [--no-browser] [--dry-run]
+
+将旧版客户端插件、旧缓存与失效访问密钥迁移到新版 Kioku：
+  1. 核对服务端代际与连接状态（旧代服务端会直接给出下一步指引）
+  2. 扫描本机已失效的访问密钥、旧插件市场来源、过旧插件与旧工具清单缓存
+  3. 卸载旧来源、清理缓存、升级/重装插件，并在浏览器内一次批量重新签发访问密钥
+  4. 刷新 MCP 工具清单缓存并运行 doctor 验证
+
+  [平台…]             {platforms}；不写时扫描全部已配置或装有旧插件的平台
+  --server-url <地址>  Kioku 的服务地址（也可以用 KIOKU_SERVER_URL；配过的沿用上次的）
+  -y, --yes            跳过交互确认直接执行
+  --no-browser         不自动打开浏览器，只显示确认码与地址
+  --dry-run            只扫描并打印迁移计划，不修改本机配置与插件
+`,
+  'commands.migrate.reasonInvalidKey': '访问密钥已失效',
+  'commands.migrate.reasonBrokenConfig': '本机配置格式有误',
+  'commands.migrate.reasonStaleToolCache': '包含旧版 MCP 工具清单缓存',
+  'commands.migrate.stepRemoveLegacySource': '卸载旧插件来源',
+  'commands.migrate.stepClearCache': '清理工具清单缓存',
+  'commands.migrate.stepReinstallPlugin': '重新安装新版插件',
+  'commands.migrate.stepUpgradePlugin': '更新新版插件',
+  'commands.migrate.stepReauth': '浏览器批量重新授权',
+  'commands.migrate.stepManualReplace': '手动替换目录 {dir}',
+  'commands.migrate.planSummary': '待处理 {count} 个客户端：{names}',
+  'commands.migrate.planReason': '原因：{reasons}',
+  'commands.migrate.planSteps': '步骤：{steps}',
+  'commands.migrate.planTitle': '旧版客户端迁移计划（{url}）',
+  'commands.migrate.unreachable': '无法连接 Kioku（{problem}）',
+  'commands.migrate.upToDate': '本机已接入客户端均已是最新，无需迁移',
+  'commands.migrate.dryRunNotice': '没有写入（--dry-run）',
+  'commands.migrate.nonInteractiveRequiresYes':
+    '非交互终端未指定 -y，只打印迁移计划；确认无误后加 -y 执行',
+  'commands.migrate.confirmPrompt': '确认执行以上迁移计划？[y/N] ',
+  'commands.migrate.cancelled': '已取消迁移',
+  'commands.migrate.phaseCleanup': '清理旧来源与更新插件：',
+  'commands.migrate.clearedCache': '已清理旧工具清单缓存',
+  'commands.migrate.skippedReinstall': '旧插件来源尚未移除，跳过插件重装以免冲突',
+  'commands.migrate.manualDirNotice':
+    '插件目录为手动维护（{dir}），需手动替换为新版 kioku-plugins/plugins/agy',
+  'commands.migrate.phaseReauth': '批量重新授权：',
+  'commands.migrate.reauthIssued': '已签发新访问密钥',
+  'commands.migrate.reauthSkipped': '确认页未勾选',
+  'commands.migrate.reauthFailed': '授权失败',
+  'commands.migrate.phaseVerify': '刷新缓存并验证：',
+
+  // cred.ts
+  'commands.cred.template.secret.label': '通用密文',
+  'commands.cred.template.secret.hint': '单值密文，如令牌或密钥',
+  'commands.cred.template.secret.field.value': '值',
+  'commands.cred.template.login.label': '账号与密码',
+  'commands.cred.template.login.hint': 'url / username / password / recovery_codes',
+  'commands.cred.template.login.field.url': '登录地址',
+  'commands.cred.template.login.field.username': '用户名',
+  'commands.cred.template.login.field.password': '密码',
+  'commands.cred.template.login.field.recovery_codes': '恢复码',
+  'commands.cred.template.api.label': 'API / 服务凭据',
+  'commands.cred.template.api.hint': 'endpoint / token / api_secret',
+  'commands.cred.template.api.field.endpoint': '接口地址',
+  'commands.cred.template.api.field.token': '访问令牌',
+  'commands.cred.template.api.field.api_secret': '密钥',
+  'commands.cred.template.database.label': '数据库连接',
+  'commands.cred.template.database.hint': 'url / host / port / database / username / password',
+  'commands.cred.template.database.field.url': '连接串',
+  'commands.cred.template.database.field.host': '主机',
+  'commands.cred.template.database.field.port': '端口',
+  'commands.cred.template.database.field.database': '数据库名',
+  'commands.cred.template.database.field.username': '用户名',
+  'commands.cred.template.database.field.password': '密码',
+  'commands.cred.template.ssh.label': 'SSH / 密钥对',
+  'commands.cred.template.ssh.hint': 'host / username / public_key / private_key / passphrase',
+  'commands.cred.template.ssh.field.host': '主机',
+  'commands.cred.template.ssh.field.username': '用户名',
+  'commands.cred.template.ssh.field.public_key': '公钥',
+  'commands.cred.template.ssh.field.private_key': '私钥',
+  'commands.cred.template.ssh.field.passphrase': '私钥口令',
+
+  'commands.cred.ls.usage': `用法：kioku cred ls [--kind <类型>] [--realm <场域>] [--platform <平台>] [--json]
+
+列出当前访问密钥可见的托管凭据目录（仅元数据，不含任何明文值）。
+
+  --kind <类型>      按类型筛选：secret / login / api / database / ssh
+  --realm <场域>     按允许场域筛选（可重复或逗号分隔）
+  --platform <平台>  指定使用哪个已配置客户端的身份
+  --json             以 JSON 格式输出凭据目录
+`,
+  'commands.cred.set.usage': `用法：kioku cred set <标识> [选项]
+
+创建或局部更新托管加密凭据；在终端下省略全部属性与字段选项时进入交互式引导。
+
+  <标识>                     凭据唯一标识（小写字母、数字与 ._-，以字母或数字开头）
+  --kind <类型>              类型模板：secret / login / api / database / ssh
+  --label <名称>             显示名称（新建时必填，最多 {labelMax} 字）
+  --desc <说明>              可选说明（最多 {descMax} 字）
+  --clear-desc               清空说明
+  --primary <字段名>         设置默认注入字段
+  --realm <场域>             设置允许场域（可重复或逗号分隔）
+  --unscoped                 设为不限场域（允许场域置空）
+  -f, --field <键>[=<值>]    设置字段（可重复；省略 = 时在终端不回显输入）
+  --plain-field <键>=<值>    设置非机密展示属性字段（服务端仍加密存储）
+  --secret-field <键>[=<值>] 设置机密字段（可重复；省略 = 时在终端不回显输入）
+  --field-stdin <键>         从标准输入管道读取单字段密文（上限 16 KiB，拒含空字符）
+  --remove-field <键>        移除指定字段（可重复或逗号分隔）
+  --platform <平台>          指定使用哪个已配置客户端的身份
+  --json                     以 JSON 格式输出保存后的凭据元数据
+`,
+  'commands.cred.usage': `用法：kioku cred <操作> [参数…]
+
+管理 Kioku 加密托管凭据（所有机密值仅在传输时写入，绝不回显或落盘明文）。
+
+操作：
+  ls    列出可见的托管凭据目录、字段结构与允许场域
+  set   创建或局部更新托管加密凭据（支持复合字段、标准输入与交互式引导）
+
+{lsUsage}
+
+{setUsage}
+`,
+  'commands.cred.unsupportedServer': '当前服务端暂不支持命令行凭据管理，请升级服务端',
+  'commands.cred.serverEndpointNotFound': '接口不存在',
+  'commands.cred.errForbidden': '当前访问密钥缺少凭据访问或写入权限',
+  'commands.cred.invalidKind': '--kind 只收 {kinds}',
+  'commands.cred.invalidSlug':
+    '标识只用小写字母、数字、.、_ 和 -，以字母或数字开头，最长 64 个字符',
+  'commands.cred.invalidFieldHidden':
+    '{flag} 格式不对：字段名只用小写字母、数字、_ 和 -，以字母或数字开头，最长 64 个字符',
+  'commands.cred.invalidFieldName':
+    '{flag} 的字段名格式不对：只用小写字母、数字、_ 和 -，以字母或数字开头，最长 64 个字符',
+  'commands.cred.emptyLabel': '--label 不能为空',
+  'commands.cred.labelTooLong': '--label 最多 {max} 个字符',
+  'commands.cred.labelControlChars': '--label 不能含换行等控制字符',
+  'commands.cred.descTooLong': '--desc 最多 {max} 个字符',
+  'commands.cred.missingRealm': '--realm 后面要写场域标识',
+  'commands.cred.invalidRealm': '--realm 场域格式不对：{value}',
+  'commands.cred.tooManyRealms': '--realm 最多 {max} 个',
+  'commands.cred.emptyFieldValue': '字段 {name} 的值不能为空',
+  'commands.cred.nulFieldValue': '字段 {name} 的值不能包含空字符',
+  'commands.cred.fieldTooLarge': '字段 {name} 的值超出大小上限（16 KiB）',
+  'commands.cred.missingFlagValue': '{flag} 后面要写参数值',
+  'commands.cred.duplicateField': '字段 {name} 写了两次',
+  'commands.cred.plainFieldFormat': '--plain-field 须写成 <字段名>=<值>',
+  'commands.cred.descConflict': '--desc 与 --clear-desc 不能同时指定',
+  'commands.cred.realmConflict': '--realm 与 --unscoped 不能同时指定',
+  'commands.cred.duplicateStdinField': '--field-stdin 最多指定一次',
+  'commands.cred.missingRemoveField': '--remove-field 后面要写字段名',
+  'commands.cred.tooManySlugs': '每次只指定一个凭据标识',
+  'commands.cred.missingSlug': '要指定凭据标识，例如 kioku cred set db-prod --label 生产库',
+  'commands.cred.tooManyFields': '字段最多 {max} 个',
+  'commands.cred.tooManyRemoveFields': '--remove-field 最多 {max} 个',
+  'commands.cred.stdinPromptConflict': '--field-stdin 不能与交互式字段输入同时使用',
+  'commands.cred.fieldSetAndRemove': '字段 {name} 不能同时设置与移除',
+  'commands.cred.primaryAndRemove': '默认字段 {name} 不能同时被移除',
+  'commands.cred.stdinContainsNul': '字段 {name} 的标准输入包含空字符，已拒绝读取',
+  'commands.cred.stdinTooLarge': '字段 {name} 的标准输入超出大小上限（16 KiB）',
+  'commands.cred.stdinReadFailed': '无法从标准输入读取字段 {name}',
+  'commands.cred.stdinEmpty': '字段 {name} 的标准输入为空',
+  'commands.cred.missingSetOptions':
+    '请至少指定一个要设置的字段或属性（例如 --label、--field、--field-stdin 或 --remove-field）',
+  'commands.cred.noPrompts': '当前 Node.js 版本不支持交互式引导，请通过参数传入字段与属性',
+  'commands.cred.stdinRequiresPipe':
+    '--field-stdin 须配合管道或重定向标准输入使用；在终端安全输入请改用 -f <键> 或 --secret-field <键>',
+  'commands.cred.nonInteractiveFieldFormat':
+    '非交互终端中须写成 <字段名>=<值>，或使用 --field-stdin <字段名> 从标准输入读取',
+  'commands.cred.promptHiddenField': '字段 {name}（不回显）：',
+  'commands.cred.fieldSubject': '字段 {name}',
+  'commands.cred.missingAction': '请指定凭据操作：ls 或 set',
+  'commands.cred.unknownAction': '不认识的凭据操作 {action}（支持 ls、set）',
+  'commands.cred.fieldLabelParen': '（{label}）',
+  'commands.cred.tagPrimary': '[默认]',
+  'commands.cred.tagSecret': '[机密]',
+  'commands.cred.fieldsPrefix': '字段：',
+  'commands.cred.realmsUnscoped': '不限场域',
+  'commands.cred.realmsEmpty': '未分配场域',
+  'commands.cred.filterKind': '类型 {kind}',
+  'commands.cred.filterRealms': '场域 {realms}',
+  'commands.cred.listTitle': '托管凭据（{count} 条{filterSuffix}）',
+  'commands.cred.emptyFiltered': '暂无符合筛选条件的凭据',
+  'commands.cred.emptyList': '暂无托管凭据',
+  'commands.cred.descLine': '说明：{desc}',
+  'commands.cred.realmsLine': '允许场域：{realms}',
+  'commands.cred.fieldsLine': '字段：{fields}',
+  'commands.cred.savedCreated': '已创建加密凭据',
+  'commands.cred.savedUpdated': '已更新加密凭据',
+  'commands.cred.savedHeader': '{action}  {label}（{slug} · {kind}）',
+  'commands.cred.memoryRefPair': '记忆引用：{primary} 或 {field}',
+  'commands.cred.runExamplePair':
+    '运行示例：kioku run -e CRED={slug} -e FIELD={slug}#{field} -- <命令>',
+  'commands.cred.memoryRefSingle': '记忆引用：{primary}',
+  'commands.cred.runExampleSingle': '运行示例：kioku run -e CRED={slug} -- <命令>',
+  'commands.cred.interactive.intro': '配置加密凭据 · {slug}',
+  'commands.cred.interactive.selectKind': '选择凭据类型模板',
+  'commands.cred.interactive.labelPrompt': '凭据名称',
+  'commands.cred.interactive.labelEmpty': '名称不能为空',
+  'commands.cred.interactive.labelTooLong': '名称最多 {max} 个字符',
+  'commands.cred.interactive.labelControlChars': '名称不能含控制字符',
+  'commands.cred.interactive.descPrompt': '说明（可选，直接回车跳过）',
+  'commands.cred.interactive.descTooLong': '说明最多 {max} 个字符',
+  'commands.cred.interactive.fieldTitle': '{label}（{name}）',
+  'commands.cred.interactive.optionalSuffix': '（可选，直接回车跳过）',
+  'commands.cred.interactive.secretEmpty': '凭据值不能为空',
+  'commands.cred.interactive.fieldEmpty': '字段值不能为空',
+  'commands.cred.interactive.nulChar': '不能包含空字符',
+  'commands.cred.interactive.tooLarge': '超出大小上限（16 KiB）',
+  'commands.cred.interactive.atLeastOneField': '至少填写一个凭据字段值',
+  'commands.cred.interactive.realmsPrompt':
+    '允许场域（逗号分隔，例如 work,personal；直接回车沿用默认或保持原样）',
+  'commands.cred.interactive.realmsEmptyInvalid': '请输入有效的场域标识，或直接回车跳过',
+  'commands.cred.interactive.realmsInvalid': '场域格式不对：{value}',
+  'commands.cred.interactive.realmsTooMany': '允许场域最多 {max} 个',
 } as const

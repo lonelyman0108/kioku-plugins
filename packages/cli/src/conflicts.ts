@@ -22,6 +22,7 @@ import { dshHome } from './dsh.ts'
 import { hasInlineSecret, readSettings, readText, safeWrite, serialize } from './files.ts'
 import { geminiHome, geminiSettingsFile } from './gemini.ts'
 import { hermesHome, withEnv } from './hermes.ts'
+import { getLocale, resolveCliLocale, t, tFor, type Locale } from './i18n/index.ts'
 import { confirm } from './import.ts'
 import { openclawHome } from './openclaw.ts'
 import { opencodeHome } from './opencode.ts'
@@ -37,7 +38,7 @@ export const CONFLICT_TOOLS: Record<string, string> = {
   cipher: 'Cipher',
   'claude-mem': 'Claude-Mem',
   hindsight: 'Hindsight',
-  'unknown-memory': '疑似记忆 MCP',
+  'unknown-memory': t('common.conflicts.unknownMemoryTool', undefined, 'zh-CN'),
 }
 
 export interface ConflictItem {
@@ -207,6 +208,7 @@ function isKiokuSpec(rawText: string): boolean {
 export function matchMcpTool(
   name: string,
   entry: unknown,
+  locale: Locale = getLocale(),
 ): { tool: string; toolName: string; removable: boolean; hint?: string } | null {
   const key = String(name ?? '')
     .trim()
@@ -249,11 +251,12 @@ export function matchMcpTool(
     return { tool: 'hindsight', toolName: CONFLICT_TOOLS.hindsight, removable: true }
   }
   if (key === 'memory' || key === 'memory-mcp' || key === 'long-term-memory') {
+    const tr = tFor(locale)
     return {
       tool: 'unknown-memory',
-      toolName: CONFLICT_TOOLS['unknown-memory'],
+      toolName: tr('common.conflicts.unknownMemoryTool'),
       removable: false,
-      hint: '未命中已知记忆服务包名，确认不需要后可手动删除',
+      hint: tr('common.conflicts.unknownMemoryHint'),
     }
   }
   return null
@@ -470,9 +473,10 @@ function stripJsonc(raw: string): string {
 async function readConfigJson(
   file: string,
   jsonc = false,
+  locale: Locale = getLocale(),
 ): Promise<{ settings: Record<string, unknown>; text: string | null }> {
-  if (!jsonc) return readSettings(file)
-  const text = await readText(file)
+  if (!jsonc) return readSettings(file, locale)
+  const text = await readText(file, locale)
   if (text === null) return { settings: {}, text: null }
   const stripped = stripJsonc(text)
   if (!stripped.trim()) return { settings: {}, text }
@@ -483,7 +487,7 @@ async function readConfigJson(
     parsed = null
   }
   if (!isPlainObject(parsed)) {
-    throw new KiokuFailure(`${file} 不是 JSON 对象，没有改动它`)
+    throw new KiokuFailure(tFor(locale)('common.files.notJsonObject', { file }))
   }
   return { settings: parsed, text }
 }
@@ -491,14 +495,21 @@ async function readConfigJson(
 async function readJsonSafe(
   file: string,
   jsonc = false,
+  locale: Locale = getLocale(),
 ): Promise<
   | { ok: true; settings: Record<string, unknown>; text: string | null }
   | { ok: false; error: string }
 > {
   try {
-    return { ok: true, ...(await readConfigJson(file, jsonc)) }
+    return { ok: true, ...(await readConfigJson(file, jsonc, locale)) }
   } catch (err) {
-    return { ok: false, error: err instanceof KiokuFailure ? err.message : `无法读取 ${file}` }
+    return {
+      ok: false,
+      error:
+        err instanceof KiokuFailure
+          ? err.message
+          : tFor(locale)('common.conflicts.readFailedSimple', { file }),
+    }
   }
 }
 
@@ -562,6 +573,7 @@ async function scanJsonMcp(
     pruneEmptyParents = true,
     jsonc = false,
     onRemove,
+    locale = getLocale(),
   }: {
     platform: string
     file: string
@@ -573,10 +585,12 @@ async function scanJsonMcp(
       name: string,
       matched: NonNullable<ReturnType<typeof matchMcpTool>>,
     ) => Promise<boolean | void>
+    locale?: Locale
   },
 ): Promise<void> {
+  const tr = tFor(locale)
   const path = containerPath ?? [containerKey]
-  const res = await readJsonSafe(file, jsonc)
+  const res = await readJsonSafe(file, jsonc, locale)
   if (!res.ok || res.text === null) return
   const container = getNestedObject(res.settings, path)
   if (!container) return
@@ -584,12 +598,11 @@ async function scanJsonMcp(
   const pathId = path.length === 1 && path[0] === containerKey ? '' : `${path.join('/')}:`
   for (const [name, entry] of Object.entries(container)) {
     if (isKiokuSelfName(name)) continue
-    const matched = matchMcpTool(name, entry)
+    const matched = matchMcpTool(name, entry, locale)
     if (!matched) continue
     const label = formatContainerLabel(path, name)
     const hint =
-      matched.hint ??
-      (matched.removable && jsonc ? '清理 .jsonc 时会按标准 JSON 重排并去除注释' : undefined)
+      matched.hint ?? (matched.removable && jsonc ? tr('common.conflicts.jsoncHint') : undefined)
     items.push({
       id: `${platform}:${matched.tool}:mcp:${file}#${pathId}${name}`,
       platform,
@@ -609,7 +622,7 @@ async function scanJsonMcp(
               },
             ) => {
               const removedByCli = Boolean(onRemove ? await onRemove(name, matched) : false)
-              const latest = await readConfigJson(file, jsonc)
+              const latest = await readConfigJson(file, jsonc, locale)
               const { next, changed } = removeKeyAtPath(
                 latest.settings,
                 path,
@@ -618,8 +631,18 @@ async function scanJsonMcp(
               )
               if (!changed) {
                 return removedByCli
-                  ? { changed: true, message: `已从 ${plain(file)} 移除 ${label}` }
-                  : { changed: false, message: `${plain(file)} 里的 ${name} 已不在` }
+                  ? {
+                      changed: true,
+                      message: tr('common.conflicts.removedFromFile', {
+                        file: plain(file),
+                        label,
+                        note: '',
+                      }),
+                    }
+                  : {
+                      changed: false,
+                      message: tr('common.conflicts.missingInFile', { file: plain(file), name }),
+                    }
               }
               await safeWrite(file, serialize(next, latest.text), latest.text, {
                 backup: backupAllowed(
@@ -627,9 +650,13 @@ async function scanJsonMcp(
                   hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                   noBackupFiles,
                 ),
+                locale,
               })
-              const jsoncNote = jsonc ? '（已按标准 JSON 重排并去除注释）' : ''
-              return { changed: true, message: `已从 ${plain(file)} 移除 ${label}${jsoncNote}` }
+              const note = jsonc ? tr('common.conflicts.jsoncDoneNote') : ''
+              return {
+                changed: true,
+                message: tr('common.conflicts.removedFromFile', { file: plain(file), label, note }),
+              }
             },
           }
         : {}),
@@ -692,9 +719,10 @@ function filterHookEntriesByTool(
 // 扫描 { hooks: { <Event>: [ { hooks?: [{ command }] } | { command } ] } } 结构（Codex / Claude Code / Gemini 共用）
 async function scanNestedHooksObject(
   items: ConflictItem[],
-  { platform, file }: { platform: string; file: string },
+  { platform, file, locale = getLocale() }: { platform: string; file: string; locale?: Locale },
 ): Promise<void> {
-  const res = await readJsonSafe(file)
+  const tr = tFor(locale)
+  const res = await readJsonSafe(file, false, locale)
   if (!res.ok || res.text === null || !isPlainObject(res.settings.hooks)) return
 
   const foundTools = new Map<string, string>()
@@ -717,15 +745,18 @@ async function scanNestedHooksObject(
       tool,
       toolName,
       kind: 'hook',
-      summary: `${plain(file)} 里的 ${toolName} 钩子`,
+      summary: tr('common.conflicts.hookSummary', { file: plain(file), tool: toolName }),
       removable: true,
       remove: async (
         { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
       ) => {
-        const latest = await readSettings(file)
+        const latest = await readSettings(file, locale)
         const curHooks = latest.settings.hooks
         if (!isPlainObject(curHooks)) {
-          return { changed: false, message: `${plain(file)} 已无 hooks` }
+          return {
+            changed: false,
+            message: tr('common.conflicts.noHooksInFile', { file: plain(file) }),
+          }
         }
         const nextHooks: Record<string, unknown> = {}
         let changed = false
@@ -738,7 +769,12 @@ async function scanNestedHooksObject(
           if (evChanged) changed = true
           if (filtered.length) nextHooks[ev] = filtered
         }
-        if (!changed) return { changed: false, message: `${toolName} 钩子已不在` }
+        if (!changed) {
+          return {
+            changed: false,
+            message: tr('common.conflicts.hookAlreadyGone', { tool: toolName }),
+          }
+        }
         const next = { ...latest.settings }
         if (Object.keys(nextHooks).length) next.hooks = nextHooks
         else delete next.hooks
@@ -748,8 +784,12 @@ async function scanNestedHooksObject(
             hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
             noBackupFiles,
           ),
+          locale,
         })
-        return { changed: true, message: `已从 ${plain(file)} 移除 ${toolName} 钩子` }
+        return {
+          changed: true,
+          message: tr('common.conflicts.hookRemoved', { file: plain(file), tool: toolName }),
+        }
       },
     })
   }
@@ -767,6 +807,7 @@ async function scanPathRemoval(
     checkDir,
     beforeRemove,
     afterRemove,
+    locale = getLocale(),
   }: {
     platform: string
     tool: string
@@ -777,8 +818,10 @@ async function scanPathRemoval(
     checkDir?: (dir: string) => Promise<boolean>
     beforeRemove?: () => Promise<boolean>
     afterRemove?: (ctx: { env: Env; cwd: string; noBackupFiles: Set<string> }) => Promise<void>
+    locale?: Locale
   },
 ): Promise<void> {
+  const tr = tFor(locale)
   let st
   try {
     st = await lstat(target)
@@ -801,15 +844,26 @@ async function scanPathRemoval(
         try {
           await unlink(target)
           if (afterRemove) await afterRemove(ctx)
-          return { changed: true, message: `已移除符号链接 ${plain(target)}` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.symlinkRemoved', { target: plain(target) }),
+          }
         } catch (err) {
           if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
             if (afterRemove) await afterRemove(ctx)
             return preHandled
-              ? { changed: true, message: `已卸载 ${plain(target)}` }
-              : { changed: false, message: `${plain(target)} 已不在` }
+              ? {
+                  changed: true,
+                  message: tr('common.conflicts.uninstalledTarget', { target: plain(target) }),
+                }
+              : {
+                  changed: false,
+                  message: tr('common.conflicts.targetGone', { target: plain(target) }),
+                }
           }
-          throw new KiokuFailure(`无法移除 ${plain(target)}`)
+          throw new KiokuFailure(
+            tr('common.conflicts.removeFailedTarget', { target: plain(target) }),
+          )
         }
       },
     })
@@ -834,9 +888,15 @@ async function scanPathRemoval(
           if (existed) await rm(target, { recursive: true, force: true })
           if (afterRemove) await afterRemove(ctx)
           if (!existed && !preHandled) {
-            return { changed: false, message: `${plain(target)} 已不在` }
+            return {
+              changed: false,
+              message: tr('common.conflicts.targetGone', { target: plain(target) }),
+            }
           }
-          return { changed: true, message: `已移除目录 ${plain(target)}` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.dirRemoved', { target: plain(target) }),
+          }
         },
       })
     } else {
@@ -846,7 +906,7 @@ async function scanPathRemoval(
         tool,
         toolName,
         kind: 'warning',
-        summary: `${summary}（不是符号链接且缺少托管标记，未自动删除）`,
+        summary: tr('common.conflicts.dirUnmanaged', { summary }),
         removable: false,
       })
     }
@@ -858,7 +918,7 @@ async function scanPathRemoval(
     tool,
     toolName,
     kind: 'warning',
-    summary: `${summary}（非预期文件类型，未自动删除）`,
+    summary: tr('common.conflicts.unexpectedFileType', { summary }),
     removable: false,
   })
 }
@@ -866,8 +926,13 @@ async function scanPathRemoval(
 // 扫描 plugins/cache 下的直接与嵌套（<marketplace>/<plugin>）冲突缓存目录
 async function scanPluginCacheDir(
   items: ConflictItem[],
-  { platform, cacheDir }: { platform: string; cacheDir: string },
+  {
+    platform,
+    cacheDir,
+    locale = getLocale(),
+  }: { platform: string; cacheDir: string; locale?: Locale },
 ): Promise<void> {
+  const tr = tFor(locale)
   const topEntries = await readdir(cacheDir).catch(() => [] as string[])
   for (const name of topEntries.sort()) {
     if (name.toLowerCase().includes('kioku')) continue
@@ -880,7 +945,8 @@ async function scanPluginCacheDir(
         toolName: direct.toolName,
         kind: 'plugin',
         target: full,
-        summary: `插件缓存 ${plain(full)}`,
+        summary: tr('common.conflicts.pluginCache', { path: plain(full) }),
+        locale,
       })
       continue
     }
@@ -898,7 +964,8 @@ async function scanPluginCacheDir(
         toolName: nested.toolName,
         kind: 'plugin',
         target: nestedPath,
-        summary: `插件缓存 ${plain(nestedPath)}`,
+        summary: tr('common.conflicts.pluginCache', { path: plain(nestedPath) }),
+        locale,
       })
     }
   }
@@ -976,8 +1043,12 @@ function matchAgyHooksSpec(spec: Record<string, unknown>): Map<string, string> {
 }
 
 // 扫描 Antigravity hooks.json：顶层键为钩子名，内部包含平铺事件数组与 matcher 分组事件数组
-async function scanAgyHooks(items: ConflictItem[], { file }: { file: string }): Promise<void> {
-  const res = await readJsonSafe(file)
+async function scanAgyHooks(
+  items: ConflictItem[],
+  { file, locale = getLocale() }: { file: string; locale?: Locale },
+): Promise<void> {
+  const tr = tFor(locale)
+  const res = await readJsonSafe(file, false, locale)
   if (!res.ok || res.text === null) return
 
   for (const [hookName, spec] of Object.entries(res.settings)) {
@@ -990,14 +1061,23 @@ async function scanAgyHooks(items: ConflictItem[], { file }: { file: string }): 
         tool: nameMatch.tool,
         toolName: nameMatch.toolName,
         kind: 'hook',
-        summary: `钩子 ${plain(hookName)}（${plain(file)}）`,
+        summary: tr('common.conflicts.namedHookSummary', {
+          hook: plain(hookName),
+          file: plain(file),
+        }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          const latest = await readSettings(file)
+          const latest = await readSettings(file, locale)
           if (!Object.hasOwn(latest.settings, hookName)) {
-            return { changed: false, message: `${plain(file)} 里的钩子 ${plain(hookName)} 已不在` }
+            return {
+              changed: false,
+              message: tr('common.conflicts.namedHookGone', {
+                file: plain(file),
+                hook: plain(hookName),
+              }),
+            }
           }
           const next = { ...latest.settings }
           delete next[hookName]
@@ -1007,8 +1087,15 @@ async function scanAgyHooks(items: ConflictItem[], { file }: { file: string }): 
               hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
               noBackupFiles,
             ),
+            locale,
           })
-          return { changed: true, message: `已从 ${plain(file)} 移除钩子 ${plain(hookName)}` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.namedHookRemoved', {
+              file: plain(file),
+              hook: plain(hookName),
+            }),
+          }
         },
       })
       continue
@@ -1022,15 +1109,25 @@ async function scanAgyHooks(items: ConflictItem[], { file }: { file: string }): 
         tool,
         toolName,
         kind: 'hook',
-        summary: `${plain(file)} 里的 ${toolName} 钩子（${plain(hookName)}）`,
+        summary: tr('common.conflicts.toolNamedHookSummary', {
+          file: plain(file),
+          tool: toolName,
+          hook: plain(hookName),
+        }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          const latest = await readSettings(file)
+          const latest = await readSettings(file, locale)
           const curSpec = latest.settings[hookName]
           if (!isPlainObject(curSpec)) {
-            return { changed: false, message: `${plain(file)} 里的钩子 ${plain(hookName)} 已不在` }
+            return {
+              changed: false,
+              message: tr('common.conflicts.namedHookGone', {
+                file: plain(file),
+                hook: plain(hookName),
+              }),
+            }
           }
           const nextSpec: Record<string, unknown> = {}
           let changed = false
@@ -1047,7 +1144,12 @@ async function scanAgyHooks(items: ConflictItem[], { file }: { file: string }): 
               hasAnyEvent = true
             }
           }
-          if (!changed) return { changed: false, message: `${toolName} 钩子已不在` }
+          if (!changed) {
+            return {
+              changed: false,
+              message: tr('common.conflicts.hookAlreadyGone', { tool: toolName }),
+            }
+          }
           const next = { ...latest.settings }
           if (hasAnyEvent) next[hookName] = nextSpec
           else delete next[hookName]
@@ -1057,10 +1159,15 @@ async function scanAgyHooks(items: ConflictItem[], { file }: { file: string }): 
               hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
               noBackupFiles,
             ),
+            locale,
           })
           return {
             changed: true,
-            message: `已从 ${plain(file)} 移除 ${toolName} 钩子（${plain(hookName)}）`,
+            message: tr('common.conflicts.toolNamedHookRemoved', {
+              file: plain(file),
+              tool: toolName,
+              hook: plain(hookName),
+            }),
           }
         },
       })
@@ -1082,9 +1189,10 @@ function matchAgyPluginPath(rawPath: string): MatchedConflictTool | null {
 
 async function scanAgyPluginsJson(
   items: ConflictItem[],
-  { file }: { file: string },
+  { file, locale = getLocale() }: { file: string; locale?: Locale },
 ): Promise<void> {
-  const res = await readJsonSafe(file)
+  const tr = tFor(locale)
+  const res = await readJsonSafe(file, false, locale)
   if (!res.ok || res.text === null) return
 
   for (const field of ['entries', 'inherits'] as const) {
@@ -1096,28 +1204,39 @@ async function scanAgyPluginsJson(
       const entryKey = entryPath || serializeSpec(entry)
       const pathMatch = matchAgyPluginPath(entryPath)
       if (pathMatch) {
+        const entryDisplay = plain(entryPath || pathMatch.toolName)
         items.push({
           id: `agy:${pathMatch.tool}:plugins-json:${file}#${field}:${entryKey}`,
           platform: 'agy',
           tool: pathMatch.tool,
           toolName: pathMatch.toolName,
           kind: 'plugin',
-          summary: `${plain(file)} 的 ${field} 里的 ${plain(entryPath || pathMatch.toolName)}`,
+          summary: tr('common.conflicts.fieldEntrySummary', {
+            file: plain(file),
+            field,
+            entry: entryDisplay,
+          }),
           removable: true,
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
-            const latest = await readSettings(file)
+            const latest = await readSettings(file, locale)
             const curList = latest.settings[field]
             if (!Array.isArray(curList)) {
-              return { changed: false, message: `${plain(file)} 的 ${field} 已不在` }
+              return {
+                changed: false,
+                message: tr('common.conflicts.fieldGone', { file: plain(file), field }),
+              }
             }
             const filtered = curList.filter((item) => {
               const p = isPlainObject(item) && typeof item.path === 'string' ? item.path : ''
               return (p || serializeSpec(item)) !== entryKey
             })
             if (filtered.length === curList.length) {
-              return { changed: false, message: `${plain(entryPath || pathMatch.toolName)} 已不在` }
+              return {
+                changed: false,
+                message: tr('common.conflicts.entryGone', { entry: entryDisplay }),
+              }
             }
             const next = { ...latest.settings }
             if (filtered.length) next[field] = filtered
@@ -1128,10 +1247,15 @@ async function scanAgyPluginsJson(
                 hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                 noBackupFiles,
               ),
+              locale,
             })
             return {
               changed: true,
-              message: `已从 ${plain(file)} 移除 ${field} 里的 ${plain(entryPath || pathMatch.toolName)}`,
+              message: tr('common.conflicts.fieldEntryRemoved', {
+                file: plain(file),
+                field,
+                entry: entryDisplay,
+              }),
             }
           },
         })
@@ -1151,15 +1275,23 @@ async function scanAgyPluginsJson(
           tool: incMatch.tool,
           toolName: incMatch.toolName,
           kind: 'plugin',
-          summary: `${plain(file)} 的 ${field}（${plain(entryPath || incMatch.toolName)}）的 include_only 里的 ${plain(rawItem)}`,
+          summary: tr('common.conflicts.includeOnlySummary', {
+            file: plain(file),
+            field,
+            entry: plain(entryPath || incMatch.toolName),
+            item: plain(rawItem),
+          }),
           removable: true,
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
-            const latest = await readSettings(file)
+            const latest = await readSettings(file, locale)
             const curList = latest.settings[field]
             if (!Array.isArray(curList)) {
-              return { changed: false, message: `${plain(file)} 的 ${field} 已不在` }
+              return {
+                changed: false,
+                message: tr('common.conflicts.fieldGone', { file: plain(file), field }),
+              }
             }
             let changed = false
             const nextList: unknown[] = []
@@ -1183,7 +1315,10 @@ async function scanAgyPluginsJson(
               }
             }
             if (!changed) {
-              return { changed: false, message: `${plain(rawItem)} 已不在` }
+              return {
+                changed: false,
+                message: tr('common.conflicts.entryGone', { entry: plain(rawItem) }),
+              }
             }
             const next = { ...latest.settings }
             if (nextList.length) next[field] = nextList
@@ -1194,10 +1329,15 @@ async function scanAgyPluginsJson(
                 hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                 noBackupFiles,
               ),
+              locale,
             })
             return {
               changed: true,
-              message: `已从 ${plain(file)} 的 ${field} 移除 include_only 里的 ${plain(rawItem)}`,
+              message: tr('common.conflicts.includeOnlyRemoved', {
+                file: plain(file),
+                field,
+                item: plain(rawItem),
+              }),
             }
           },
         })
@@ -1206,7 +1346,11 @@ async function scanAgyPluginsJson(
   }
 }
 
-async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+async function scanAgyConflicts(
+  items: ConflictItem[],
+  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+) {
+  const tr = tFor(locale)
   const home = agyHome(env)
   const includeLegacy = !env.AGY_HOME && hasExplicitOrHostHome(env)
   const legacyDirs = includeLegacy
@@ -1223,7 +1367,7 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
     ...legacyDirs.map((dir) => join(dir, 'mcp_config.json')),
   ])
   for (const file of mcpFiles) {
-    await scanJsonMcp(items, { platform: 'agy', file, containerKey: 'mcpServers' })
+    await scanJsonMcp(items, { platform: 'agy', file, containerKey: 'mcpServers', locale })
   }
 
   const hookFiles = uniquePaths([
@@ -1232,7 +1376,7 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
     ...legacyDirs.map((dir) => join(dir, 'hooks.json')),
   ])
   for (const file of hookFiles) {
-    await scanAgyHooks(items, { file })
+    await scanAgyHooks(items, { file, locale })
   }
 
   const configFile = join(home, 'config.json')
@@ -1251,8 +1395,9 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
         toolName: CONFLICT_TOOLS[tool],
         kind: 'plugin',
         target: dir,
-        summary: `插件目录 ${plain(dir)}`,
+        summary: tr('common.conflicts.pluginDir', { dir: plain(dir) }),
         checkDir: (p) => hasAgyPluginManifest(p, [...new Set([dirName, tool])]),
+        locale,
         ...(isGlobalPlugin
           ? {
               afterRemove: async ({ noBackupFiles }) => {
@@ -1267,7 +1412,7 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
     }
   }
 
-  const cfgRes = await readJsonSafe(configFile)
+  const cfgRes = await readJsonSafe(configFile, false, locale)
   if (cfgRes.ok && cfgRes.text !== null && isPlainObject(cfgRes.settings.plugins)) {
     for (const pluginKey of Object.keys(cfgRes.settings.plugins)) {
       if (handledConfigKeys.has(pluginKey)) continue
@@ -1279,7 +1424,10 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'plugin',
-        summary: `插件配置 plugins.${plain(pluginKey)}（${plain(configFile)}）`,
+        summary: tr('common.conflicts.pluginConfig', {
+          key: plain(pluginKey),
+          file: plain(configFile),
+        }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
@@ -1288,11 +1436,17 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
           return changed
             ? {
                 changed: true,
-                message: `已从 ${plain(configFile)} 移除 plugins.${plain(pluginKey)}`,
+                message: tr('common.conflicts.pluginConfigRemoved', {
+                  file: plain(configFile),
+                  key: plain(pluginKey),
+                }),
               }
             : {
                 changed: false,
-                message: `${plain(configFile)} 里的 plugins.${plain(pluginKey)} 已不在`,
+                message: tr('common.conflicts.pluginConfigGone', {
+                  file: plain(configFile),
+                  key: plain(pluginKey),
+                }),
               }
         },
       })
@@ -1303,7 +1457,7 @@ async function scanAgyConflicts(items: ConflictItem[], { env, cwd }: { env: Env;
     join(home, 'plugins.json'),
     join(cwd, '.agents', 'plugins.json'),
   ])) {
-    await scanAgyPluginsJson(items, { file })
+    await scanAgyPluginsJson(items, { file, locale })
   }
 }
 
@@ -1318,7 +1472,11 @@ const GEMINI_CONFLICT_EXTENSIONS: Array<[string, string]> = [
   ['cipher', 'cipher'],
 ]
 
-async function scanGeminiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+async function scanGeminiConflicts(
+  items: ConflictItem[],
+  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+) {
+  const tr = tFor(locale)
   const home = geminiHome(env)
   const geminiBin = resolvePlatformCommand('gemini', env)
 
@@ -1330,8 +1488,9 @@ async function scanGeminiConflicts(items: ConflictItem[], { env, cwd }: { env: E
       platform: 'gemini',
       file,
       containerKey: 'mcpServers',
+      locale,
     })
-    await scanNestedHooksObject(items, { platform: 'gemini', file })
+    await scanNestedHooksObject(items, { platform: 'gemini', file, locale })
   }
 
   for (const [tool, dirName] of GEMINI_CONFLICT_EXTENSIONS) {
@@ -1344,9 +1503,10 @@ async function scanGeminiConflicts(items: ConflictItem[], { env, cwd }: { env: E
         toolName: CONFLICT_TOOLS[tool],
         kind: 'plugin',
         target: dir,
-        summary: `Gemini 扩展 ${plain(dir)}`,
+        summary: tr('common.conflicts.geminiExt', { dir: plain(dir) }),
         checkDir: (p) =>
           hasJsonName(join(p, 'gemini-extension.json'), [...new Set([dirName, tool])]),
+        locale,
         ...(isUserExt && geminiBin
           ? {
               beforeRemove: async () => {
@@ -1379,7 +1539,12 @@ function matchClaudeConflictPlugin(pluginId: string) {
   return CLAUDE_CONFLICT_PLUGINS.find((p) => normalized.startsWith(p.prefix)) ?? null
 }
 
-async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+async function scanClaudeConflicts(
+  items: ConflictItem[],
+  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+) {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const home = claudeHome(env)
   const userSettingsFile = join(home, 'settings.json')
   const claudeBin = resolvePlatformCommand('claude-code', env)
@@ -1410,8 +1575,9 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
       file: claudeJson,
       containerKey: 'mcpServers',
       onRemove: removeClaudeMcp,
+      locale,
     })
-    const claudeJsonRes = await readJsonSafe(claudeJson)
+    const claudeJsonRes = await readJsonSafe(claudeJson, false, locale)
     if (
       claudeJsonRes.ok &&
       claudeJsonRes.text !== null &&
@@ -1431,6 +1597,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
           containerPath: ['projects', projectKey, 'mcpServers'],
           pruneEmptyParents: false,
           onRemove: removeClaudeMcp,
+          locale,
         })
       }
     }
@@ -1442,6 +1609,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
     file: join(cwd, '.mcp.json'),
     containerKey: 'mcpServers',
     onRemove: removeClaudeProjectMcp,
+    locale,
   })
 
   // 用户级与项目级 settings.json（绝不触碰独立产品 Claude Desktop 的 claude_desktop_config.json）
@@ -1459,10 +1627,11 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
       file: settingsFile,
       containerKey: 'mcpServers',
       onRemove: isUserSettings ? removeClaudeMcp : undefined,
+      locale,
     })
-    await scanNestedHooksObject(items, { platform: 'claude-code', file: settingsFile })
+    await scanNestedHooksObject(items, { platform: 'claude-code', file: settingsFile, locale })
 
-    const res = await readJsonSafe(settingsFile)
+    const res = await readJsonSafe(settingsFile, false, locale)
     if (!res.ok || res.text === null) continue
 
     const enabled = res.settings.enabledPlugins
@@ -1478,7 +1647,10 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
           tool: match.tool,
           toolName: match.toolName,
           kind: 'plugin',
-          summary: `插件 ${plain(pluginId)}（${plain(settingsFile)}）`,
+          summary: tr('common.conflicts.pluginInFile', {
+            pluginId: plain(pluginId),
+            file: plain(settingsFile),
+          }),
           removable: true,
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
@@ -1491,7 +1663,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
               })
               removedByCli = cliRes.ok
             }
-            const latest = await readSettings(settingsFile)
+            const latest = await readSettings(settingsFile, locale)
             const curEnabled = latest.settings.enabledPlugins
             let fileChanged = false
             if (isPlainObject(curEnabled) && Object.hasOwn(curEnabled, pluginId)) {
@@ -1506,16 +1678,23 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
                   hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                   noBackupFiles,
                 ),
+                locale,
               })
               fileChanged = true
             }
             if (!fileChanged && !removedByCli) {
               return {
                 changed: false,
-                message: `${plain(settingsFile)} 里的 ${plain(pluginId)} 已不在`,
+                message: tr('common.conflicts.missingInFile', {
+                  file: plain(settingsFile),
+                  name: plain(pluginId),
+                }),
               }
             }
-            return { changed: true, message: `已卸载 Claude Code 插件 ${plain(pluginId)}` }
+            return {
+              changed: true,
+              message: tr('common.conflicts.claudeUninstalled', { pluginId: plain(pluginId) }),
+            }
           },
         })
       }
@@ -1531,15 +1710,21 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
           tool: 'lore',
           toolName: 'Lore',
           kind: 'env',
-          summary: `${plain(settingsFile)} 里的环境变量 ${foundKeys.join('、')}`,
+          summary: tr('common.conflicts.envKeysSummary', {
+            file: plain(settingsFile),
+            keys: foundKeys.join(sep),
+          }),
           removable: true,
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
-            const latest = await readSettings(settingsFile)
+            const latest = await readSettings(settingsFile, locale)
             const curEnv = latest.settings.env
             if (!isPlainObject(curEnv)) {
-              return { changed: false, message: `${plain(settingsFile)} 里的 env 已不在` }
+              return {
+                changed: false,
+                message: tr('common.conflicts.envSectionGone', { file: plain(settingsFile) }),
+              }
             }
             const nextEnv = { ...curEnv }
             let changed = false
@@ -1549,14 +1734,18 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
                 changed = true
               }
             }
-            if (!changed) return { changed: false, message: '环境变量已清理' }
+            if (!changed) return { changed: false, message: tr('common.conflicts.envCleaned') }
             const next = { ...latest.settings }
             if (Object.keys(nextEnv).length) next.env = nextEnv
             else delete next.env
             await safeWrite(settingsFile, serialize(next, latest.text), latest.text, {
               backup: backupAllowed(settingsFile, true, noBackupFiles),
+              locale,
             })
-            return { changed: true, message: `已从 ${plain(settingsFile)} 移除 Lore 环境变量` }
+            return {
+              changed: true,
+              message: tr('common.conflicts.envRemoved', { file: plain(settingsFile) }),
+            }
           },
         })
       }
@@ -1565,7 +1754,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
 
   // installed_plugins.json 中残留的已安装冲突插件（无 CLI 时与 settings.json 一次同时清理）
   const installedFile = join(home, 'plugins', 'installed_plugins.json')
-  const installedRes = await readJsonSafe(installedFile)
+  const installedRes = await readJsonSafe(installedFile, false, locale)
   if (installedRes.ok && installedRes.text !== null) {
     const usesNestedPlugins = isPlainObject(installedRes.settings.plugins)
     const container = usesNestedPlugins
@@ -1586,7 +1775,10 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
         tool: match.tool,
         toolName: match.toolName,
         kind: 'plugin',
-        summary: `已安装插件 ${plain(pluginId)}（${plain(installedFile)}）`,
+        summary: tr('common.conflicts.installedPluginInFile', {
+          pluginId: plain(pluginId),
+          file: plain(installedFile),
+        }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
@@ -1599,7 +1791,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
             })
             uninstalledByCli = resUninstall.ok
           }
-          const latest = await readSettings(installedFile)
+          const latest = await readSettings(installedFile, locale)
           const path = isPlainObject(latest.settings.plugins) ? ['plugins'] : []
           const targetObj = path.length
             ? (latest.settings.plugins as Record<string, unknown>)
@@ -1617,18 +1809,22 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
                 hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                 noBackupFiles,
               ),
+              locale,
             })
             changed = true
           }
           if (!changed && !uninstalledByCli) {
             return {
               changed: false,
-              message: `${plain(installedFile)} 里的 ${plain(pluginId)} 已不在`,
+              message: tr('common.conflicts.missingInFile', {
+                file: plain(installedFile),
+                name: plain(pluginId),
+              }),
             }
           }
           return {
             changed: true,
-            message: `已卸载 Claude Code 插件 ${plain(pluginId)}`,
+            message: tr('common.conflicts.claudeUninstalled', { pluginId: plain(pluginId) }),
           }
         },
       })
@@ -1638,6 +1834,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
   await scanPluginCacheDir(items, {
     platform: 'claude-code',
     cacheDir: join(home, 'plugins', 'cache'),
+    locale,
   })
 
   const guidanceFile = join(home, 'lore-guidance.md')
@@ -1648,20 +1845,26 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
       tool: 'lore',
       toolName: 'Lore',
       kind: 'guidance',
-      summary: `指引文件 ${plain(guidanceFile)}`,
+      summary: tr('common.conflicts.guidanceFile', { file: plain(guidanceFile) }),
       removable: true,
       remove: async () => {
         if (!(await lstat(guidanceFile).catch(() => null))) {
-          return { changed: false, message: `${plain(guidanceFile)} 已不在` }
+          return {
+            changed: false,
+            message: tr('common.conflicts.targetGone', { target: plain(guidanceFile) }),
+          }
         }
         await rm(guidanceFile, { force: true })
-        return { changed: true, message: `已删除 ${plain(guidanceFile)}` }
+        return {
+          changed: true,
+          message: tr('common.conflicts.deletedFile', { file: plain(guidanceFile) }),
+        }
       },
     })
   }
 
   const claudeMd = join(home, 'CLAUDE.md')
-  const mdText = await readText(claudeMd).catch(() => null)
+  const mdText = await readText(claudeMd, locale).catch(() => null)
   if (mdText !== null) {
     const lines = mdText.split(/\r?\n/)
     const hasImport = lines.some((line) => LORE_GUIDANCE_IMPORT.test(line))
@@ -1672,24 +1875,35 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
         tool: 'lore',
         toolName: 'Lore',
         kind: 'guidance',
-        summary: `${plain(claudeMd)} 里的 lore-guidance.md 导入行`,
+        summary: tr('common.conflicts.loreImportLine', { file: plain(claudeMd) }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          const latest = await readText(claudeMd)
-          if (latest === null) return { changed: false, message: `${plain(claudeMd)} 已不在` }
+          const latest = await readText(claudeMd, locale)
+          if (latest === null) {
+            return {
+              changed: false,
+              message: tr('common.conflicts.targetGone', { target: plain(claudeMd) }),
+            }
+          }
           const eol = latest.includes('\r\n') ? '\r\n' : '\n'
           const filtered = latest.split(/\r?\n/).filter((line) => !LORE_GUIDANCE_IMPORT.test(line))
           while (filtered.length && filtered[0] === '') filtered.shift()
           const next = filtered.join(eol)
           const normalized =
             next && latest.endsWith('\n') && !next.endsWith(eol) ? `${next}${eol}` : next
-          if (normalized === latest) return { changed: false, message: '导入行已不在' }
+          if (normalized === latest) {
+            return { changed: false, message: tr('common.conflicts.importLineGone') }
+          }
           await safeWrite(claudeMd, normalized, latest, {
             backup: backupAllowed(claudeMd, hasInlineSecret(latest), noBackupFiles),
+            locale,
           })
-          return { changed: true, message: `已从 ${plain(claudeMd)} 移除 lore-guidance.md 导入行` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.loreImportRemoved', { file: plain(claudeMd) }),
+          }
         },
       })
     } else if (/\blore_(?:boot|search|get_node)\b/i.test(mdText)) {
@@ -1699,7 +1913,7 @@ async function scanClaudeConflicts(items: ConflictItem[], { env, cwd }: { env: E
         tool: 'lore',
         toolName: 'Lore',
         kind: 'warning',
-        summary: `${plain(claudeMd)} 里仍有手写的 Lore 指引（未自动修改）`,
+        summary: tr('common.conflicts.manualLoreGuidance', { file: plain(claudeMd) }),
         removable: false,
       })
     }
@@ -1831,9 +2045,11 @@ async function scanCodexTomlFile(
     env,
     codexBin,
     isUserConfig,
-  }: { cfgPath: string; env: Env; codexBin: string | null; isUserConfig: boolean },
+    locale = getLocale(),
+  }: { cfgPath: string; env: Env; codexBin: string | null; isUserConfig: boolean; locale?: Locale },
 ): Promise<void> {
-  const text = await readText(cfgPath).catch(() => null)
+  const tr = tFor(locale)
+  const text = await readText(cfgPath, locale).catch(() => null)
   if (text === null) return
 
   const { lines, sections } = scanCodexTomlSections(text)
@@ -1877,22 +2093,45 @@ async function scanCodexTomlFile(
               if (rmMarket.ok) removedByCli = true
             }
           }
-          const latest = await readText(cfgPath)
+          const latest = await readText(cfgPath, locale)
           if (latest === null) {
             return removedByCli
-              ? { changed: true, message: `已卸载 Codex 插件 ${plain(pluginName)}` }
-              : { changed: false, message: `${plain(cfgPath)} 已不在` }
+              ? {
+                  changed: true,
+                  message: tr('common.conflicts.codexPluginUninstalled', {
+                    name: plain(pluginName),
+                  }),
+                }
+              : {
+                  changed: false,
+                  message: tr('common.conflicts.targetGone', { target: plain(cfgPath) }),
+                }
           }
           const next = removeTomlSections(latest, [sec.name])
           if (next === latest) {
             return removedByCli
-              ? { changed: true, message: `已卸载 Codex 插件 ${plain(pluginName)}` }
-              : { changed: false, message: `[${sec.name}] 已不在` }
+              ? {
+                  changed: true,
+                  message: tr('common.conflicts.codexPluginUninstalled', {
+                    name: plain(pluginName),
+                  }),
+                }
+              : {
+                  changed: false,
+                  message: tr('common.conflicts.sectionGone', { section: sec.name }),
+                }
           }
           await safeWrite(cfgPath, next, latest, {
             backup: backupAllowed(cfgPath, hasInlineSecret(latest), noBackupFiles),
+            locale,
           })
-          return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${sec.name}]` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.sectionRemoved', {
+              file: plain(cfgPath),
+              section: sec.name,
+            }),
+          }
         },
       })
       continue
@@ -1948,22 +2187,41 @@ async function scanCodexTomlFile(
           })
           if (res.ok) removedByCli = true
         }
-        const latest = await readText(cfgPath)
+        const latest = await readText(cfgPath, locale)
         if (latest === null) {
           return removedByCli
-            ? { changed: true, message: `已移除 Codex 插件市场 ${plain(mpName)}` }
-            : { changed: false, message: `${plain(cfgPath)} 已不在` }
+            ? {
+                changed: true,
+                message: tr('common.conflicts.codexMarketplaceRemoved', { name: plain(mpName) }),
+              }
+            : {
+                changed: false,
+                message: tr('common.conflicts.targetGone', { target: plain(cfgPath) }),
+              }
         }
         const next = removeTomlSections(latest, [group.root, `marketplaces.${mpName}`])
         if (next === latest) {
           return removedByCli
-            ? { changed: true, message: `已移除 Codex 插件市场 ${plain(mpName)}` }
-            : { changed: false, message: `[${group.root}] 已不在` }
+            ? {
+                changed: true,
+                message: tr('common.conflicts.codexMarketplaceRemoved', { name: plain(mpName) }),
+              }
+            : {
+                changed: false,
+                message: tr('common.conflicts.sectionGone', { section: group.root }),
+              }
         }
         await safeWrite(cfgPath, next, latest, {
           backup: backupAllowed(cfgPath, hasInlineSecret(latest), noBackupFiles),
+          locale,
         })
-        return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${group.root}]` }
+        return {
+          changed: true,
+          message: tr('common.conflicts.sectionRemoved', {
+            file: plain(cfgPath),
+            section: group.root,
+          }),
+        }
       },
     })
   }
@@ -1972,7 +2230,7 @@ async function scanCodexTomlFile(
   const inlineMcpServers = findCodexInlineMcpServers(text)
   for (const inlineName of inlineMcpServers) {
     if (mcpGroups.has(inlineName)) continue
-    const matched = matchMcpTool(inlineName, '')
+    const matched = matchMcpTool(inlineName, '', locale)
     if (!matched) continue
     items.push({
       id: `codex:${matched.tool}:inline:${cfgPath}#${inlineName}`,
@@ -1980,16 +2238,18 @@ async function scanCodexTomlFile(
       tool: matched.tool,
       toolName: matched.toolName,
       kind: 'warning',
-      summary: `${plain(cfgPath)} 里用行内表或带点键定义了 ${inlineName}（未自动修改，需手动删掉）`,
+      summary: tr('common.conflicts.codexInlineToml', { file: plain(cfgPath), name: inlineName }),
       removable: false,
       ...(isUserConfig && codexBin
-        ? { hint: `可运行 ${displayCodex} mcp remove ${inlineName}，或手动编辑 config.toml` }
+        ? {
+            hint: tr('common.conflicts.codexInlineHint', { cmd: displayCodex, name: inlineName }),
+          }
         : {}),
     })
   }
 
   for (const [serverName, group] of mcpGroups) {
-    const matched = matchMcpTool(serverName, group.lines.join('\n'))
+    const matched = matchMcpTool(serverName, group.lines.join('\n'), locale)
     if (!matched) continue
     items.push({
       id: `codex:${matched.tool}:mcp:${cfgPath}#${serverName}`,
@@ -2016,22 +2276,41 @@ async function scanCodexTomlFile(
                 })
                 if (res.ok) removedByCli = true
               }
-              const latest = await readText(cfgPath)
+              const latest = await readText(cfgPath, locale)
               if (latest === null) {
                 return removedByCli
-                  ? { changed: true, message: `已移除 Codex MCP ${plain(serverName)}` }
-                  : { changed: false, message: `${plain(cfgPath)} 已不在` }
+                  ? {
+                      changed: true,
+                      message: tr('common.conflicts.codexMcpRemoved', { name: plain(serverName) }),
+                    }
+                  : {
+                      changed: false,
+                      message: tr('common.conflicts.targetGone', { target: plain(cfgPath) }),
+                    }
               }
               const next = removeTomlSections(latest, [group.root, `mcp_servers.${serverName}`])
               if (next === latest) {
                 return removedByCli
-                  ? { changed: true, message: `已移除 Codex MCP ${plain(serverName)}` }
-                  : { changed: false, message: `[${group.root}] 已不在` }
+                  ? {
+                      changed: true,
+                      message: tr('common.conflicts.codexMcpRemoved', { name: plain(serverName) }),
+                    }
+                  : {
+                      changed: false,
+                      message: tr('common.conflicts.sectionGone', { section: group.root }),
+                    }
               }
               await safeWrite(cfgPath, next, latest, {
                 backup: backupAllowed(cfgPath, hasInlineSecret(latest), noBackupFiles),
+                locale,
               })
-              return { changed: true, message: `已从 ${plain(cfgPath)} 移除 [${group.root}]` }
+              return {
+                changed: true,
+                message: tr('common.conflicts.sectionRemoved', {
+                  file: plain(cfgPath),
+                  section: group.root,
+                }),
+              }
             },
           }
         : {}),
@@ -2052,9 +2331,10 @@ function matchCodexMarketplacePlugin(entry: unknown): MatchedConflictTool | null
 
 async function scanCodexMarketplaceJson(
   items: ConflictItem[],
-  { file }: { file: string },
+  { file, locale = getLocale() }: { file: string; locale?: Locale },
 ): Promise<void> {
-  const res = await readJsonSafe(file)
+  const tr = tFor(locale)
+  const res = await readJsonSafe(file, false, locale)
   if (!res.ok || res.text === null) return
   const plugins = res.settings.plugins
 
@@ -2064,27 +2344,31 @@ async function scanCodexMarketplaceJson(
       if (!matched) continue
       const name = isPlainObject(entry) && typeof entry.name === 'string' ? entry.name : ''
       const entryKey = name || serializeSpec(entry)
+      const display = plain(name || matched.toolName)
       items.push({
         id: `codex:${matched.tool}:marketplace-json:${file}#${entryKey}`,
         platform: 'codex',
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'plugin',
-        summary: `插件市场条目 ${plain(name || matched.toolName)}（${plain(file)}）`,
+        summary: tr('common.conflicts.marketEntrySummary', { name: display, file: plain(file) }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          const latest = await readSettings(file)
+          const latest = await readSettings(file, locale)
           if (!Array.isArray(latest.settings.plugins)) {
-            return { changed: false, message: `${plain(file)} 已无 plugins` }
+            return {
+              changed: false,
+              message: tr('common.conflicts.noPluginsInFile', { file: plain(file) }),
+            }
           }
           const filtered = latest.settings.plugins.filter((item) => {
             const itemName = isPlainObject(item) && typeof item.name === 'string' ? item.name : ''
             return (itemName || serializeSpec(item)) !== entryKey
           })
           if (filtered.length === latest.settings.plugins.length) {
-            return { changed: false, message: `${plain(name || matched.toolName)} 已不在` }
+            return { changed: false, message: tr('common.conflicts.entryGone', { entry: display }) }
           }
           const next = { ...latest.settings, plugins: filtered }
           await safeWrite(file, serialize(next, latest.text), latest.text, {
@@ -2093,10 +2377,14 @@ async function scanCodexMarketplaceJson(
               hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
               noBackupFiles,
             ),
+            locale,
           })
           return {
             changed: true,
-            message: `已从 ${plain(file)} 移除插件市场条目 ${plain(name || matched.toolName)}`,
+            message: tr('common.conflicts.marketEntryRemoved', {
+              file: plain(file),
+              name: display,
+            }),
           }
         },
       })
@@ -2115,15 +2403,21 @@ async function scanCodexMarketplaceJson(
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'plugin',
-        summary: `插件市场条目 ${plain(name)}（${plain(file)}）`,
+        summary: tr('common.conflicts.marketEntrySummary', {
+          name: plain(name),
+          file: plain(file),
+        }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          const latest = await readSettings(file)
+          const latest = await readSettings(file, locale)
           const cur = latest.settings.plugins
           if (!isPlainObject(cur) || !Object.hasOwn(cur, name)) {
-            return { changed: false, message: `${plain(name)} 已不在` }
+            return {
+              changed: false,
+              message: tr('common.conflicts.entryGone', { entry: plain(name) }),
+            }
           }
           const nextPlugins = { ...cur }
           delete nextPlugins[name]
@@ -2134,15 +2428,26 @@ async function scanCodexMarketplaceJson(
               hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
               noBackupFiles,
             ),
+            locale,
           })
-          return { changed: true, message: `已从 ${plain(file)} 移除插件市场条目 ${plain(name)}` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.marketEntryRemoved', {
+              file: plain(file),
+              name: plain(name),
+            }),
+          }
         },
       })
     }
   }
 }
 
-async function scanCodexConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+async function scanCodexConflicts(
+  items: ConflictItem[],
+  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+) {
+  const tr = tFor(locale)
   const home = codexHome(env)
   const userCfgPath = join(home, 'config.toml')
   const codexBin = resolvePlatformCommand('codex', env)
@@ -2153,6 +2458,7 @@ async function scanCodexConflicts(items: ConflictItem[], { env, cwd }: { env: En
       env,
       codexBin,
       isUserConfig: samePath(cfgPath, userCfgPath),
+      locale,
     })
   }
 
@@ -2162,11 +2468,15 @@ async function scanCodexConflicts(items: ConflictItem[], { env, cwd }: { env: En
     toolName: CONFLICT_TOOLS.lore,
     kind: 'plugin',
     target: join(home, 'plugins', 'lore-local-marketplace'),
-    summary: `本地插件市场 ${plain(join(home, 'plugins', 'lore-local-marketplace'))}`,
+    summary: tr('common.conflicts.localMarketplace', {
+      path: plain(join(home, 'plugins', 'lore-local-marketplace')),
+    }),
+    locale,
   })
   await scanPluginCacheDir(items, {
     platform: 'codex',
     cacheDir: join(home, 'plugins', 'cache'),
+    locale,
   })
 
   for (const [tool, dirName] of [
@@ -2181,7 +2491,8 @@ async function scanCodexConflicts(items: ConflictItem[], { env, cwd }: { env: En
       toolName: CONFLICT_TOOLS[tool],
       kind: 'plugin',
       target: join(home, 'hooks', dirName),
-      summary: `钩子目录 ${plain(join(home, 'hooks', dirName))}`,
+      summary: tr('common.conflicts.hooksDir', { path: plain(join(home, 'hooks', dirName)) }),
+      locale,
     })
   }
 
@@ -2189,7 +2500,7 @@ async function scanCodexConflicts(items: ConflictItem[], { env, cwd }: { env: En
     join(home, 'hooks.json'),
     join(cwd, '.codex', 'hooks.json'),
   ])) {
-    await scanNestedHooksObject(items, { platform: 'codex', file: hooksFile })
+    await scanNestedHooksObject(items, { platform: 'codex', file: hooksFile, locale })
   }
 
   const marketplaceFiles = [
@@ -2199,7 +2510,7 @@ async function scanCodexConflicts(items: ConflictItem[], { env, cwd }: { env: En
     join(cwd, '.agents', 'plugins', 'marketplace.json'),
   ]
   for (const mpFile of uniquePaths(marketplaceFiles)) {
-    await scanCodexMarketplaceJson(items, { file: mpFile })
+    await scanCodexMarketplaceJson(items, { file: mpFile, locale })
   }
 }
 
@@ -2214,8 +2525,9 @@ function findPythonBin(env: Env): string | null {
 
 async function scanOpenCodePluginDir(
   items: ConflictItem[],
-  { pluginsDir }: { pluginsDir: string },
+  { pluginsDir, locale = getLocale() }: { pluginsDir: string; locale?: Locale },
 ): Promise<void> {
+  const tr = tFor(locale)
   const entries = await readdir(pluginsDir).catch(() => [] as string[])
   for (const name of entries.sort()) {
     if (name.toLowerCase().includes('kioku')) continue
@@ -2232,9 +2544,10 @@ async function scanOpenCodePluginDir(
         toolName: matched.toolName,
         kind: 'plugin',
         target,
-        summary: `插件目录 ${plain(target)}`,
+        summary: tr('common.conflicts.pluginDir', { dir: plain(target) }),
         checkDir: (p) =>
           hasJsonName(join(p, 'package.json'), [...new Set([name.toLowerCase(), matched.tool])]),
+        locale,
       })
       continue
     }
@@ -2243,7 +2556,7 @@ async function scanOpenCodePluginDir(
     const stem = name.replace(/\.(?:[cm]?js|ts)$/i, '')
     const matched = matchConflictName(stem) ?? matchConflictSpec(stem)
     if (!matched) continue
-    const pluginText = await readText(target).catch(() => null)
+    const pluginText = await readText(target, locale).catch(() => null)
     if (pluginText === null) continue
     if (pluginText.includes(LORE_OPENCODE_MARKER)) {
       items.push({
@@ -2252,14 +2565,20 @@ async function scanOpenCodePluginDir(
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'plugin',
-        summary: `插件文件 ${plain(target)}`,
+        summary: tr('common.conflicts.pluginFile', { target: plain(target) }),
         removable: true,
         remove: async () => {
           if (!(await lstat(target).catch(() => null))) {
-            return { changed: false, message: `${plain(target)} 已不在` }
+            return {
+              changed: false,
+              message: tr('common.conflicts.targetGone', { target: plain(target) }),
+            }
           }
           await rm(target, { force: true })
-          return { changed: true, message: `已删除 ${plain(target)}` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.deletedFile', { file: plain(target) }),
+          }
         },
       })
     } else {
@@ -2270,7 +2589,7 @@ async function scanOpenCodePluginDir(
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'warning',
-        summary: `${plain(target)} 没有 ${label}托管标记（未自动删除）`,
+        summary: tr('common.conflicts.missingManagedMarker', { target: plain(target), label }),
         removable: false,
       })
     }
@@ -2279,14 +2598,15 @@ async function scanOpenCodePluginDir(
 
 async function scanOpenCodeConflicts(
   items: ConflictItem[],
-  { env, cwd }: { env: Env; cwd: string },
+  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
 ) {
+  const tr = tFor(locale)
   const userDir = opencodeHome(env)
   for (const pluginsDir of uniquePaths([
     join(userDir, 'plugins'),
     join(cwd, '.opencode', 'plugins'),
   ])) {
-    await scanOpenCodePluginDir(items, { pluginsDir })
+    await scanOpenCodePluginDir(items, { pluginsDir, locale })
   }
 
   const cfgFiles = uniquePaths([
@@ -2302,8 +2622,9 @@ async function scanOpenCodeConflicts(
       file: cfgFile,
       containerKey: 'mcp',
       jsonc: isJsonc,
+      locale,
     })
-    const res = await readJsonSafe(cfgFile, isJsonc)
+    const res = await readJsonSafe(cfgFile, isJsonc, locale)
     if (res.ok && res.text !== null && Array.isArray(res.settings.plugin)) {
       for (const entry of res.settings.plugin) {
         if (typeof entry !== 'string') continue
@@ -2316,16 +2637,22 @@ async function scanOpenCodeConflicts(
           tool: matched.tool,
           toolName: matched.toolName,
           kind: 'plugin',
-          summary: `${plain(cfgFile)} 的 plugin 里的 ${plain(entry)}`,
+          summary: tr('common.conflicts.opencodePluginEntry', {
+            file: plain(cfgFile),
+            entry: plain(entry),
+          }),
           removable: true,
-          ...(isJsonc ? { hint: '清理 .jsonc 时会按标准 JSON 重排并去除注释' } : {}),
+          ...(isJsonc ? { hint: tr('common.conflicts.jsoncHint') } : {}),
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
-            const latest = await readConfigJson(cfgFile, isJsonc)
+            const latest = await readConfigJson(cfgFile, isJsonc, locale)
             const list = latest.settings.plugin
             if (!Array.isArray(list) || !list.includes(entry)) {
-              return { changed: false, message: `${plain(entry)} 已不在` }
+              return {
+                changed: false,
+                message: tr('common.conflicts.entryGone', { entry: plain(entry) }),
+              }
             }
             const nextList = list.filter((x) => x !== entry)
             const next = { ...latest.settings }
@@ -2337,11 +2664,16 @@ async function scanOpenCodeConflicts(
                 hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                 noBackupFiles,
               ),
+              locale,
             })
-            const jsoncNote = isJsonc ? '（已按标准 JSON 重排并去除注释）' : ''
+            const note = isJsonc ? tr('common.conflicts.jsoncDoneNote') : ''
             return {
               changed: true,
-              message: `已从 ${plain(cfgFile)} 移除 ${plain(entry)}${jsoncNote}`,
+              message: tr('common.conflicts.removedFromFile', {
+                file: plain(cfgFile),
+                label: plain(entry),
+                note,
+              }),
             }
           },
         })
@@ -2362,7 +2694,7 @@ async function scanOpenCodeConflicts(
         tool: 'lore',
         toolName: 'Lore',
         kind: 'compat',
-        summary: `OpenCode 兼容回滚状态 ${plain(compatState)}`,
+        summary: tr('common.conflicts.opencodeCompatState', { path: plain(compatState) }),
         removable: true,
         remove: async () => {
           const res = await capture(
@@ -2371,11 +2703,15 @@ async function scanOpenCodeConflicts(
             env,
             { timeout: 15_000 },
           )
-          if (!res.ok) throw new KiokuFailure(`恢复 ${plain(compatState)} 失败`)
+          if (!res.ok) {
+            throw new KiokuFailure(
+              tr('common.conflicts.opencodeCompatRestoreFailed', { path: plain(compatState) }),
+            )
+          }
           if (!(await lstat(compatState).catch(() => null))) {
             await rm(compatHelper, { force: true }).catch(() => {})
           }
-          return { changed: true, message: '已恢复 OpenCode 兼容配置' }
+          return { changed: true, message: tr('common.conflicts.opencodeCompatRestored') }
         },
       })
     } else {
@@ -2385,7 +2721,7 @@ async function scanOpenCodeConflicts(
         tool: 'lore',
         toolName: 'Lore',
         kind: 'warning',
-        summary: `发现 ${plain(compatState)}（缺少 python 或辅助脚本，请检查 oh-my-openagent 配置）`,
+        summary: tr('common.conflicts.opencodeCompatMissingPython', { path: plain(compatState) }),
         removable: false,
       })
     }
@@ -2402,11 +2738,15 @@ const OPENCLAW_MEMORY_PLUGINS = [
   { id: 'claude-mem', tool: 'claude-mem', toolName: 'Claude-Mem' },
 ]
 
-async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env }) {
+async function scanOpenclawConflicts(
+  items: ConflictItem[],
+  { env, locale }: { env: Env; locale: Locale },
+) {
+  const tr = tFor(locale)
   const home = openclawHome(env)
   const cfgPath = join(home, 'openclaw.json')
   const openclawBin = resolvePlatformCommand('openclaw', env)
-  const res = await readJsonSafe(cfgPath)
+  const res = await readJsonSafe(cfgPath, false, locale)
 
   if (res.ok && res.text !== null) {
     const plugins = res.settings?.plugins as
@@ -2423,7 +2763,7 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
         tool: plugin.tool,
         toolName: plugin.toolName,
         kind: 'plugin',
-        summary: `OpenClaw 插件 ${plugin.id}（${plain(cfgPath)}）`,
+        summary: tr('common.conflicts.openclawPlugin', { id: plugin.id, file: plain(cfgPath) }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
@@ -2438,7 +2778,7 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
             })
             removedByCli = disRes.ok || unRes.ok
           }
-          const latest = await readSettings(cfgPath)
+          const latest = await readSettings(cfgPath, locale)
           let changed = false
           const next = { ...latest.settings }
           const curPlugins = (next.plugins ?? {}) as {
@@ -2469,23 +2809,30 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
                 hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                 noBackupFiles,
               ),
+              locale,
             })
           }
           if (!changed && !removedByCli) {
-            return { changed: false, message: `OpenClaw 插件 ${plugin.id} 已不在` }
+            return {
+              changed: false,
+              message: tr('common.conflicts.openclawPluginGone', { id: plugin.id }),
+            }
           }
-          let restartNote = ''
+          let note = ''
           if (openclawBin) {
             const restart = await capture(openclawBin, ['gateway', 'restart'], env, {
               timeout: 15_000,
             })
             if (!restart.ok) {
-              restartNote = '（若 OpenClaw 网关或桌面端正在运行，请重启生效）'
+              note = tr('common.conflicts.openclawRestartGateway')
             }
           } else {
-            restartNote = '（若 OpenClaw 桌面端或网关正在运行，请重启生效）'
+            note = tr('common.conflicts.openclawRestartDesktop')
           }
-          return { changed: true, message: `已清理 OpenClaw 插件 ${plugin.id}${restartNote}` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.openclawCleaned', { id: plugin.id, note }),
+          }
         },
       })
     }
@@ -2499,7 +2846,8 @@ async function scanOpenclawConflicts(items: ConflictItem[], { env }: { env: Env 
       toolName: plugin.toolName,
       kind: 'plugin',
       target: extDir,
-      summary: `扩展目录 ${plain(extDir)}`,
+      summary: tr('common.conflicts.extDir', { dir: plain(extDir) }),
+      locale,
     })
   }
 }
@@ -2514,7 +2862,11 @@ const PI_CONFLICT_EXTENSIONS: Array<[string, string]> = [
   ['supermemory', 'supermemory'],
 ]
 
-async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+async function scanPiConflicts(
+  items: ConflictItem[],
+  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+) {
+  const tr = tFor(locale)
   const home = piHome(env)
   const piBin = resolvePlatformCommand('pi', env)
 
@@ -2526,20 +2878,21 @@ async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; 
       toolName: CONFLICT_TOOLS[tool],
       kind: 'plugin',
       target,
-      summary: `pi 扩展 ${plain(target)}`,
+      summary: tr('common.conflicts.piExt', { target: plain(target) }),
       // pi 扩展可能不是软链而是用户自建目录：只删软链，普通目录保留并警告
       checkDir: async () => false,
+      locale,
     })
   }
 
   for (const mcpFile of uniquePaths([join(home, 'mcp.json'), join(cwd, '.pi', 'mcp.json')])) {
-    await scanJsonMcp(items, { platform: 'pi', file: mcpFile, containerKey: 'mcpServers' })
+    await scanJsonMcp(items, { platform: 'pi', file: mcpFile, containerKey: 'mcpServers', locale })
   }
 
   const userSettingsFile = join(home, 'settings.json')
   for (const settingsFile of uniquePaths([userSettingsFile, join(cwd, '.pi', 'settings.json')])) {
     const isUserSettings = samePath(settingsFile, userSettingsFile)
-    const res = await readJsonSafe(settingsFile)
+    const res = await readJsonSafe(settingsFile, false, locale)
     if (!res.ok || res.text === null || !Array.isArray(res.settings.packages)) continue
     for (const pkg of res.settings.packages) {
       const source =
@@ -2553,7 +2906,10 @@ async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; 
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'plugin',
-        summary: `${plain(settingsFile)} 的 packages 里的 ${plain(source)}`,
+        summary: tr('common.conflicts.piPackageEntry', {
+          file: plain(settingsFile),
+          source: plain(source),
+        }),
         removable: true,
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
@@ -2563,12 +2919,15 @@ async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; 
             const cliRes = await capture(piBin, ['remove', source], env, { timeout: 20_000 })
             if (cliRes.ok) removedByCli = true
           }
-          const latest = await readSettings(settingsFile)
+          const latest = await readSettings(settingsFile, locale)
           const packages = latest.settings.packages
           if (!Array.isArray(packages)) {
             return removedByCli
-              ? { changed: true, message: `已移除 pi 扩展 ${plain(source)}` }
-              : { changed: false, message: 'packages 已不在' }
+              ? {
+                  changed: true,
+                  message: tr('common.conflicts.piExtRemoved', { source: plain(source) }),
+                }
+              : { changed: false, message: tr('common.conflicts.packagesGone') }
           }
           const filtered = packages.filter((entry) => {
             const s =
@@ -2577,8 +2936,11 @@ async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; 
           })
           if (filtered.length === packages.length) {
             return removedByCli
-              ? { changed: true, message: `已移除 pi 扩展 ${plain(source)}` }
-              : { changed: false, message: '已不在' }
+              ? {
+                  changed: true,
+                  message: tr('common.conflicts.piExtRemoved', { source: plain(source) }),
+                }
+              : { changed: false, message: tr('common.conflicts.alreadyGone') }
           }
           const next = { ...latest.settings }
           if (filtered.length) next.packages = filtered
@@ -2589,8 +2951,16 @@ async function scanPiConflicts(items: ConflictItem[], { env, cwd }: { env: Env; 
               hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
               noBackupFiles,
             ),
+            locale,
           })
-          return { changed: true, message: `已从 ${plain(settingsFile)} 移除 ${plain(source)}` }
+          return {
+            changed: true,
+            message: tr('common.conflicts.removedFromFile', {
+              file: plain(settingsFile),
+              label: plain(source),
+              note: '',
+            }),
+          }
         },
       })
     }
@@ -2629,8 +2999,12 @@ function removeDshManagedBlock(content: string): string {
   return `${remaining.replace(/\s+$/, '')}\n`
 }
 
-async function scanDshPatchFile(items: ConflictItem[], { file }: { file: string }): Promise<void> {
-  const text = await readText(file).catch(() => null)
+async function scanDshPatchFile(
+  items: ConflictItem[],
+  { file, locale = getLocale() }: { file: string; locale?: Locale },
+): Promise<void> {
+  const tr = tFor(locale)
+  const text = await readText(file, locale).catch(() => null)
   if (text === null) return
 
   if (hasDshManagedBlock(text)) {
@@ -2640,19 +3014,30 @@ async function scanDshPatchFile(items: ConflictItem[], { file }: { file: string 
       tool: 'lore',
       toolName: 'Lore',
       kind: 'plugin',
-      summary: `${plain(file)} 里的 Lore 托管块`,
+      summary: tr('common.conflicts.dshManagedBlock', { file: plain(file) }),
       removable: true,
       remove: async (
         { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
       ) => {
-        const latest = await readText(file)
-        if (latest === null) return { changed: false, message: `${plain(file)} 已不在` }
+        const latest = await readText(file, locale)
+        if (latest === null) {
+          return {
+            changed: false,
+            message: tr('common.conflicts.targetGone', { target: plain(file) }),
+          }
+        }
         const next = removeDshManagedBlock(latest)
-        if (next === latest) return { changed: false, message: 'Lore 托管块已不在' }
+        if (next === latest) {
+          return { changed: false, message: tr('common.conflicts.dshManagedBlockGone') }
+        }
         await safeWrite(file, next, latest, {
           backup: backupAllowed(file, hasInlineSecret(latest), noBackupFiles),
+          locale,
         })
-        return { changed: true, message: `已从 ${plain(file)} 移除 Lore 托管块` }
+        return {
+          changed: true,
+          message: tr('common.conflicts.dshManagedBlockRemoved', { file: plain(file) }),
+        }
       },
     })
   }
@@ -2660,7 +3045,7 @@ async function scanDshPatchFile(items: ConflictItem[], { file }: { file: string 
   // 非托管区块里若写了其他记忆 MCP 的 serverName，仅提示不改 YAML
   const stripped = removeDshManagedBlock(text)
   for (const match of stripped.matchAll(/^\s*serverName:\s*["']?([A-Za-z0-9_-]+)["']?/gm)) {
-    const matched = matchMcpTool(match[1], '')
+    const matched = matchMcpTool(match[1], '', locale)
     if (!matched) continue
     items.push({
       id: `dsh:${matched.tool}:warn:${file}:${match[1]}`,
@@ -2668,7 +3053,7 @@ async function scanDshPatchFile(items: ConflictItem[], { file }: { file: string 
       tool: matched.tool,
       toolName: matched.toolName,
       kind: 'warning',
-      summary: `${plain(file)} 里有非托管的 serverName: ${match[1]}（未自动修改）`,
+      summary: tr('common.conflicts.dshUnmanagedServer', { file: plain(file), name: match[1] }),
       removable: false,
     })
   }
@@ -2681,9 +3066,11 @@ async function scanDshProfilePackages(
     pkgFile,
     env,
     dshBin,
-  }: { profileName: string; pkgFile: string; env: Env; dshBin: string | null },
+    locale = getLocale(),
+  }: { profileName: string; pkgFile: string; env: Env; dshBin: string | null; locale?: Locale },
 ): Promise<void> {
-  const res = await readJsonSafe(pkgFile)
+  const tr = tFor(locale)
+  const res = await readJsonSafe(pkgFile, false, locale)
   if (!res.ok || res.text === null) return
 
   const pkgSpecs = new Map<string, string>()
@@ -2719,7 +3106,11 @@ async function scanDshProfilePackages(
       tool: matched.tool,
       toolName: matched.toolName,
       kind: dshBin ? 'plugin' : 'warning',
-      summary: `profile ${plain(profileName)} 插件 ${plain(pkgName)}（${plain(pkgFile)}）`,
+      summary: tr('common.conflicts.dshProfilePlugin', {
+        profile: plain(profileName),
+        pkg: plain(pkgName),
+        file: plain(pkgFile),
+      }),
       removable: Boolean(dshBin),
       ...(dshBin
         ? {
@@ -2731,35 +3122,46 @@ async function scanDshProfilePackages(
                 { timeout: 60_000 },
               )
               if (!cliRes.ok) {
-                const lockHint =
+                const hint =
                   profileName === 'desktop'
-                    ? '：若 DeepSeek Harness 桌面端正在运行，请先完全退出后再重试，或手动运行 '
-                    : '，可手动运行 '
+                    ? tr('common.conflicts.dshLockDesktopHint')
+                    : tr('common.conflicts.dshManualHint')
                 throw new KiokuFailure(
-                  `卸载 DeepSeek Harness 插件 ${plain(pkgName)}（${plain(profileName)} profile）没有成功${lockHint}${removeCmd}`,
+                  tr('common.conflicts.dshUninstallFailed', {
+                    pkg: plain(pkgName),
+                    profile: plain(profileName),
+                    hint,
+                    cmd: removeCmd,
+                  }),
                 )
               }
               return {
                 changed: true,
-                message: `已从 DeepSeek Harness（${plain(profileName)} profile）卸载 ${plain(pkgName)}`,
+                message: tr('common.conflicts.dshUninstalled', {
+                  profile: plain(profileName),
+                  pkg: plain(pkgName),
+                }),
               }
             },
           }
         : {
             hint:
               profileName === 'desktop'
-                ? `未找到 dsh 命令：在 DeepSeek Harness 桌面端菜单启用 Manage dsh Command，或退出桌面端后运行 ${removeCmd}`
-                : `未找到 dsh 命令，手动运行 ${removeCmd}`,
+                ? tr('common.conflicts.dshNoCmdDesktop', { cmd: removeCmd })
+                : tr('common.conflicts.dshNoCmd', { cmd: removeCmd }),
           }),
     })
   }
 }
 
-async function scanDshConflicts(items: ConflictItem[], { env }: { env: Env }) {
+async function scanDshConflicts(
+  items: ConflictItem[],
+  { env, locale }: { env: Env; locale: Locale },
+) {
   const home = dshHome(env)
   const dshBin = resolvePlatformCommand('dsh', env)
 
-  await scanDshPatchFile(items, { file: join(home, 'cordis.patch.yml') })
+  await scanDshPatchFile(items, { file: join(home, 'cordis.patch.yml'), locale })
 
   const profilesRoot = join(home, 'profiles')
   const profileNames = await readdir(profilesRoot).catch(() => [] as string[])
@@ -2767,12 +3169,13 @@ async function scanDshConflicts(items: ConflictItem[], { env }: { env: Env }) {
     const profileDir = join(profilesRoot, name)
     const st = await lstat(profileDir).catch(() => null)
     if (!st?.isDirectory()) continue
-    await scanDshPatchFile(items, { file: join(profileDir, 'cordis.patch.yml') })
+    await scanDshPatchFile(items, { file: join(profileDir, 'cordis.patch.yml'), locale })
     await scanDshProfilePackages(items, {
       profileName: name,
       pkgFile: join(profileDir, 'package.json'),
       env,
       dshBin,
+      locale,
     })
   }
 }
@@ -2896,7 +3299,12 @@ function parseYamlMcpServers(yamlText: string): Array<{ name: string; block: str
   return servers
 }
 
-async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env }) {
+async function scanHermesConflicts(
+  items: ConflictItem[],
+  { env, locale }: { env: Env; locale: Locale },
+) {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const home = hermesHome(env)
   for (const sub of ['skills', 'plugins']) {
     for (const [tool, dirName] of HERMES_CONFLICT_DIRS) {
@@ -2907,14 +3315,18 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
         toolName: CONFLICT_TOOLS[tool],
         kind: 'plugin',
         target,
-        summary: `Hermes ${sub === 'skills' ? '技能' : '插件'} ${plain(target)}`,
+        summary:
+          sub === 'skills'
+            ? tr('common.conflicts.hermesSkill', { target: plain(target) })
+            : tr('common.conflicts.hermesPlugin', { target: plain(target) }),
         checkDir: (dir) => hasHermesConflictFiles(dir, tool),
+        locale,
       })
     }
   }
 
   const envFile = join(home, '.env')
-  const envText = await readText(envFile).catch(() => null)
+  const envText = await readText(envFile, locale).catch(() => null)
   if (envText !== null) {
     const presentKeys = LORE_ENV_KEYS.filter((key) =>
       new RegExp(String.raw`^\s*(?:export\s+)?${key}\s*=`, 'm').test(envText),
@@ -2926,16 +3338,27 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
         tool: 'lore',
         toolName: 'Lore',
         kind: 'env',
-        summary: `${plain(envFile)} 里的 ${presentKeys.join('、')}`,
+        summary: tr('common.conflicts.hermesEnvKeys', {
+          file: plain(envFile),
+          keys: presentKeys.join(sep),
+        }),
         removable: true,
         remove: async () => {
-          const latest = await readText(envFile)
-          if (latest === null) return { changed: false, message: `${plain(envFile)} 已不在` }
+          const latest = await readText(envFile, locale)
+          if (latest === null) {
+            return {
+              changed: false,
+              message: tr('common.conflicts.targetGone', { target: plain(envFile) }),
+            }
+          }
           const removals = Object.fromEntries(LORE_ENV_KEYS.map((k) => [k, null]))
           const next = withEnv(latest, removals)
-          if (next === latest) return { changed: false, message: '环境变量已清理' }
-          await safeWrite(envFile, next, latest, { backup: false })
-          return { changed: true, message: `已从 ${plain(envFile)} 移除 Lore 环境变量` }
+          if (next === latest) return { changed: false, message: tr('common.conflicts.envCleaned') }
+          await safeWrite(envFile, next, latest, { backup: false, locale })
+          return {
+            changed: true,
+            message: tr('common.conflicts.envRemoved', { file: plain(envFile) }),
+          }
         },
       })
     }
@@ -2944,7 +3367,7 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
   const hermesBin = resolvePlatformCommand('hermes', env)
   const hasHome = Boolean((await lstat(home).catch(() => null))?.isDirectory())
   const cfgYamlPath = join(home, 'config.yaml')
-  const cfgYaml = hasHome ? await readText(cfgYamlPath).catch(() => null) : null
+  const cfgYaml = hasHome ? await readText(cfgYamlPath, locale).catch(() => null) : null
 
   if (hasHome && hermesBin) {
     const res = await capture(hermesBin, ['config', 'get', 'memory.provider'], env, {
@@ -2959,16 +3382,16 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'provider',
-        summary: `Hermes 当前记忆提供方为 ${plain(provider)}`,
+        summary: tr('common.conflicts.hermesProvider', { provider: plain(provider) }),
         removable: true,
         remove: async () => {
           const setRes = await capture(hermesBin, ['config', 'set', 'memory.provider', ''], env, {
             timeout: 15_000,
           })
-          if (!setRes.ok) throw new KiokuFailure('清除 Hermes 的 memory.provider 没有成功')
+          if (!setRes.ok) throw new KiokuFailure(tr('common.conflicts.hermesClearFailed'))
           return {
             changed: true,
-            message: `已清除 Hermes 的 memory.provider（原为 ${plain(provider)}）`,
+            message: tr('common.conflicts.hermesCleared', { provider: plain(provider) }),
           }
         },
       })
@@ -2983,9 +3406,12 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'warning',
-        summary: `${plain(cfgYamlPath)} 里的记忆提供方为 ${plain(provider)}`,
+        summary: tr('common.conflicts.hermesYamlProvider', {
+          file: plain(cfgYamlPath),
+          provider: plain(provider),
+        }),
         removable: false,
-        hint: `未找到 hermes 命令：请在 Hermes 桌面端设置或 ${plain(cfgYamlPath)} 中修改记忆提供方，或重新接入`,
+        hint: tr('common.conflicts.hermesNoCmdHint', { file: plain(cfgYamlPath) }),
       })
     }
   }
@@ -2993,7 +3419,7 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
   if (cfgYaml) {
     for (const server of parseYamlMcpServers(cfgYaml)) {
       if (server.name.toLowerCase() === 'kioku') continue
-      const matched = matchMcpTool(server.name, server.block)
+      const matched = matchMcpTool(server.name, server.block, locale)
       if (!matched) continue
       items.push({
         id: `hermes:${matched.tool}:yaml-mcp:${cfgYamlPath}#${server.name}`,
@@ -3001,9 +3427,15 @@ async function scanHermesConflicts(items: ConflictItem[], { env }: { env: Env })
         tool: matched.tool,
         toolName: matched.toolName,
         kind: 'warning',
-        summary: `${plain(cfgYamlPath)} 的 mcp_servers.${plain(server.name)}（未自动修改 YAML）`,
+        summary: tr('common.conflicts.hermesYamlMcp', {
+          file: plain(cfgYamlPath),
+          name: plain(server.name),
+        }),
         removable: false,
-        hint: `手动从 ${plain(cfgYamlPath)} 的 mcp_servers 中移除 ${plain(server.name)}`,
+        hint: tr('common.conflicts.hermesYamlMcpHint', {
+          file: plain(cfgYamlPath),
+          name: plain(server.name),
+        }),
       })
     }
   }
@@ -3053,7 +3485,11 @@ async function hasZcodeInstalledPlugin(
   return Object.keys(rawPlugins).some((id) => id.toLowerCase() === normalizedId)
 }
 
-async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: Env; cwd: string }) {
+async function scanZcodeConflicts(
+  items: ConflictItem[],
+  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+) {
+  const tr = tFor(locale)
   const home = zcodeHome(env)
   const cliCfgFile = zcodeConfigFile(env)
   const desktopCfgFile = join(home, 'v2', 'config.json') // lint-comments: allow
@@ -3068,13 +3504,13 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
     join(cwd, '.agents', 'mcp.json'),
   ])
   for (const file of mcpConfigFiles) {
-    await scanJsonMcp(items, { platform: 'zcode', file, containerPath: ['mcpServers'] })
-    await scanJsonMcp(items, { platform: 'zcode', file, containerPath: ['mcp', 'servers'] })
+    await scanJsonMcp(items, { platform: 'zcode', file, containerPath: ['mcpServers'], locale })
+    await scanJsonMcp(items, { platform: 'zcode', file, containerPath: ['mcp', 'servers'], locale })
   }
 
   const seenPluginIds = new Set<string>()
   for (const cfgFile of uniquePaths([cliCfgFile, desktopCfgFile])) {
-    const res = await readJsonSafe(cfgFile)
+    const res = await readJsonSafe(cfgFile, false, locale)
     if (!res.ok || res.text === null) continue
     const nestedEnabled = isPlainObject(res.settings.plugins)
       ? res.settings.plugins.enabledPlugins
@@ -3099,7 +3535,10 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
           tool: match.tool,
           toolName: match.toolName,
           kind: 'plugin',
-          summary: `插件 ${plain(pluginId)}（${plain(cfgFile)}）`,
+          summary: tr('common.conflicts.pluginInFile', {
+            pluginId: plain(pluginId),
+            file: plain(cfgFile),
+          }),
           removable: true,
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
@@ -3121,7 +3560,7 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
                 if (mpRes.ok) removedByCli = true
               }
             }
-            const latest = await readSettings(cfgFile)
+            const latest = await readSettings(cfgFile, locale)
             const next = { ...latest.settings }
             let changed = false
             const stripMatching = (obj: Record<string, unknown>): Record<string, unknown> => {
@@ -3156,25 +3595,37 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
                   hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
                   noBackupFiles,
                 ),
+                locale,
               })
             }
             if (!changed && !removedByCli) {
-              return { changed: false, message: `${plain(cfgFile)} 里的 ${plain(pluginId)} 已不在` }
+              return {
+                changed: false,
+                message: tr('common.conflicts.missingInFile', {
+                  file: plain(cfgFile),
+                  name: plain(pluginId),
+                }),
+              }
             }
             if (!zcodeBin && (await hasZcodeInstalledPlugin(installedFile, normalizedId))) {
               return {
                 changed: true,
-                message: `已从配置禁用 ZCode 插件 ${plain(pluginId)}（未找到 zcode 命令，请在 ZCode 桌面端插件管理界面彻底卸载）`,
+                message: tr('common.conflicts.zcodeDisabledFallback', {
+                  pluginId: plain(pluginId),
+                }),
               }
             }
-            return { changed: true, message: `已卸载 ZCode 插件 ${plain(pluginId)}` }
+            return {
+              changed: true,
+              message: tr('common.conflicts.zcodeUninstalled', { pluginId: plain(pluginId) }),
+            }
           },
         })
       }
     }
   }
 
-  const installedRes = await readJsonSafe(installedFile)
+  const installedRes = await readJsonSafe(installedFile, false, locale)
   if (installedRes.ok && installedRes.text !== null) {
     const rawPlugins = isPlainObject(installedRes.settings.plugins)
       ? installedRes.settings.plugins
@@ -3196,7 +3647,10 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
         tool: match.tool,
         toolName: match.toolName,
         kind: hasZcode ? 'plugin' : 'warning',
-        summary: `已安装插件 ${plain(pluginId)}（${plain(installedFile)}）`,
+        summary: tr('common.conflicts.installedPluginInFile', {
+          pluginId: plain(pluginId),
+          file: plain(installedFile),
+        }),
         removable: hasZcode,
         ...(hasZcode
           ? {
@@ -3208,7 +3662,9 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
                   { timeout: 20_000 },
                 )
                 if (!resUninstall.ok) {
-                  throw new KiokuFailure(`卸载 ZCode 插件 ${plain(pluginId)} 没有成功`)
+                  throw new KiokuFailure(
+                    tr('common.conflicts.zcodeUninstallFailed', { pluginId: plain(pluginId) }),
+                  )
                 }
                 if (shouldRemoveZcodeMarketplace(pluginId, match.marketplace)) {
                   await capture(
@@ -3218,11 +3674,14 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
                     { timeout: 20_000 },
                   )
                 }
-                return { changed: true, message: `已卸载 ZCode 插件 ${plain(pluginId)}` }
+                return {
+                  changed: true,
+                  message: tr('common.conflicts.zcodeUninstalled', { pluginId: plain(pluginId) }),
+                }
               },
             }
           : {
-              hint: `未找到 zcode 命令：可在 ZCode 桌面端插件管理界面卸载 ${plain(pluginId)}，或安装 CLI 后运行 zcode plugins uninstall ${plain(pluginId)}`,
+              hint: tr('common.conflicts.zcodeNoCmdHint', { pluginId: plain(pluginId) }),
             }),
       })
     }
@@ -3231,7 +3690,7 @@ async function scanZcodeConflicts(items: ConflictItem[], { env, cwd }: { env: En
 
 const SCANNERS: Record<
   string,
-  (items: ConflictItem[], ctx: { env: Env; cwd: string }) => Promise<void>
+  (items: ConflictItem[], ctx: { env: Env; cwd: string; locale: Locale }) => Promise<void>
 > = {
   agy: scanAgyConflicts,
   gemini: scanGeminiConflicts,
@@ -3252,8 +3711,9 @@ export async function scanConflicts(
 ): Promise<ConflictItem[]> {
   const fn = SCANNERS[platformId]
   if (!fn) return []
+  const locale = resolveCliLocale(env)
   const items: ConflictItem[] = []
-  await fn(items, { env, cwd })
+  await fn(items, { env, cwd, locale })
   return items
 }
 
@@ -3271,6 +3731,7 @@ export async function removeConflicts(
   items: ConflictItem[],
   { env = process.env, cwd = process.cwd(), out }: { env?: Env; cwd?: string; out?: Writer } = {},
 ): Promise<RemoveConflictResult[]> {
+  const tr = tFor(resolveCliLocale(env))
   const results: RemoveConflictResult[] = []
   const noBackupFiles = new Set<string>()
   for (const item of items) {
@@ -3283,7 +3744,10 @@ export async function removeConflicts(
       out?.write(`✓ ${res.message}\n`)
       results.push({ item, ok: true, changed: res.changed, message: res.message })
     } catch (err) {
-      const message = err instanceof KiokuFailure ? err.message : `清理失败：${item.summary}`
+      const message =
+        err instanceof KiokuFailure
+          ? err.message
+          : tr('common.conflicts.cleanFailed', { summary: item.summary })
       out?.write(`✗ ${message}\n`)
       results.push({ item, ok: false, message })
     }
@@ -3291,19 +3755,29 @@ export async function removeConflicts(
   return results
 }
 
-export function conflictToolsText(items: ConflictItem[]): string {
-  return [...new Set(items.map((item) => item.toolName))].join('、')
+export function conflictToolsText(items: ConflictItem[], locale: Locale = getLocale()): string {
+  return [...new Set(items.map((item) => item.toolName))].join(tFor(locale)('common.listSeparator'))
 }
 
 export function formatConflicts(
   items: ConflictItem[],
   platforms?: Record<string, { name: string }>,
+  locale: Locale = getLocale(),
 ): string[] {
+  const tr = tFor(locale)
   return items.map((item) => {
     const label = platforms?.[item.platform]?.name ?? item.platform
-    const prefix = item.removable ? '  清理' : '  提示'
-    const hint = item.hint ? `（${item.hint}）` : ''
-    return `${prefix}  [${label}] ${item.toolName}：${item.summary}${hint}`
+    const prefix = item.removable
+      ? tr('common.conflicts.prefixClean')
+      : tr('common.conflicts.prefixNote')
+    const hint = item.hint ? (locale === 'en' ? ` (${item.hint})` : `（${item.hint}）`) : ''
+    return tr('common.conflicts.formatLine', {
+      prefix,
+      platform: label,
+      tool: item.toolName,
+      summary: item.summary,
+      hint,
+    })
   })
 }
 
@@ -3328,42 +3802,43 @@ export async function ensureNoConflicts(
     dryRun?: boolean
   } = {},
 ): Promise<'ok' | 'cancelled' | 'cleaned'> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const items = await scanConflicts(platformId, { env, cwd })
   const warnings = items.filter((item) => !item.removable)
   for (const w of warnings) {
-    const hint = w.hint ? `（${w.hint}）` : ''
-    out.write(`! ${w.toolName}：${w.summary}${hint}\n`)
+    const hint = w.hint ? (locale === 'en' ? ` (${w.hint})` : `（${w.hint}）`) : ''
+    const colon = locale === 'en' ? ': ' : '：'
+    out.write(`! ${w.toolName}${colon}${w.summary}${hint}\n`)
   }
   const removable = items.filter((item) => item.removable)
   if (!removable.length) return 'ok'
 
-  out.write(`发现冲突的记忆工具（${platformName}）：\n`)
-  out.write(`${formatConflicts(removable).join('\n')}\n`)
+  out.write(`${tr('common.conflicts.ensureFound', { platformName })}\n`)
+  out.write(`${formatConflicts(removable, undefined, locale).join('\n')}\n`)
 
   if (dryRun) {
     out.write(
       remove
-        ? `将先清理以上 ${removable.length} 项冲突\n`
-        : `注意：存在冲突，写入前需先清理（运行 kioku clean ${platformId}，或加 --remove-conflicts）\n`,
+        ? `${tr('common.conflicts.ensureDryRunRemove', { count: removable.length })}\n`
+        : `${tr('common.conflicts.ensureDryRunWarn', { platformId })}\n`,
     )
     return 'ok'
   }
 
   if (!remove) {
     if (!stdin?.isTTY) {
-      throw new KiokuFailure(
-        `${platformName} 存在冲突的记忆工具，未继续：先运行 kioku clean ${platformId}，或加上 --remove-conflicts`,
-      )
+      throw new KiokuFailure(tr('common.conflicts.ensureBlocked', { platformName, platformId }))
     }
-    if (!(await confirm('先卸载这些冲突再继续？[y/N] ', { stdin, out }))) {
-      out.write('没有写入\n')
+    if (!(await confirm(tr('common.conflicts.ensureConfirm'), { stdin, out }))) {
+      out.write(`${tr('common.install.notWritten')}\n`)
       return 'cancelled'
     }
   }
 
   const results = await removeConflicts(removable, { env, cwd, out })
   if (results.some((r) => !r.ok)) {
-    throw new KiokuFailure(`清理 ${platformName} 上的冲突没有全部成功，已停下`)
+    throw new KiokuFailure(tr('common.conflicts.ensureIncomplete', { platformName }))
   }
   return 'cleaned'
 }

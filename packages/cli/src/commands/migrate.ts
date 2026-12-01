@@ -1,19 +1,32 @@
 // kioku migrate：识别服务端换代后的旧版客户端接入，卸载旧插件来源、清理工具清单缓存、
 // 更新插件并批量重新授权，最后调用 doctor 完成连通与配置校验
 
-import { generationProblem, probeServer, UNAVAILABLE_TEXT, type ServerProbe } from '../api.ts'
+import {
+  fetchMcpTools,
+  generationProblem,
+  probeServer,
+  unavailableText,
+  type ServerProbe,
+} from '../api.ts'
 import { connectPlatforms } from '../connect.ts'
 import {
   KiokuFailure,
   UsageError,
   failureText,
-  listTools,
   plain,
   serverUrlProblem,
   shownUrl,
   writeToolCache,
 } from '../core.ts'
 import { doctor } from '../doctor.ts'
+import {
+  SUPPORTED_LOCALES,
+  getLocale,
+  resolveCliLocale,
+  t,
+  tFor,
+  type Locale,
+} from '../i18n/index.ts'
 import { rememberServerUrl } from '../identity.ts'
 import { confirm } from '../import.ts'
 import { installPlugin } from '../installer.ts'
@@ -30,20 +43,11 @@ import { platformNames, PLATFORMS } from '../platforms.ts'
 import type { Env, Reader, Writer } from '../types.ts'
 import { createTheme, renderBox } from '../ui/theme.ts'
 
-export const MIGRATE_USAGE = `用法：kioku migrate [平台…] [--server-url <地址>] [-y|--yes] [--no-browser] [--dry-run]
+export function getMigrateUsage(locale: Locale = getLocale()): string {
+  return t('commands.migrate.usage', { platforms: platformNames() }, locale)
+}
 
-将旧版客户端插件、旧缓存与失效访问密钥迁移到新版 Kioku：
-  1. 核对服务端代际与连接状态（旧代服务端会直接给出下一步指引）
-  2. 扫描本机已失效的访问密钥、旧插件市场来源、过旧插件与旧工具清单缓存
-  3. 卸载旧来源、清理缓存、升级/重装插件，并在浏览器内一次批量重新签发访问密钥
-  4. 刷新 MCP 工具清单缓存并运行 doctor 验证
-
-  [平台…]             ${platformNames()}；不写时扫描全部已配置或装有旧插件的平台
-  --server-url <地址>  Kioku 的服务地址（也可以用 KIOKU_SERVER_URL；配过的沿用上次的）
-  -y, --yes            跳过交互确认直接执行
-  --no-browser         不自动打开浏览器，只显示确认码与地址
-  --dry-run            只扫描并打印迁移计划，不修改本机配置与插件
-`
+export const MIGRATE_USAGE = getMigrateUsage('zh-CN')
 
 export interface MigrateOptions {
   platforms: string[]
@@ -53,7 +57,8 @@ export interface MigrateOptions {
   dryRun: boolean
 }
 
-export function parseMigrateArgs(argv: string[]): MigrateOptions {
+export function parseMigrateArgs(argv: string[], locale: Locale = getLocale()): MigrateOptions {
+  const tr = tFor(locale)
   const options: MigrateOptions = {
     platforms: [],
     yes: false,
@@ -67,13 +72,15 @@ export function parseMigrateArgs(argv: string[]): MigrateOptions {
     else if (arg === '--dry-run') options.dryRun = true
     else if (arg === '--server-url') {
       const value = argv[++i]
-      if (!value) throw new UsageError('--server-url 后面要写地址')
+      if (!value) throw new UsageError(tr('commands.common.missingServerUrl'))
       options.serverUrl = value
     } else if (arg.startsWith('-')) {
-      throw new UsageError(`不认识的选项 ${arg}`)
+      throw new UsageError(tr('commands.common.unknownOption', { arg }))
     } else {
       if (!Object.hasOwn(PLATFORMS, arg)) {
-        throw new UsageError(`不认识的平台 ${arg}，可以用的：${platformNames()}`)
+        throw new UsageError(
+          tr('commands.common.unknownPlatform', { arg, platforms: platformNames() }),
+        )
       }
       if (!options.platforms.includes(arg)) options.platforms.push(arg)
     }
@@ -107,7 +114,9 @@ export async function planMigration(
     probe: givenProbe,
   }: { platforms?: string[]; env?: Env; cwd?: string; probe?: ServerProbe } = {},
 ): Promise<MigrationPlan> {
-  const probe = givenProbe ?? (await probeServer(url))
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const probe = givenProbe ?? (await probeServer(url, locale))
   const explicit = platforms.length > 0
   const ids = explicit ? platforms : Object.keys(PLATFORMS)
   const items: MigrationPlanItem[] = []
@@ -142,12 +151,20 @@ export async function planMigration(
     if (!removeSource && !clearCache && !pluginAction && !reauth) continue
 
     const reasons: string[] = []
-    if (reauth && row.connection === 'invalid') reasons.push('访问密钥已失效')
-    else if (reauth && row.connection === 'broken') reasons.push('本机配置格式有误')
+    if (reauth && row.connection === 'invalid')
+      reasons.push(tr('commands.migrate.reasonInvalidKey'))
+    else if (reauth && row.connection === 'broken') {
+      reasons.push(tr('commands.migrate.reasonBrokenConfig'))
+    }
     if (findings.legacySource) reasons.push(findings.legacySource)
     if (findings.outdatedPlugin) reasons.push(findings.outdatedPlugin)
-    if (findings.staleToolCache && !findings.outdatedPlugin?.includes('工具清单')) {
-      reasons.push('包含旧版 MCP 工具清单缓存')
+    const mentionsToolCache =
+      findings.outdatedPlugin !== null &&
+      SUPPORTED_LOCALES.some(
+        (loc) => findings.outdatedPlugin === t('common.legacy.openclawStaleCache', undefined, loc),
+      )
+    if (findings.staleToolCache && !mentionsToolCache) {
+      reasons.push(tr('commands.migrate.reasonStaleToolCache'))
     }
 
     items.push({
@@ -165,38 +182,62 @@ export async function planMigration(
   return { url, probe, items }
 }
 
-function actionLabels(item: MigrationPlanItem): string[] {
+function actionLabels(item: MigrationPlanItem, locale: Locale): string[] {
+  const tr = tFor(locale)
   const steps: string[] = []
-  if (item.removeLegacySource) steps.push('卸载旧插件来源')
-  if (item.clearCache) steps.push('清理工具清单缓存')
-  if (item.pluginAction === 'reinstall') steps.push('重新安装新版插件')
-  else if (item.pluginAction === 'upgrade') steps.push('更新新版插件')
-  if (item.reauth) steps.push('浏览器批量重新授权')
+  if (item.removeLegacySource) steps.push(tr('commands.migrate.stepRemoveLegacySource'))
+  if (item.clearCache) steps.push(tr('commands.migrate.stepClearCache'))
+  if (item.pluginAction === 'reinstall') steps.push(tr('commands.migrate.stepReinstallPlugin'))
+  else if (item.pluginAction === 'upgrade') steps.push(tr('commands.migrate.stepUpgradePlugin'))
+  if (item.reauth) steps.push(tr('commands.migrate.stepReauth'))
   if (item.findings.manualInstallDir) {
-    steps.push(`手动替换目录 ${plain(item.findings.manualInstallDir)}`)
+    steps.push(
+      tr('commands.migrate.stepManualReplace', { dir: plain(item.findings.manualInstallDir) }),
+    )
   }
   return steps
 }
 
+export function renderMigrationPlan(plan: MigrationPlan, locale?: Locale): string
 export function renderMigrationPlan(
   plan: MigrationPlan,
-  out: { isTTY?: boolean; columns?: number } = {},
+  out?: { isTTY?: boolean; columns?: number },
+  env?: Env,
+  locale?: Locale,
+): string
+export function renderMigrationPlan(
+  plan: MigrationPlan,
+  outOrLocale: { isTTY?: boolean; columns?: number } | Locale = {},
   env: Env = process.env,
+  explicitLocale?: Locale,
 ): string {
+  const isLocaleArg = typeof outOrLocale === 'string'
+  const out = isLocaleArg ? {} : outOrLocale
+  const locale = isLocaleArg
+    ? outOrLocale
+    : (explicitLocale ?? (env !== process.env ? resolveCliLocale(env) : getLocale()))
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const theme = createTheme({ stream: out, env })
   const sections = [
     {
       lines: [
-        `待处理 ${plan.items.length} 个客户端：${plan.items.map((item) => item.name).join('、')}`,
+        tr('commands.migrate.planSummary', {
+          count: plan.items.length,
+          names: plan.items.map((item) => item.name).join(sep),
+        }),
       ],
     },
     ...plan.items.map((item) => ({
       title: item.name,
-      lines: [`原因：${item.reasons.join(' · ')}`, `步骤：${actionLabels(item).join(' → ')}`],
+      lines: [
+        tr('commands.migrate.planReason', { reasons: item.reasons.join(' · ') }),
+        tr('commands.migrate.planSteps', { steps: actionLabels(item, locale).join(' → ') }),
+      ],
     })),
   ]
   return renderBox({
-    title: `旧版客户端迁移计划（${shownUrl(plan.url)}）`,
+    title: tr('commands.migrate.planTitle', { url: shownUrl(plan.url) }),
     width: Math.min(92, (out.columns ?? 88) - 2),
     theme,
     sections,
@@ -233,62 +274,65 @@ export async function migrateCommand(
     doctorFn?: typeof doctor
   } = {},
 ): Promise<number> {
-  const options = parseMigrateArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseMigrateArgs(argv, locale)
   const rawUrl =
     options.serverUrl?.trim().replace(/\/+$/, '') ||
     (env.KIOKU_SERVER_URL ?? '').trim().replace(/\/+$/, '') ||
     (await defaultServerUrl(env))
 
   if (!rawUrl) {
-    throw new UsageError('要给服务地址：--server-url https://kioku.example.com')
+    throw new UsageError(tr('commands.common.serverUrlRequired'))
   }
-  const urlProblem = serverUrlProblem(rawUrl)
+  const urlProblem = serverUrlProblem(rawUrl, locale)
   if (urlProblem) throw new KiokuFailure(urlProblem)
 
-  const probe = await probeServer(rawUrl)
-  const mismatch = generationProblem(probe)
+  const probe = await probeServer(rawUrl, locale)
+  const mismatch = generationProblem(probe, locale)
   if (mismatch) {
     out.write(`✗ ${mismatch}\n`)
     return 1
   }
   if (probe.state === 'unavailable') {
-    out.write(`✗ ${UNAVAILABLE_TEXT}\n`)
+    out.write(`✗ ${unavailableText(locale)}\n`)
     return 1
   }
   if (probe.state === 'unreachable') {
-    out.write(`✗ 无法连接 Kioku（${probe.problem ?? '未知错误'}）\n`)
+    const problem = probe.problem ?? tr('commands.common.unknownError')
+    out.write(`✗ ${tr('commands.migrate.unreachable', { problem })}\n`)
     return 1
   }
 
   await rememberServerUrl(rawUrl, env).catch(() => {})
   const plan = await planMigration(rawUrl, { platforms: options.platforms, env, cwd, probe })
   if (!plan.items.length) {
-    out.write('本机已接入客户端均已是最新，无需迁移\n')
+    out.write(`${tr('commands.migrate.upToDate')}\n`)
     return 0
   }
 
-  out.write(`${renderMigrationPlan(plan, out, env)}\n`)
+  out.write(`${renderMigrationPlan(plan, out, env, locale)}\n`)
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${tr('commands.migrate.dryRunNotice')}\n`)
     return 0
   }
 
   const interactive = Boolean(stdin?.isTTY && out?.isTTY)
   if (!options.yes) {
     if (!interactive) {
-      out.write('非交互终端未指定 -y，只打印迁移计划；确认无误后加 -y 执行\n')
+      out.write(`${tr('commands.migrate.nonInteractiveRequiresYes')}\n`)
       return 0
     }
-    const confirmed = await confirm('确认执行以上迁移计划？[y/N] ', { stdin, out })
+    const confirmed = await confirm(tr('commands.migrate.confirmPrompt'), { stdin, out })
     if (!confirmed) {
-      out.write('已取消迁移\n')
+      out.write(`${tr('commands.migrate.cancelled')}\n`)
       return 0
     }
   }
 
   let failed = false
 
-  out.write('\n清理旧来源与更新插件：\n')
+  out.write(`\n${tr('commands.migrate.phaseCleanup')}\n`)
   for (const item of plan.items) {
     let sourceFailed = false
     if (item.removeLegacySource) {
@@ -303,17 +347,19 @@ export async function migrateCommand(
 
     if (item.clearCache) {
       if (await clearLegacyToolCache(item.id, env)) {
-        out.write(`  [${item.name}] 已清理旧工具清单缓存\n`)
+        out.write(`  [${item.name}] ${tr('commands.migrate.clearedCache')}\n`)
       }
     }
 
     if (item.pluginAction) {
       if (sourceFailed) {
-        out.write(`  [${item.name}] 旧插件来源尚未移除，跳过插件重装以免冲突\n`)
+        out.write(`  [${item.name}] ${tr('commands.migrate.skippedReinstall')}\n`)
       } else if (item.id === 'agy' && item.findings.manualInstallDir) {
         failed = true
         out.write(
-          `  [${item.name}] 插件目录为手动维护（${plain(item.findings.manualInstallDir)}），需手动替换为新版 kioku-plugins/plugins/agy\n`,
+          `  [${item.name}] ${tr('commands.migrate.manualDirNotice', {
+            dir: plain(item.findings.manualInstallDir),
+          })}\n`,
         )
       } else {
         const res = await installFn(item.id, {
@@ -333,7 +379,7 @@ export async function migrateCommand(
 
   const reauthIds = plan.items.filter((item) => item.reauth).map((item) => item.id)
   if (reauthIds.length) {
-    out.write('\n批量重新授权：\n')
+    out.write(`\n${tr('commands.migrate.phaseReauth')}\n`)
     const results = await connectFn(
       { url: rawUrl, ids: reauthIds },
       {
@@ -352,30 +398,38 @@ export async function migrateCommand(
       if (r.status === 'failed' || r.status === 'denied') failed = true
       const statusText =
         r.status === 'connected'
-          ? '✓ 已签发新访问密钥'
+          ? `✓ ${tr('commands.migrate.reauthIssued')}`
           : r.status === 'skipped'
-            ? '! 确认页未勾选'
-            : `✗ ${r.reason ?? '授权失败'}`
+            ? `! ${tr('commands.migrate.reauthSkipped')}`
+            : `✗ ${r.reason ?? tr('commands.migrate.reauthFailed')}`
       out.write(`  [${PLATFORMS[r.id].name}] ${statusText}\n`)
     }
   }
 
-  out.write('\n刷新缓存并验证：\n')
+  out.write(`\n${tr('commands.migrate.phaseVerify')}\n`)
   for (const item of plan.items) {
     const cfg = await PLATFORMS[item.id].readConfig?.(env).catch(() => null)
     if (cfg) {
       try {
-        const tools = await listTools(cfg)
+        const tools = await fetchMcpTools(cfg, undefined, locale)
         if (Array.isArray(tools) && tools.length) {
           if (item.id === 'openclaw') {
             await writeToolCache('openclaw', { url: cfg.url, tools }, env).catch(() => {})
-            out.write(`  [${item.name}] ✓ 已刷新 MCP 工具清单（${tools.length} 个工具）\n`)
+            out.write(
+              `  [${item.name}] ✓ ${tr('commands.common.mcpToolsRefreshed', { count: tools.length })}\n`,
+            )
           } else {
-            out.write(`  [${item.name}] ✓ MCP 握手正常（${tools.length} 个工具）\n`)
+            out.write(
+              `  [${item.name}] ✓ ${tr('commands.common.mcpHandshakeOk', { count: tools.length })}\n`,
+            )
           }
         }
       } catch (err) {
-        out.write(`  [${item.name}] ! 无法获取 MCP 工具清单（${failureText(err)}）\n`)
+        out.write(
+          `  [${item.name}] ! ${tr('commands.common.mcpToolsFailed', {
+            reason: failureText(err, locale),
+          })}\n`,
+        )
       }
     }
     out.write(`── ${item.name} ──\n`)

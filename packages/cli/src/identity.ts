@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { KiokuFailure, UsageError, loadConfig, serverUrlProblem, shownUrl } from './core.ts'
 import { readText, safeWrite } from './files.ts'
+import { resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { detectPlatform, platformNames, PLATFORMS } from './platforms.ts'
 import { isCancel, loadPrompts } from './prompts.ts'
 import { cliConfigDir } from './target.ts'
@@ -79,11 +80,11 @@ export async function rememberServerUrl(url: string, env: Env = process.env): Pr
   await writeCliPreferences({ ...current, serverUrl: clean }, env)
 }
 
-function supportedPlatformList(): string {
+function supportedPlatformList(locale: Locale): string {
   return Object.entries(PLATFORMS)
     .filter(([, p]) => Boolean(p.readConfig))
     .map(([id]) => id)
-    .join('、')
+    .join(tFor(locale)('common.listSeparator'))
 }
 
 export async function resolveIdentity({
@@ -97,15 +98,22 @@ export async function resolveIdentity({
   stdin?: Reader
   out?: Writer & { isTTY?: boolean; columns?: number }
 } = {}): Promise<ResolvedIdentity> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+
   if (platform !== undefined) {
     if (!Object.hasOwn(PLATFORMS, platform) || !PLATFORMS[platform].readConfig) {
       throw new UsageError(
-        `--platform 只收本机保存了配置的客户端，可以用的：${supportedPlatformList()}（全部平台：${platformNames()}）`,
+        tr('common.identity.platformOptionInvalid', {
+          supported: supportedPlatformList(locale),
+          all: platformNames(locale),
+        }),
       )
     }
     const cfg = await PLATFORMS[platform].readConfig(env)
     if (!cfg) {
-      throw new KiokuFailure(`尚未配置 ${platform}：先运行 kioku connect ${platform}`)
+      throw new KiokuFailure(tr('common.identity.platformNotConfigured', { platform }))
     }
     return {
       config: { url: cfg.url, key: cfg.key },
@@ -155,16 +163,12 @@ export async function resolveIdentity({
 
   if (!configured.length) {
     const rawEnvUrl = (env.KIOKU_SERVER_URL ?? '').trim().replace(/\/+$/, '')
-    const validEnvUrl = rawEnvUrl && !serverUrlProblem(rawEnvUrl) ? rawEnvUrl : undefined
+    const validEnvUrl = rawEnvUrl && !serverUrlProblem(rawEnvUrl, locale) ? rawEnvUrl : undefined
     const knownUrl = prefs.serverUrl ?? validEnvUrl
     if (knownUrl) {
-      throw new KiokuFailure(
-        `已设置服务地址（${shownUrl(knownUrl)}），但尚未接入客户端：运行 kioku 或 kioku connect 完成授权，或设置 KIOKU_API_KEY`,
-      )
+      throw new KiokuFailure(tr('common.identity.serverSetNoClient', { url: shownUrl(knownUrl) }))
     }
-    throw new KiokuFailure(
-      '尚未配置 Kioku 服务与客户端：运行 kioku 完成配置，或运行 kioku connect / 设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
-    )
+    throw new KiokuFailure(tr('common.identity.notConfigured'))
   }
 
   if (configured.length === 1) {
@@ -176,21 +180,18 @@ export async function resolveIdentity({
     }
   }
 
+  const clientsList = configured.map((c) => c.id).join(sep)
   if (!isInteractiveTty(stdin, out)) {
-    throw new KiokuFailure(
-      `检测到多个已配置客户端（${configured.map((c) => c.id).join('、')}），请用 --platform <平台> 指定`,
-    )
+    throw new KiokuFailure(tr('common.identity.multipleClients', { clients: clientsList }))
   }
 
   const ui = await loadPrompts({ input: stdin, output: out, env })
   if (!ui) {
-    throw new KiokuFailure(
-      `检测到多个已配置客户端（${configured.map((c) => c.id).join('、')}），请用 --platform <平台> 指定`,
-    )
+    throw new KiokuFailure(tr('common.identity.multipleClients', { clients: clientsList }))
   }
 
   const chosen = await ui.select({
-    message: '选择要使用的客户端身份',
+    message: tr('common.identity.selectPrompt'),
     options: configured.map((item) => ({
       value: item.id,
       label: item.name,
@@ -198,11 +199,13 @@ export async function resolveIdentity({
     })),
   })
   if (isCancel(chosen) || typeof chosen !== 'string') {
-    throw new KiokuFailure('操作已取消')
+    throw new KiokuFailure(tr('common.cancelled'))
   }
 
   const matched = configured.find((c) => c.id === chosen)
-  if (!matched) throw new KiokuFailure(`未找到 ${chosen} 的配置`)
+  if (!matched) {
+    throw new KiokuFailure(tr('common.identity.platformConfigMissing', { platform: chosen }))
+  }
 
   // 记住本次选定的默认身份，后续无需重复选择
   await writeCliPreferences({ ...prefs, defaultPlatform: chosen }, env).catch(() => {})

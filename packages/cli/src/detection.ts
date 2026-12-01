@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 
 import { envValue, findCommand, hasCommand } from './core.ts'
+import { getLocale, tFor, type Locale } from './i18n/index.ts'
 import { PLATFORMS } from './platforms.ts'
 import type {
   Env,
@@ -62,10 +63,11 @@ const GEMINI_CLI_MARKERS = new Set([
   'installation_id',
 ])
 
-const SURFACE_LABELS: Record<PlatformSurface, string> = {
-  cli: 'CLI',
-  desktop: '桌面端',
-  ide: 'IDE 扩展',
+function surfaceLabel(surface: PlatformSurface, locale: Locale): string {
+  const tr = tFor(locale)
+  if (surface === 'cli') return tr('common.detection.surfaceCli')
+  if (surface === 'desktop') return tr('common.detection.surfaceDesktop')
+  return tr('common.detection.surfaceIde')
 }
 
 function samePath(a: string, b: string): boolean {
@@ -828,12 +830,16 @@ export async function detectPlatformPresence(
   }
 }
 
-export function formatPlatformSurfaces(row: PlatformSurfaceInfo): string | null {
+export function formatPlatformSurfaces(
+  row: PlatformSurfaceInfo,
+  locale: Locale = getLocale(),
+): string | null {
+  const tr = tFor(locale)
   const surfaces: PlatformSurface[] =
     row.surfaces && row.surfaces.length ? row.surfaces : row.installKind ? [row.installKind] : []
 
   if (!surfaces.length) {
-    return row.detectedByEnv ? '当前会话' : null
+    return row.detectedByEnv ? tr('common.detection.surfaceSession') : null
   }
 
   const embeddedTarget: 'desktop' | 'ide' | null =
@@ -844,17 +850,20 @@ export function formatPlatformSurfaces(row: PlatformSurfaceInfo): string | null 
 
   const labels = surfaces.map((surface) => {
     if (surface === 'desktop' && embeddedTarget === 'desktop') {
-      return '桌面端（内置 CLI）'
+      return tr('common.detection.surfaceDesktopEmbedded')
     }
     if (surface === 'ide' && embeddedTarget === 'ide') {
-      return 'IDE 扩展（内置 CLI）'
+      return tr('common.detection.surfaceIdeEmbedded')
     }
-    return SURFACE_LABELS[surface]
+    return surfaceLabel(surface, locale)
   })
 
   if (surfaces.length > 1) {
-    const note = row.id === 'dsh' ? '按 profile 隔离' : '共用配置'
-    return `${labels.join(' · ')}（${note}）`
+    const note =
+      row.id === 'dsh'
+        ? tr('common.detection.surfaceNoteDsh')
+        : tr('common.detection.surfaceNoteShared')
+    return tr('common.detection.surfaceWithNote', { labels: labels.join(' · '), note })
   }
 
   return labels[0] ?? null

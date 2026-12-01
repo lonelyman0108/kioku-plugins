@@ -16,49 +16,54 @@ import {
   serverUrlProblem,
   shownUrl,
 } from './core.ts'
+import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { detectLegacyPlugin } from './legacy.ts'
 import { detectPlatformPresence, serverEnvHint } from './panel.ts'
 import { detectPlatform, platformNames, PLATFORMS } from './platforms.ts'
 import type { Env, SavedProfile, TargetConfig, WhoamiResponse, Writer } from './types.ts'
 
-export const DOCTOR_USAGE = `用法：kioku doctor [平台] [--all] [--json]
+export function getDoctorUsage(locale: Locale = getLocale()): string {
+  return tFor(locale)('common.doctor.usage', { platforms: platformNames(locale) })
+}
 
-检查 Kioku 的地址与访问密钥、访问密钥的权限，以及客户端的配置（插件是否启用、自带的长期记忆是否已停用）。
+export const DOCTOR_USAGE = getDoctorUsage('zh-CN')
 
-  [平台]  ${platformNames()}；不写时按当前所在的会话认，否则检查全部已安装或已配过的客户端
-  --all   检查全部受支持的客户端
-  --json  以 JSON 格式输出结果（不含访问密钥）
-
-有问题的项以 ✗ 开头，这时退出码为 1。
-`
-
-export function parseDoctorArgs(argv: string[]): {
+export function parseDoctorArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   platform: string | null
   all: boolean
   json: boolean
 } {
+  const tr = tFor(locale)
   const names: string[] = []
   let all = false
   let json = false
   for (const arg of argv) {
     if (arg === '--all') all = true
     else if (arg === '--json') json = true
-    else if (arg.startsWith('-')) throw new UsageError(`不认识的选项 ${arg}`)
+    else if (arg.startsWith('-')) throw new UsageError(tr('common.clean.unknownOption', { arg }))
     else names.push(arg)
   }
-  if (names.length > 1) throw new UsageError('最多写一个平台')
+  if (names.length > 1) throw new UsageError(tr('common.clean.tooManyPlatforms'))
   if (names.length && !Object.hasOwn(PLATFORMS, names[0])) {
-    throw new UsageError(`不认识的平台 ${names[0]}，可以用的：${platformNames()}`)
+    throw new UsageError(
+      tr('common.clean.unknownPlatform', {
+        platform: names[0],
+        platforms: platformNames(locale),
+      }),
+    )
   }
-  if (all && names.length) throw new UsageError('--all 不能和具体平台名一起写')
+  if (all && names.length) throw new UsageError(tr('common.doctor.allConflictWithPlatform'))
   return { platform: names[0] ?? null, all, json }
 }
 
-function claudeOptionConfig(env: Env): TargetConfig | null {
+function claudeOptionConfig(env: Env, locale: Locale): TargetConfig | null {
   const url = (env.CLAUDE_PLUGIN_OPTION_SERVER_URL ?? '').trim().replace(/\/+$/, '')
   const key = (env.CLAUDE_PLUGIN_OPTION_API_KEY ?? '').trim()
   if (!url || !key) return null
-  const problem = serverUrlProblem(url) ?? keyFormatError(key)
+  const problem = serverUrlProblem(url, locale) ?? keyFormatError(key, locale)
   if (problem) throw new KiokuFailure(problem)
   return { url, key }
 }
@@ -89,8 +94,11 @@ async function inspectOne(
     cwd,
     out,
     allowEnvFallback = true,
-  }: { env: Env; cwd: string; out?: Writer; allowEnvFallback?: boolean },
+    locale,
+  }: { env: Env; cwd: string; out?: Writer; allowEnvFallback?: boolean; locale: Locale },
 ): Promise<DoctorTargetReport> {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const platform = id ? PLATFORMS[id] : null
   const report: DoctorTargetReport = {
     id,
@@ -126,14 +134,14 @@ async function inspectOne(
     if (!config) {
       if (!allowEnvFallback) {
         if (id === 'claude-code') {
-          config = claudeOptionConfig(env)
+          config = claudeOptionConfig(env, locale)
           if (!config) {
-            throw new KiokuFailure(
-              '尚未配置 Claude Code：运行 kioku login claude-code 或 kioku setup claude-code，或在 /plugin 里填写',
-            )
+            throw new KiokuFailure(tr('common.doctor.claudeNotConfigured'))
           }
         } else if (platform?.readConfig) {
-          throw new KiokuFailure(`尚未配置 ${platform.name}：运行 kioku setup ${id}`)
+          throw new KiokuFailure(
+            tr('common.doctor.platformNotConfigured', { name: platform.name, id: id ?? '' }),
+          )
         } else {
           config = await loadConfig(env)
         }
@@ -142,21 +150,21 @@ async function inspectOne(
           config = await loadConfig(env)
         } catch (err) {
           if (id === 'claude-code' && err instanceof NotConfigured) {
-            config = claudeOptionConfig(env)
+            config = claudeOptionConfig(env, locale)
             if (!config) {
-              throw new KiokuFailure(
-                '尚未配置 Claude Code：运行 kioku login claude-code 或 kioku setup claude-code，或在 /plugin 里填写',
-              )
+              throw new KiokuFailure(tr('common.doctor.claudeNotConfigured'))
             }
           } else if (platform?.readConfig && err instanceof NotConfigured) {
-            throw new KiokuFailure(`尚未配置 ${platform.name}：运行 kioku setup ${id}`)
+            throw new KiokuFailure(
+              tr('common.doctor.platformNotConfigured', { name: platform.name, id: id ?? '' }),
+            )
           } else if (!platform && err instanceof NotConfigured) {
             const rawEnvUrl = (env.KIOKU_SERVER_URL ?? '').trim().replace(/\/+$/, '')
-            const hasValidEnvUrl = Boolean(rawEnvUrl && !serverUrlProblem(rawEnvUrl))
+            const hasValidEnvUrl = Boolean(rawEnvUrl && !serverUrlProblem(rawEnvUrl, locale))
             throw new NotConfigured(
               hasValidEnvUrl
-                ? '尚未配置 Kioku 访问密钥或客户端：运行 kioku 打开控制台或 kioku connect，或设置 KIOKU_API_KEY'
-                : '尚未配置 Kioku 服务地址与客户端：运行 kioku 打开控制台配置，或运行 kioku connect / 设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
+                ? tr('common.doctor.envKeyNotConfigured')
+                : tr('common.doctor.envNotConfigured'),
             )
           } else {
             throw err
@@ -166,9 +174,13 @@ async function inspectOne(
     }
     report.url = shownUrl(config.url)
     if (profile?.file) report.profileFile = profile.file
-    ok(`地址 ${report.url}${profile ? `（${plain(profile.file)}）` : ''}`)
+    ok(
+      profile
+        ? tr('common.doctor.addressWithFile', { url: report.url, file: plain(profile.file) })
+        : tr('common.doctor.address', { url: report.url }),
+    )
     try {
-      who = await whoami(config)
+      who = await whoami(config, locale)
     } catch (err) {
       const category: DoctorIssueCategory | undefined =
         err instanceof DatabaseUnavailable
@@ -178,10 +190,10 @@ async function inspectOne(
               ? 'database_unavailable'
               : 'server_generation'
             : undefined
-      bad(failureText(err), category)
+      bad(failureText(err, locale), category)
     }
   } catch (err) {
-    bad(failureText(err))
+    bad(failureText(err, locale))
     if (!platform && err instanceof NotConfigured) {
       const envHint = serverEnvHint(env)
       if (envHint) note(envHint)
@@ -194,52 +206,77 @@ async function inspectOne(
     report.key = key
     report.client = client
     ok(
-      `访问密钥可用：${plain(key.name)}（${plain(key.prefix)}），运行时 ${plain(key.runtimeFamily)}`,
+      tr('common.doctor.keyValid', {
+        name: plain(key.name),
+        prefix: plain(key.prefix),
+        family: plain(key.runtimeFamily),
+      }),
     )
-    note(`账号：${plain(accountName)}`)
-    note(`写入权限：${key.canWrite ? '可写' : '只读'}`)
-    note(`凭据注入：${key.canResolveCredentials ? '允许' : '禁止'}`)
+    note(tr('common.doctor.account', { account: plain(accountName) }))
+    note(
+      tr('common.doctor.writePermission', {
+        value: key.canWrite ? tr('common.doctor.writable') : tr('common.doctor.readonly'),
+      }),
+    )
+    note(
+      tr('common.doctor.credResolve', {
+        value: key.canResolveCredentials ? tr('common.doctor.allowed') : tr('common.doctor.denied'),
+      }),
+    )
     if (key.envs.length) {
-      note(`默认环境：${key.envs.map((item) => plain(item)).join('、')}`)
+      note(tr('common.doctor.defaultEnvs', { envs: key.envs.map((item) => plain(item)).join(sep) }))
     }
     const realmText =
       key.allowedRealms === null
-        ? '不限'
+        ? tr('common.doctor.realmUnlimited')
         : key.allowedRealms.length
-          ? key.allowedRealms.map((r) => plain(r)).join('、')
-          : '无（仅通用）'
-    note(`场域范围：${realmText}`)
+          ? key.allowedRealms.map((r) => plain(r)).join(sep)
+          : tr('common.doctor.realmNone')
+    note(tr('common.doctor.realmScope', { value: realmText }))
     if (platform && key.runtimeFamily !== platform.runtimeFamily) {
       warn(
-        `这个访问密钥的运行时不是 ${platform.runtimeFamily}，注入的内容不按 ${platform.name} 的格式：在管理界面「设置 → 终端与密钥」为 ${platform.name} 另建一个访问密钥`,
+        tr('common.doctor.keyFamilyMismatch', {
+          expectedFamily: platform.runtimeFamily,
+          platformName: platform.name,
+        }),
       )
     }
   }
 
   if (!platform || !id) {
-    out?.write(`没有认出客户端，只查了地址与访问密钥；要查具体配置，写上平台：${platformNames()}\n`)
+    out?.write(`${tr('common.doctor.unidentifiedClient', { platforms: platformNames(locale) })}\n`)
     return report
   }
 
   const checkConflictsAndLegacy = async () => {
     const legacy = await detectLegacyPlugin(id, { env, cwd }).catch(() => null)
     if (legacy?.legacySource) {
-      bad(`旧插件来源：${legacy.legacySource}（运行 kioku migrate 迁移）`, 'legacy_source')
+      bad(tr('common.doctor.legacySource', { detail: legacy.legacySource }), 'legacy_source')
     }
     if (legacy?.outdatedPlugin) {
       warn(
-        `插件过旧：${legacy.outdatedPlugin}（运行 kioku migrate 或 kioku upgrade ${id} 更新）`,
+        tr('common.doctor.outdatedPlugin', { detail: legacy.outdatedPlugin, id }),
         'outdated_plugin',
       )
     }
     const conflicts = await scanConflicts(id, { env, cwd }).catch(() => [])
     if (!conflicts.length) return
     for (const item of conflicts) {
-      const hint = item.hint ? `（${plain(item.hint)}）` : ''
-      warn(`发现冲突的记忆工具（${plain(item.toolName)}）：${plain(item.summary)}${hint}`)
+      warn(
+        item.hint
+          ? tr('common.doctor.conflictFoundWithHint', {
+              tool: plain(item.toolName),
+              summary: plain(item.summary),
+              hint: plain(item.hint),
+            })
+          : tr('common.doctor.conflictFound', {
+              tool: plain(item.toolName),
+              summary: plain(item.summary),
+            }),
+      )
     }
     if (conflicts.some((item) => item.removable)) {
-      note(`清理冲突：运行 kioku clean ${id}`)
+      note(tr('common.doctor.cleanConflictHint', { id }))
     }
   }
 
@@ -247,7 +284,7 @@ async function inspectOne(
     try {
       await platform.inspect({ env, cwd }, { ok, warn, bad, note })
     } catch (err) {
-      bad(failureText(err))
+      bad(failureText(err, locale))
     }
   }
   await checkConflictsAndLegacy()
@@ -273,7 +310,8 @@ export async function doctor(
     cwd = process.cwd(),
   }: { env?: Env; out?: Writer; cwd?: string } = {},
 ): Promise<number> {
-  const opts = parseDoctorArgs(argv)
+  const locale = resolveCliLocale(env)
+  const opts = parseDoctorArgs(argv, locale)
   const detected = opts.platform ?? detectPlatform(env)
 
   let targets: Array<string | null>
@@ -301,6 +339,7 @@ export async function doctor(
         cwd,
         out: opts.json ? undefined : out,
         allowEnvFallback: !opts.all,
+        locale,
       }),
     )
   }

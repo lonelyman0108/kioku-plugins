@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
 import { hasExplicitOrHostHome, userHomeOf } from './detection.ts'
+import { getLocale, resolveCliLocale, t, tFor, type Locale } from './i18n/index.ts'
 import type { Env } from './types.ts'
 
 // 与服务端 contracts 的上限一致
@@ -196,15 +197,17 @@ function entry(
     content: string
     disclosure?: string
   },
+  locale: Locale,
 ): SourceEntry {
+  const tr = tFor(locale)
   const text = content.trim()
-  if (!text) return { source, skipped: '没有内容' }
+  if (!text) return { source, skipped: tr('common.sources.emptyContent') }
   if (text.length > MAX_CONTENT) {
-    return { source, skipped: `正文超过 ${MAX_CONTENT} 个字，拆开后再导入` }
+    return { source, skipped: tr('common.sources.contentTooLong', { max: MAX_CONTENT }) }
   }
   const item: SourceEntry = {
     source,
-    title: titleOf(title) || titleOf(basename(source)) || '未命名记忆',
+    title: titleOf(title) || titleOf(basename(source)) || tr('common.sources.untitledMemory'),
     ...(baseTitle ? { baseTitle } : {}),
     ...(projects?.length ? { projects } : {}),
     ...(runtimes?.length ? { runtimes } : {}),
@@ -220,20 +223,26 @@ const MAX_FILE_BYTES = 512 * 1024
 
 // 读一个记忆文件的文字。只读普通文件：符号链接不跟（它可以指到记忆目录之外的任何文件，读出来就发给服务端了），
 // 管道、设备这类也不读；太大的、不是文本的不读。可读取返回 { text }，失败返回 { problem }；没有这个文件返回 null
-async function readable(file: string): Promise<{ text: string } | { problem: string } | null> {
+async function readable(
+  file: string,
+  locale: Locale,
+): Promise<{ text: string } | { problem: string } | null> {
+  const tr = tFor(locale)
   const info = await lstat(file).catch(() => null)
   if (!info) return null
-  if (info.isSymbolicLink()) return { problem: '是符号链接，不读' }
-  if (!info.isFile()) return { problem: '不是普通文件' }
-  if (info.size > MAX_FILE_BYTES) return { problem: '文件太大，不读' }
+  if (info.isSymbolicLink()) return { problem: tr('common.sources.isSymlink') }
+  if (!info.isFile()) return { problem: tr('common.sources.notRegularFile') }
+  if (info.size > MAX_FILE_BYTES) return { problem: tr('common.sources.fileTooLarge') }
   let text: string
   try {
     text = await readFile(file, 'utf8')
   } catch {
-    return { problem: '无法读取这个文件' }
+    return { problem: tr('common.sources.unreadableFile') }
   }
   // 带着空字符或解码不了的字节（成了替换字符）的不是文本
-  if (text.includes('\0') || text.includes('\uFFFD')) return { problem: '不是文本文件' }
+  if (text.includes('\0') || text.includes('\uFFFD')) {
+    return { problem: tr('common.sources.notTextFile') }
+  }
   return { text }
 }
 
@@ -313,6 +322,8 @@ async function claudeCode({
           }),
         )
       ).filter((item): item is { name: string; rawDir: string; dir: string } => item !== null)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const entries: SourceEntry[] = []
   const titleProject = new Map<string, string>()
   for (const project of projects) {
@@ -320,7 +331,7 @@ async function claudeCode({
       if (name.toUpperCase() === 'MEMORY.MD') continue
       if (entries.length >= MAX_FILES) break
       const source = join(project.dir, name)
-      const read = await readable(source)
+      const read = await readable(source, locale)
       if (!read) continue
       if ('problem' in read) {
         entries.push({ source, skipped: read.problem })
@@ -328,7 +339,7 @@ async function claudeCode({
       }
       const { meta, body, unterminated } = frontmatter(read.text)
       if (unterminated) {
-        entries.push({ source, skipped: '文件头没有结尾的 ---，分不清哪些是正文' })
+        entries.push({ source, skipped: tr('common.sources.unterminatedFrontmatter') })
         continue
       }
       const stem = name.replace(/\.md$/i, '')
@@ -336,7 +347,9 @@ async function claudeCode({
       const runtimes = type === 'feedback' ? ['claudecode'] : undefined
       const topics = ['claude-code', segment(type || 'project')]
       const baseTitle =
-        titleOf(meta.description || meta.name || stem) || titleOf(stem) || '未命名记忆'
+        titleOf(meta.description || meta.name || stem) ||
+        titleOf(stem) ||
+        tr('common.sources.untitledMemory')
       const prevProjDir = titleProject.get(baseTitle)
       let itemTitle = baseTitle
       if (prevProjDir !== undefined && prevProjDir !== project.dir) {
@@ -347,15 +360,19 @@ async function claudeCode({
             ? withProj
             : titleWithSuffix(baseTitle, `（${project.name}-${digest(source).slice(2, 6)}）`)
       }
-      const built = entry(source, {
-        title: itemTitle,
-        ...(itemTitle !== baseTitle ? { baseTitle } : {}),
-        projects: [project.name],
-        ...(runtimes ? { runtimes } : {}),
-        topics,
-        content: body,
-        disclosure: meta.description,
-      })
+      const built = entry(
+        source,
+        {
+          title: itemTitle,
+          ...(itemTitle !== baseTitle ? { baseTitle } : {}),
+          projects: [project.name],
+          ...(runtimes ? { runtimes } : {}),
+          topics,
+          content: body,
+          disclosure: meta.description,
+        },
+        locale,
+      )
       if (!built.skipped && !titleProject.has(itemTitle)) {
         titleProject.set(itemTitle, project.dir)
       }
@@ -380,14 +397,19 @@ interface SourceFileSpec {
 
 // 一组「文件 → 迁入记忆」的来源：每个文件按 sections 拆成几条。标题优先取小节标题，无小节标题或重名时按内容摘要消歧；
 // 不按顺序编号：文件里插一条、删一条之后，别的条标题不能跟着变，否则去重就认不出它们了。
-async function fromFiles(root: string, files: SourceFileSpec[]): Promise<SourceReadResult> {
+async function fromFiles(
+  root: string,
+  files: SourceFileSpec[],
+  locale: Locale,
+): Promise<SourceReadResult> {
+  const tr = tFor(locale)
   const info = await lstat(root).catch(() => null)
   if (!info?.isDirectory()) return { root, found: false, entries: [] }
   const entries: SourceEntry[] = []
   const usedTitles = new Set<string>()
   for (const { file, title, runtimes, topics, single } of files) {
     const source = join(root, file)
-    const read = await readable(source)
+    const read = await readable(source, locale)
     if (!read) continue
     if ('problem' in read) {
       entries.push({ source, skipped: read.problem })
@@ -417,12 +439,18 @@ async function fromFiles(root: string, files: SourceFileSpec[]): Promise<SourceR
       usedTitles.add(itemTitle)
 
       entries.push(
-        entry(parts.length > 1 ? `${source}（第 ${index + 1} 段）` : source, {
-          title: itemTitle,
-          ...(runtimes ? { runtimes } : {}),
-          topics,
-          content: part.text,
-        }),
+        entry(
+          parts.length > 1
+            ? tr('common.sources.sectionSuffix', { source, index: index + 1 })
+            : source,
+          {
+            title: itemTitle,
+            ...(runtimes ? { runtimes } : {}),
+            topics,
+            content: part.text,
+          },
+          locale,
+        ),
       )
     })
   }
@@ -441,22 +469,28 @@ function hermes({
   if (path === undefined && !env.HERMES_HOME && !hasExplicitOrHostHome(env)) {
     return Promise.resolve({ root: join('.hermes', 'memories'), found: false, entries: [] })
   }
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const root = resolve(
     path ?? join(env.HERMES_HOME || join(userHomeOf(env), '.hermes'), 'memories'),
   )
-  return fromFiles(root, [
-    {
-      file: 'MEMORY.md',
-      title: 'Hermes 的记忆',
-      runtimes: ['hermes'],
-      topics: ['hermes', 'notes'],
-    },
-    {
-      file: 'USER.md',
-      title: 'Hermes 记下的个人偏好',
-      topics: ['hermes', 'about'],
-    },
-  ])
+  return fromFiles(
+    root,
+    [
+      {
+        file: 'MEMORY.md',
+        title: tr('common.sources.hermesMemoryTitle'),
+        runtimes: ['hermes'],
+        topics: ['hermes', 'notes'],
+      },
+      {
+        file: 'USER.md',
+        title: tr('common.sources.hermesUserTitle'),
+        topics: ['hermes', 'about'],
+      },
+    ],
+    locale,
+  )
 }
 
 // OpenClaw：工作区下的 MEMORY.md、USER.md，以及 memory/ 里按日期的笔记（一个文件整个当一条）。
@@ -472,6 +506,8 @@ async function openclaw({
   if (path === undefined && !env.OPENCLAW_HOME && !hasExplicitOrHostHome(env)) {
     return { root: join('.openclaw', 'workspace'), found: false, entries: [] }
   }
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
   const root = resolve(path ?? join(env.OPENCLAW_HOME || userHomeOf(env), '.openclaw', 'workspace'))
   const notes = join(root, 'memory')
   const daily: SourceFileSpec[] = ((await isRealDir(notes)) ? await markdownFiles(notes) : [])
@@ -483,26 +519,43 @@ async function openclaw({
       const suffix = stem.slice(11)
       return {
         file: join('memory', name),
-        title: suffix ? `${stem.slice(0, 10)} 的笔记（${suffix}）` : `${stem} 的笔记`,
+        title: suffix
+          ? tr('common.sources.openclawDailyWithSuffix', { date: stem.slice(0, 10), suffix })
+          : tr('common.sources.openclawDaily', { date: stem }),
         runtimes: ['openclaw'],
         topics: ['openclaw', 'journal'],
         single: true,
       }
     })
-  return fromFiles(root, [
-    {
-      file: 'MEMORY.md',
-      title: 'OpenClaw 的记忆',
-      runtimes: ['openclaw'],
-      topics: ['openclaw', 'notes'],
-    },
-    {
-      file: 'USER.md',
-      title: 'OpenClaw 记下的个人偏好',
-      topics: ['openclaw', 'about'],
-    },
-    ...daily,
-  ])
+  return fromFiles(
+    root,
+    [
+      {
+        file: 'MEMORY.md',
+        title: tr('common.sources.openclawMemoryTitle'),
+        runtimes: ['openclaw'],
+        topics: ['openclaw', 'notes'],
+      },
+      {
+        file: 'USER.md',
+        title: tr('common.sources.openclawUserTitle'),
+        topics: ['openclaw', 'about'],
+      },
+      ...daily,
+    ],
+    locale,
+  )
+}
+
+const SOURCE_NAME_KEYS = {
+  'claude-code': 'common.sources.name.claudeCode',
+  hermes: 'common.sources.name.hermes',
+  openclaw: 'common.sources.name.openclaw',
+} as const
+
+export function getSourceName(id: string, locale: Locale = getLocale()): string {
+  const key = SOURCE_NAME_KEYS[id as keyof typeof SOURCE_NAME_KEYS]
+  return key ? tFor(locale)(key) : (SOURCES[id]?.name ?? id)
 }
 
 export const SOURCES: Record<
@@ -512,23 +565,43 @@ export const SOURCES: Record<
     read: (opts: { env: Env; path?: string; client?: string }) => Promise<SourceReadResult>
   }
 > = {
-  'claude-code': { name: 'Claude Code 的自动记忆', read: claudeCode },
-  hermes: { name: 'Hermes 的记忆文件', read: hermes },
-  openclaw: { name: 'OpenClaw 工作区的记忆文件', read: openclaw },
+  'claude-code': {
+    name: t('common.sources.name.claudeCode', undefined, 'zh-CN'),
+    read: claudeCode,
+  },
+  hermes: { name: t('common.sources.name.hermes', undefined, 'zh-CN'), read: hermes },
+  openclaw: { name: t('common.sources.name.openclaw', undefined, 'zh-CN'), read: openclaw },
+}
+
+const UNSUPPORTED_SOURCE_KEYS = {
+  codex: 'common.sources.unsupported.codex',
+  pi: 'common.sources.unsupported.pi',
+  dsh: 'common.sources.unsupported.dsh',
+  opencode: 'common.sources.unsupported.opencode',
+  gemini: 'common.sources.unsupported.gemini',
+  agy: 'common.sources.unsupported.agy',
+  zcode: 'common.sources.unsupported.zcode',
+} as const
+
+export function getUnsupportedSourceReason(
+  id: string,
+  locale: Locale = getLocale(),
+): string | null {
+  const key = UNSUPPORTED_SOURCE_KEYS[id as keyof typeof UNSUPPORTED_SOURCE_KEYS]
+  return key ? tFor(locale)(key) : null
 }
 
 // 认得、但不可迁移的来源，说明原因
 export const UNSUPPORTED_SOURCES: Record<string, string> = {
-  codex:
-    'Codex 自带的 Memories 存在它自己的数据库里，格式未公开，无法迁移；它在本地默认处于关闭状态',
-  pi: 'pi 没有自带的长期记忆',
-  dsh: 'DeepSeek Harness 没有自带的长期记忆',
-  opencode: 'OpenCode 没有自带的长期记忆文件',
-  gemini: 'Gemini CLI 没有自带的独立长期记忆目录',
-  agy: 'Antigravity 没有自带的长期记忆文件',
-  zcode: 'ZCode 没有自带的可迁移长期记忆文件',
+  codex: t('common.sources.unsupported.codex', undefined, 'zh-CN'),
+  pi: t('common.sources.unsupported.pi', undefined, 'zh-CN'),
+  dsh: t('common.sources.unsupported.dsh', undefined, 'zh-CN'),
+  opencode: t('common.sources.unsupported.opencode', undefined, 'zh-CN'),
+  gemini: t('common.sources.unsupported.gemini', undefined, 'zh-CN'),
+  agy: t('common.sources.unsupported.agy', undefined, 'zh-CN'),
+  zcode: t('common.sources.unsupported.zcode', undefined, 'zh-CN'),
 }
 
-export function sourceNames(): string {
-  return Object.keys(SOURCES).join('、')
+export function sourceNames(locale: Locale = getLocale()): string {
+  return Object.keys(SOURCES).join(tFor(locale)('common.listSeparator'))
 }

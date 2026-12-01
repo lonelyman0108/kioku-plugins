@@ -10,6 +10,7 @@ import {
 } from './conflicts.ts'
 import { configure, pluginSteps, resultsText, type ConnectResult } from './connect.ts'
 import { UsageError, failureText, keyFormatError, shownUrl } from './core.ts'
+import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { readCliPreferences, rememberServerUrl } from './identity.ts'
 import { confirm } from './import.ts'
 import { platformNames, PLATFORMS } from './platforms.ts'
@@ -21,32 +22,28 @@ export function keyVariable(id: string): string {
   return `KIOKU_API_KEY_${id.toUpperCase().replaceAll('-', '_')}`
 }
 
-export const INSTALL_USAGE = `用法：kioku install --platforms <平台,…> [--server-url <地址>] [-y] [--dry-run]
+export function getInstallUsage(locale: Locale = getLocale()): string {
+  return tFor(locale)('common.install.usage', {
+    envVars: Object.keys(PLATFORMS)
+      .map((id) => `  ${keyVariable(id).padEnd(28)}${PLATFORMS[id].name}`)
+      .join('\n'),
+    platforms: Object.keys(PLATFORMS).join(','),
+  })
+}
 
-把几个平台一起接到 Kioku（给脚本用；在终端里直接运行 kioku 是交互式的向导）。
-每个平台的访问密钥从它的环境变量读，没给的平台跳过：
+export const INSTALL_USAGE = getInstallUsage('zh-CN')
 
-${Object.keys(PLATFORMS)
-  .map((id) => `  ${keyVariable(id).padEnd(28)}${PLATFORMS[id].name}`)
-  .join('\n')}
-
-  --platforms <平台,…>  逗号分隔：${platformNames().replaceAll('、', ',')}
-  --server-url <地址>   Kioku 的服务地址（也可以用 KIOKU_SERVER_URL）
-  -y, --yes             不问，直接写（在终端里运行时默认先列计划再确认）
-  --dry-run             只列计划，不写
-  --remove-conflicts    接入前先卸载各平台上已有的冲突记忆工具（Lore 及常见记忆 MCP）
-
-各平台照 kioku setup 写下地址与访问密钥、停用自带的长期记忆。
-插件需另行安装：最后列出要运行的命令，装好之后运行 kioku doctor <平台> 检查。
-`
-
-export function parseInstallArgs(argv: string[]): {
+export function parseInstallArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
   platforms: string[]
   serverUrl: string | undefined
   yes: boolean
   dryRun: boolean
   removeConflicts: boolean
 } {
+  const tr = tFor(locale)
   const options: {
     platforms: string[]
     serverUrl: string | undefined
@@ -68,34 +65,46 @@ export function parseInstallArgs(argv: string[]): {
     else if (arg === '--remove-conflicts') options.removeConflicts = true
     else if (arg === '--server-url' || arg === '--platforms') {
       const value = argv[++i]
-      if (!value) throw new UsageError(`${arg} 后面要写值`)
+      if (!value) throw new UsageError(tr('common.install.missingOptionValue', { arg }))
       if (arg === '--server-url') options.serverUrl = value
       else {
         given = true
         for (const name of value.split(',').map((item) => item.trim())) {
           if (!name) continue
           if (!Object.hasOwn(PLATFORMS, name)) {
-            throw new UsageError(`不认识的平台 ${name}，可以用的：${platformNames()}`)
+            throw new UsageError(
+              tr('common.clean.unknownPlatform', {
+                platform: name,
+                platforms: platformNames(locale),
+              }),
+            )
           }
           if (!options.platforms.includes(name)) options.platforms.push(name)
         }
       }
-    } else throw new UsageError(`不认识的参数 ${arg}`)
+    } else throw new UsageError(tr('common.install.unknownArg', { arg }))
   }
-  if (!given || !options.platforms.length) throw new UsageError('要写平台：--platforms codex,pi')
+  if (!given || !options.platforms.length) {
+    throw new UsageError(tr('common.install.missingPlatforms'))
+  }
   return options
 }
 
 export type InstallPlanItem = { id: string; key: string } | { id: string; skip: string }
 
 // 每个平台要做什么：{ id, key } 或 { id, skip: 原因 }
-export function installPlan(platforms: string[], env: Env): InstallPlanItem[] {
+export function installPlan(
+  platforms: string[],
+  env: Env,
+  locale: Locale = resolveCliLocale(env),
+): InstallPlanItem[] {
+  const tr = tFor(locale)
   return platforms.map((id) => {
     const name = keyVariable(id)
     const key = (env[name] ?? '').trim()
-    if (!key) return { id, skip: `没有 ${name}` }
-    const problem = keyFormatError(key)
-    if (problem) return { id, skip: `${name}：${problem}` }
+    if (!key) return { id, skip: tr('common.install.missingEnvVar', { name }) }
+    const problem = keyFormatError(key, locale)
+    if (problem) return { id, skip: tr('common.install.invalidEnvVar', { name, problem }) }
     return { id, key }
   })
 }
@@ -109,10 +118,17 @@ export async function install(
     stdin = process.stdin,
   }: { env?: Env; out?: Writer; cwd?: string; stdin?: Reader } = {},
 ): Promise<number> {
-  const options = parseInstallArgs(argv)
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const options = parseInstallArgs(argv, locale)
   const prefs = await readCliPreferences(env).catch(() => ({}) as { serverUrl?: string })
-  const url = resolveServerUrl(options, env, prefs.serverUrl ? { url: prefs.serverUrl } : null)
-  const plan = installPlan(options.platforms, env)
+  const url = resolveServerUrl(
+    options,
+    env,
+    prefs.serverUrl ? { url: prefs.serverUrl } : null,
+    locale,
+  )
+  const plan = installPlan(options.platforms, env, locale)
   const todo = plan.filter((item): item is { id: string; key: string } => 'key' in item)
   const conflictsByPlatform = new Map<
     string,
@@ -128,39 +144,50 @@ export async function install(
   const canPromptRemove = !options.yes && Boolean(stdin.isTTY)
   const willRemove = options.removeConflicts || canPromptRemove
 
-  out.write(`Kioku：${shownUrl(url)}\n`)
+  out.write(`${tr('common.install.serverLine', { url: shownUrl(url) })}\n`)
   for (const item of plan) {
     const name = PLATFORMS[item.id].name
-    if ('skip' in item) out.write(`  跳过  ${name}（${item.skip}）\n`)
-    else out.write(`  接入  ${name}：写下地址与访问密钥，停用自带的长期记忆\n`)
+    if ('skip' in item) {
+      out.write(`${tr('common.install.planSkip', { name, reason: item.skip })}\n`)
+    } else {
+      out.write(`${tr('common.install.planConnect', { name })}\n`)
+    }
     const entry = conflictsByPlatform.get(item.id)
     if (entry?.removable.length) {
       const action = willRemove
-        ? '先卸载再接入'
-        : `需先清理：运行 kioku clean ${item.id} 或加 --remove-conflicts`
-      out.write(`  冲突  ${name}：发现 ${conflictToolsText(entry.removable)}（${action}）\n`)
-      out.write(`${formatConflicts(entry.removable, PLATFORMS).join('\n')}\n`)
+        ? tr('common.install.conflictRemoveFirst')
+        : tr('common.install.conflictCleanHint', { id: item.id })
+      out.write(
+        `${tr('common.install.planConflict', {
+          name,
+          tools: conflictToolsText(entry.removable, locale),
+          action,
+        })}\n`,
+      )
+      out.write(`${formatConflicts(entry.removable, PLATFORMS, locale).join('\n')}\n`)
     }
     for (const w of entry?.warnings ?? []) {
-      out.write(`  提示  ${name}：${w.toolName} ${w.summary}\n`)
+      out.write(
+        `${tr('common.install.planWarning', { name, tool: w.toolName, summary: w.summary })}\n`,
+      )
     }
   }
   if (options.dryRun) {
-    out.write('没有写入（--dry-run）\n')
+    out.write(`${tr('common.install.dryRunDone')}\n`)
     return 0
   }
   if (!todo.length) {
-    out.write('没有要接入的平台：按上面的变量名给出访问密钥\n')
+    out.write(`${tr('common.install.noneToConnect')}\n`)
     return 1
   }
   let removeApproved = options.removeConflicts
   if (canPromptRemove) {
     const hasConflicts = todo.some(({ id }) => conflictsByPlatform.get(id)?.removable.length)
     const prompt = hasConflicts
-      ? `先卸载发现的冲突并接入这 ${todo.length} 个平台？[y/N] `
-      : `接入这 ${todo.length} 个平台？[y/N] `
+      ? tr('common.install.confirmWithConflicts', { count: todo.length })
+      : tr('common.install.confirmConnect', { count: todo.length })
     if (!(await confirm(prompt, { stdin, out }))) {
-      out.write('没有写入\n')
+      out.write(`${tr('common.install.notWritten')}\n`)
       return 0
     }
     if (hasConflicts) removeApproved = true
@@ -174,13 +201,16 @@ export async function install(
     const entry = conflictsByPlatform.get(id)
     if (entry?.removable.length) {
       if (!removeApproved) {
-        const reason = `存在冲突（${conflictToolsText(entry.removable)}）：运行 kioku clean ${id}，或加 --remove-conflicts`
+        const reason = tr('common.install.conflictBlocked', {
+          tools: conflictToolsText(entry.removable, locale),
+          id,
+        })
         results.push({ id, status: 'failed', reason })
         continue
       }
       const cleanResults = await removeConflicts(entry.removable, { env, cwd, out })
       if (cleanResults.some((r) => !r.ok)) {
-        results.push({ id, status: 'failed', reason: '清理冲突没有全部成功' })
+        results.push({ id, status: 'failed', reason: tr('common.install.conflictCleanIncomplete') })
         continue
       }
     }
@@ -188,7 +218,7 @@ export async function install(
       await configure(id, { url, key }, { env, out, cwd })
       results.push({ id, status: 'connected' })
     } catch (err) {
-      results.push({ id, status: 'failed', reason: failureText(err) })
+      results.push({ id, status: 'failed', reason: failureText(err, locale) })
     }
   }
   const ordered = options.platforms
@@ -197,7 +227,7 @@ export async function install(
   if (ordered.some((item) => item.status === 'connected')) {
     await rememberServerUrl(url, env).catch(() => {})
   }
-  out.write(`\n${resultsText(ordered)}\n`)
+  out.write(`\n${resultsText(ordered, locale)}\n`)
   const steps = await pluginSteps(
     ordered
       .filter((item) => item.status === 'connected' || item.status === 'manual')

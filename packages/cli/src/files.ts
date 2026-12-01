@@ -7,16 +7,19 @@ import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from
 import { dirname } from 'node:path'
 
 import { KiokuFailure, errorKind } from './core.ts'
+import { getLocale, tFor, type Locale } from './i18n/index.ts'
 
 export type JsonSettings = Record<string, unknown>
 
 // 读文件的原文；没有这个文件时为 null
-export async function readText(file: string): Promise<string | null> {
+export async function readText(file: string, locale: Locale = getLocale()): Promise<string | null> {
   try {
     return await readFile(file, 'utf8')
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
-    throw new KiokuFailure(`无法读取 ${file}（${errorKind(err)}）`)
+    throw new KiokuFailure(
+      tFor(locale)('common.files.readFailed', { file, kind: errorKind(err, locale) }),
+    )
   }
 }
 
@@ -24,8 +27,9 @@ export async function readText(file: string): Promise<string | null> {
 // text 是读到的原文，没有这个文件时为 null
 export async function readSettings(
   file: string,
+  locale: Locale = getLocale(),
 ): Promise<{ settings: JsonSettings; text: string | null }> {
-  const text = await readText(file)
+  const text = await readText(file, locale)
   if (text === null) return { settings: {}, text: null }
   // 开头的 BOM 不算内容
   const body = text.replace(/^\uFEFF/, '')
@@ -37,7 +41,7 @@ export async function readSettings(
     settings = null
   }
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) {
-    throw new KiokuFailure(`${file} 不是 JSON 对象，没有改动它`)
+    throw new KiokuFailure(tFor(locale)('common.files.notJsonObject', { file }))
   }
   return { settings: settings as JsonSettings, text }
 }
@@ -60,8 +64,9 @@ export async function safeWrite(
   file: string,
   body: string,
   text: string | null,
-  { backup = true }: { backup?: boolean } = {},
+  { backup = true, locale = getLocale() }: { backup?: boolean; locale?: Locale } = {},
 ): Promise<boolean> {
+  const tr = tFor(locale)
   let target = file
   let temp: string | undefined
   try {
@@ -75,7 +80,7 @@ export async function safeWrite(
       throw err
     })
     if (current !== text) {
-      throw new KiokuFailure(`${file} 刚被别的程序改过，没有写入：重新运行一次`)
+      throw new KiokuFailure(tr('common.files.changedConcurrently', { file }))
     }
     let backedUp = false
     if (text !== null && backup) {
@@ -91,7 +96,7 @@ export async function safeWrite(
   } catch (err) {
     if (temp) await rm(temp, { force: true }).catch(() => {})
     if (err instanceof KiokuFailure) throw err
-    throw new KiokuFailure(`无法写入 ${file}（${errorKind(err)}）`)
+    throw new KiokuFailure(tr('common.files.writeFailed', { file, kind: errorKind(err, locale) }))
   }
 }
 
@@ -100,8 +105,9 @@ export function writeSettings(
   file: string,
   settings: JsonSettings,
   text: string | null,
+  locale: Locale = getLocale(),
 ): Promise<boolean> {
-  return safeWrite(file, serialize(settings, text), text)
+  return safeWrite(file, serialize(settings, text), text, { locale })
 }
 
 // 检查配置原文中是否带有明文凭据（Bearer、api_key、token、secret、password 或 kioku_ 前缀），
