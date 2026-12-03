@@ -2,6 +2,36 @@
 
 ## [未发布]
 
+## [1.0.0] - 2026-12-03
+
+First `v1.0.0` release, aligned with Kioku server `v1.0.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.0.0`; all repository-installed plugins are synced on `main`.
+
+### Features
+
+- **Full-Stack Trilingual i18n & Inline Language Switcher**: Added English (`en`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`) support across the CLI, TUI workbench, and all platform plugins, with inline language switching during first-run onboarding, improved narrow-screen layouts, and English-first user documentation (#55, #56, #57).
+- **CLI Composite Credential Management**: Added CLI commands for managing composite encrypted credentials (multi-field key-value objects) and updated `kioku run` field-resolution guidance (#53).
+- **ZCode Native Plugin & CLI Onboarding**: Added native ZCode plugin support and integrated ZCode into CLI detection, onboarding, and diagnostics (#51).
+- **Desktop App & CLI Dual-Form Detection**: Upgraded client detection across supported platforms to recognize desktop apps, CLIs, and IDE extensions cohesively, and added a first-launch configuration reminder (#54).
+
+### Bug Fixes
+
+- **Antigravity Stop Hook Deduplication**: Fixed duplicate turn reporting and unexpected abort interception in the Antigravity `Stop` hook (#58).
+
+---
+
+首个正式大版本，与 Kioku 服务端 `v1.0.0`（`api: 3`）同步对齐。`@kioku-memory/cli`、`@kioku-memory/openclaw` 与 `@kioku-memory/plugin-opencode` 一并发布至 `1.0.0`，其余按仓库安装的插件已随主干同步更新。
+
+### 新功能
+
+- **全栈三语国际化与首次引导内联切换语言**：命令行、全屏工作台与全部平台插件全面支持英文（`en`）、简体中文（`zh-CN`）与繁体中文（`zh-TW`），支持首次引导内联切换语言、优化窄屏与向导入口，并将对外文档切为默认英文（#55、#56、#57）。
+- **命令行复合凭据管理**：新增命令行复合加密凭据（多字段键值对对象）管理子命令，并补充 `kioku run` 复合字段取值指引（#53）。
+- **ZCode 原生插件与命令行接入**：新增 ZCode 原生插件，并纳入 `kioku` 命令行探测、一键接入与诊断流程（#51）。
+- **桌面端与命令行双形态识别适配**：升级各平台客户端的桌面应用、命令行与 IDE 扩展双形态识别适配，并新增首次启动配置提醒（#54）。
+
+### 问题修复
+
+- **修复 Antigravity `Stop` 钩子重复上报**：修复 Antigravity `Stop` 钩子重复上报回合与异常终止拦截的问题（#58）。
+
 ## [0.6.1] - 2026-11-27
 
 同步适配 Kioku `v0.7.0` 新增能力（保持 `api: 3` 兼容），`@kioku-memory/cli`、`@kioku-memory/openclaw` 与 `@kioku-memory/plugin-opencode` 一并发布至 `0.6.1`。

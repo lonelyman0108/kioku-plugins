@@ -1,6 +1,6 @@
 {
   "name": "@kioku-memory/cli",
-  "version": "0.6.1",
+  "version": "1.0.0",
   "description": "CLI and interactive console for Kioku: one-command client onboarding, memory workflows, managed credentials (kioku cred / kioku run), diagnostics, and migration",
   "license": "Apache-2.0",
   "homepage": "https://github.com/lonelyman0108/kioku-plugins/tree/main/packages/cli",
