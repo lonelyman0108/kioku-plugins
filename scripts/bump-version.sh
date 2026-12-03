@@ -20,3 +20,24 @@ for manifest in packages/*/package.json plugins/*/package.json; do
   echo "${manifest}：${old} → ${version}"
   [ "$dry" -eq 1 ] || (cd "$(dirname "$manifest")" && npm pkg set "version=$version")
 done
+
+for ext in plugins/gemini/gemini-extension.json plugins/zcode/marketplace.json; do
+  [ -f "$ext" ] || continue
+  old=$(node -p 'require(process.argv[1]).version' "./$ext")
+  echo "${ext}：${old} → ${version}"
+  if [ "$dry" -eq 0 ]; then
+    node -e '
+      const fs = require("node:fs")
+      const file = process.argv[1]
+      const ver = process.argv[2]
+      const data = JSON.parse(fs.readFileSync(file, "utf8"))
+      data.version = ver
+      if (Array.isArray(data.plugins)) {
+        for (const p of data.plugins) {
+          if (typeof p.version === "string") p.version = ver
+        }
+      }
+      fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n")
+    ' "./$ext" "$version"
+  fi
+done

@@ -84,6 +84,31 @@ notes_file=$(mktemp)
 trap 'rm -f "$notes_file"' EXIT
 
 {
+  printf "%s\n\n" "Rolling pre-release automatically updated from \`main\` after CI passes and npm \`edge\` preview packages are published. Intended for testing unreleased changes, not a stable release."
+  printf -- "- Commit: \`%s\` (\`%s\`)\n" "$commit" "$short"
+  if [ -n "$commit_subject" ]; then
+    printf -- "- Subject: %s\n" "$commit_subject"
+  fi
+  printf -- "- npm preview version: \`%s\` (dist-tag: \`edge\`)\n" "$edge_version"
+  printf -- "- Updated (UTC): \`%s\`\n" "$updated_at"
+  if [ -n "$run_url" ]; then
+    printf -- "- Workflow run: %s\n" "$run_url"
+  fi
+  if [ -n "$prev_tag" ]; then
+    if [ "$prev_sha" = "$commit" ]; then
+      printf -- "- Since \`%s\`: same commit\n" "$prev_tag"
+    else
+      printf -- "- Changes since \`%s\`: %s/%s/compare/%s...%s\n" "$prev_tag" "$server" "$repo" "$prev_tag" "$short"
+    fi
+  fi
+  printf "\n### npm Preview Packages\n\n"
+  printf "%s\n\n" "Quick try: \`npx @kioku-memory/cli@edge\`"
+  if [ "${#pkg_names[@]}" -gt 0 ]; then
+    for name in "${pkg_names[@]}"; do
+      printf -- "- \`%s@%s\` (install: \`npm install %s@edge\`)\n" "$name" "$edge_version" "$name"
+    done
+  fi
+  printf "\n---\n\n"
   printf "%s\n\n" "主干 \`main\` 通过 CI 且 npm \`edge\` 预览包发布完成后自动更新的滚动预发布构建，供体验未发布改动，不代表正式版。"
   printf -- "- 提交：\`%s\`（\`%s\`）\n" "$commit" "$short"
   if [ -n "$commit_subject" ]; then
