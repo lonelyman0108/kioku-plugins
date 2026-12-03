@@ -9,6 +9,9 @@
     "url": "git+https://github.com/lonelyman0108/kioku-plugins.git",
     "directory": "plugins/openclaw"
   },
+  "bugs": {
+    "url": "https://github.com/lonelyman0108/kioku-plugins/issues"
+  },
   "keywords": [
     "kioku",
     "memory",

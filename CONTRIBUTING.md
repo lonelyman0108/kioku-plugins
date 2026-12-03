@@ -67,7 +67,7 @@
 1. 维护者说要发的版本号。
 2. 从 main 开分支，`scripts/bump-version.sh X.Y.Z` 改版本号，`git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md` 起草更新日志并改写成使用者的语言，提交 `🔖 release: vX.Y.Z`，`scripts/pr.sh --release` 开发布 PR。
 3. 发布 PR 合并后，在 main 的那个提交上打 tag `vX.Y.Z` 并推送。
-4. `release.yml` 跑 `scripts/ci/publish-npm.sh`：核对每个包的版本等于 tag、副本与 `packages/core` 一致，再逐个 `npm publish`；之后建 Release 页面，正文取 CHANGELOG 的这一节。npm 用受信发布，仓库里没有 npm 令牌（设置见 [docs/setup.md](docs/setup.md)）。
+4. `release.yml` 跑 `scripts/ci/publish-npm.sh`：核对每个包的版本等于 tag、副本与 `packages/core` 一致，再逐个 `npm publish`；之后建 Release 页面，正文取 CHANGELOG 的这一节。正式版 Release（CHANGELOG 对应版本节）与滚动 `edge` 预发布页均采用中英双语（英语在前）。npm 用受信发布，仓库里没有 npm 令牌（设置见 [docs/setup.md](docs/setup.md)）。
 5. 核对：每个包的 `npm view <包名> version` 是新版本，包页面有 Provenance 标记。
 
 发到一半失败时修好原因、重跑这个 workflow：已经在 npm 上的版本会跳过。发出去的版本有问题时发一个新的补丁版本，旧的用 `npm deprecate` 标记；不删除、不移动 tag，也不重发同一个版本号。
