@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { createKioku, localRun, localTools, TOOL_NAMES, turnOf } from '../kioku.js'
+import { keyHashOf } from '../lib/mcp.mjs'
 
 const KEY = 'kioku_test_key'
 const here = dirname(fileURLToPath(import.meta.url))
@@ -417,14 +418,20 @@ describe('OpenClaw 插件：工具', () => {
 
   it('本机留的清单在登记时当场可用，不等请求；取不到新的就沿用，别的地址留下的不用', async () => {
     mcp = () => ({ status: 500 })
-    writeFileSync(cacheFile(), JSON.stringify({ url: base, tools: TOOLS.slice(0, 1) }))
+    writeFileSync(
+      cacheFile(),
+      JSON.stringify({ url: base, keyHash: keyHashOf(KEY), tools: TOOLS.slice(0, 1) }),
+    )
     const first = start()
     expect(first.api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(1)
     await settled(first.kioku)
     expect(requests.map((r) => r.body.method)).toEqual(['tools/list'])
     expect(first.api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(1)
 
-    writeFileSync(cacheFile(), JSON.stringify({ url: 'https://other.example.com', tools: TOOLS }))
+    writeFileSync(
+      cacheFile(),
+      JSON.stringify({ url: 'https://other.example.com', keyHash: keyHashOf(KEY), tools: TOOLS }),
+    )
     const second = start()
     await settled(second.kioku)
     expect(second.api.registered.factory({ sessionKey: 'agent:main:main' })).toBeNull()
@@ -433,7 +440,12 @@ describe('OpenClaw 插件：工具', () => {
   it('本机那份清单还新时不重新取，过了时限到下一轮输入时才取', async () => {
     writeFileSync(
       cacheFile(),
-      JSON.stringify({ url: base, at: clock - 60_000, tools: TOOLS.slice(0, 1) }),
+      JSON.stringify({
+        url: base,
+        keyHash: keyHashOf(KEY),
+        at: clock - 60_000,
+        tools: TOOLS.slice(0, 1),
+      }),
     )
     const { api, kioku, emit } = start()
     await settled(kioku)
@@ -504,12 +516,180 @@ describe('OpenClaw 插件：工具', () => {
   })
 
   it('Kioku 回了一份空的清单：手上的接着用，本机那份不换', async () => {
-    writeFileSync(cacheFile(), JSON.stringify({ url: base, tools: TOOLS.slice(0, 1) }))
+    writeFileSync(
+      cacheFile(),
+      JSON.stringify({ url: base, keyHash: keyHashOf(KEY), tools: TOOLS.slice(0, 1) }),
+    )
     mcp = () => ({ body: { jsonrpc: '2.0', id: 1, result: {} } })
     const { api, kioku } = start()
     await settled(kioku)
     expect(api.registered.factory(MAIN)).toHaveLength(1)
     expect(JSON.parse(readFileSync(cacheFile(), 'utf8')).tools).toHaveLength(1)
+  })
+
+  it('缺少 keyHash 的历史旧缓存直接判过期并触发后台刷新，拉取失败时也不沿用旧缓存', async () => {
+    const privileged = [
+      ...TOOLS.slice(0, 2),
+      { name: 'kioku_create', description: '写入记忆', inputSchema: { type: 'object' } },
+      { name: 'kioku_list_credentials', description: '列凭据', inputSchema: { type: 'object' } },
+    ]
+    writeFileSync(cacheFile(), JSON.stringify({ url: base, at: clock - 10_000, tools: privileged }))
+    mcp = () => ({ status: 500 })
+    const failed = start()
+    expect(failed.api.registered.factory(MAIN)).toBeNull()
+    await settled(failed.kioku)
+    expect(requests.map((r) => r.body.method)).toEqual(['tools/list'])
+    expect(failed.api.registered.factory(MAIN)).toBeNull()
+
+    requests = []
+    mcp = () => ({ body: { jsonrpc: '2.0', id: 1, result: { tools: TOOLS.slice(0, 2) } } })
+    const refreshed = start()
+    await settled(refreshed.kioku)
+    expect(requests.map((r) => r.body.method)).toEqual(['tools/list'])
+    expect(refreshed.api.registered.factory(MAIN).map((tool) => tool.name)).toEqual([
+      'kioku_search',
+      'kioku_get',
+    ])
+    expect(JSON.parse(readFileSync(cacheFile(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf(KEY),
+      tools: TOOLS.slice(0, 2),
+    })
+  })
+
+  it('换用只读/禁用凭据密钥后旧缓存立即失效，只暴露新密钥允许的工具', async () => {
+    const fullTools = [
+      { name: 'kioku_search', description: '搜索记忆', inputSchema: { type: 'object' } },
+      { name: 'kioku_get', description: '读一条记忆', inputSchema: { type: 'object' } },
+      { name: 'kioku_create', description: '写入记忆', inputSchema: { type: 'object' } },
+      { name: 'kioku_list_credentials', description: '列凭据', inputSchema: { type: 'object' } },
+    ]
+    const readonlyTools = fullTools.slice(0, 2)
+    const fullKey = 'kioku_full_key'
+    const readonlyKey = 'kioku_readonly_key'
+
+    writeFileSync(
+      cacheFile(),
+      JSON.stringify({ url: base, keyHash: keyHashOf(fullKey), at: clock, tools: fullTools }),
+    )
+    profile({ serverUrl: base, apiKey: readonlyKey })
+    mcp = () => ({ body: { jsonrpc: '2.0', id: 1, result: { tools: readonlyTools } } })
+
+    const booted = start()
+    await settled(booted.kioku)
+    expect(requests.map((r) => r.headers.authorization)).toEqual([`Bearer ${readonlyKey}`])
+    expect(booted.api.registered.factory(MAIN).map((tool) => tool.name)).toEqual([
+      'kioku_search',
+      'kioku_get',
+    ])
+    expect(JSON.parse(readFileSync(cacheFile(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf(readonlyKey),
+      tools: readonlyTools,
+    })
+
+    // 网关运行中切回另一个只读密钥但服务端拉取失败：不得沿用上一密钥的清单
+    const anotherKey = 'kioku_another_key'
+    profile({ serverUrl: base, apiKey: anotherKey })
+    mcp = () => ({ status: 500 })
+    clock += 61_000
+    await settled(booted.kioku)
+    expect(booted.api.registered.factory(MAIN)).toBeNull()
+  })
+
+  it('refreshTools 在途请求期间热切换密钥时丢弃旧响应与旧错误，并立即拉取新密钥清单', async () => {
+    const fullKey = 'kioku_inflight_full'
+    const readonlyKey = 'kioku_inflight_readonly'
+    const errorKey = 'kioku_inflight_err'
+    const fullTools = [
+      { name: 'kioku_search', description: '搜索记忆', inputSchema: { type: 'object' } },
+      { name: 'kioku_get', description: '读一条记忆', inputSchema: { type: 'object' } },
+      { name: 'kioku_create', description: '写入记忆', inputSchema: { type: 'object' } },
+      { name: 'kioku_list_credentials', description: '列凭据', inputSchema: { type: 'object' } },
+    ]
+    const readonlyTools = fullTools.slice(0, 2)
+
+    let releaseFirst
+    const firstReached = new Promise((resolve) => {
+      let called = false
+      mcp = () => {
+        if (!called) {
+          called = true
+          resolve()
+          return {
+            body: { jsonrpc: '2.0', id: 1, result: { tools: fullTools } },
+            wait: new Promise((done) => (releaseFirst = done)),
+          }
+        }
+        return { body: { jsonrpc: '2.0', id: 1, result: { tools: readonlyTools } } }
+      }
+    })
+
+    profile({ serverUrl: base, apiKey: fullKey })
+    const { api, kioku, warnings } = start()
+    kioku.toolsFor(MAIN)
+    await firstReached
+
+    // 在途请求尚未返回时切换到只读密钥并触发重读配置
+    profile({ serverUrl: base, apiKey: readonlyKey })
+    clock += 61_000
+    await kioku.ready()
+    releaseFirst()
+    await kioku.idle()
+
+    expect(requests.map((r) => r.headers.authorization)).toEqual([
+      `Bearer ${fullKey}`,
+      `Bearer ${readonlyKey}`,
+    ])
+    expect(api.registered.factory(MAIN).map((tool) => tool.name)).toEqual([
+      'kioku_search',
+      'kioku_get',
+    ])
+    expect(JSON.parse(readFileSync(cacheFile(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf(readonlyKey),
+      tools: readonlyTools,
+    })
+
+    // 另一轮：旧密钥在途请求失败时不对新密钥施加退避，也不输出旧错误告警，而是立即拉取新密钥清单
+    let releaseSecond
+    const secondReached = new Promise((resolve) => {
+      let called = false
+      mcp = () => {
+        if (!called) {
+          called = true
+          resolve()
+          return {
+            status: 500,
+            wait: new Promise((done) => (releaseSecond = done)),
+          }
+        }
+        return { body: { jsonrpc: '2.0', id: 1, result: { tools: readonlyTools.slice(0, 1) } } }
+      }
+    })
+    requests = []
+    warnings.length = 0
+    clock += 61 * 60_000
+    kioku.toolsFor(MAIN)
+    await secondReached
+
+    profile({ serverUrl: base, apiKey: errorKey })
+    clock += 61_000
+    await kioku.ready()
+    releaseSecond()
+    await kioku.idle()
+
+    expect(warnings).toEqual([])
+    expect(requests.map((r) => r.headers.authorization)).toEqual([
+      `Bearer ${readonlyKey}`,
+      `Bearer ${errorKey}`,
+    ])
+    expect(api.registered.factory(MAIN).map((tool) => tool.name)).toEqual(['kioku_search'])
+    expect(JSON.parse(readFileSync(cacheFile(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf(errorKey),
+      tools: readonlyTools.slice(0, 1),
+    })
   })
 
   it('没有配置时没有工具，哪怕本机留着一份清单', async () => {

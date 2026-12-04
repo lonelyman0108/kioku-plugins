@@ -27,7 +27,7 @@ export interface ConnectClient {
 
 export interface ConnectResult {
   id: string
-  status: 'connected' | 'manual' | 'skipped' | 'denied' | 'failed'
+  status: 'connected' | 'manual' | 'skipped' | 'failed'
   reason?: string
   client?: ConnectClient | null
 }
@@ -88,7 +88,7 @@ async function settle(
 }
 
 // 用浏览器授权把这几个平台接到 url。返回每个平台的结果（按 ids 的顺序）：
-// { id, status: 'connected' | 'skipped' | 'denied' | 'failed', reason?, app? }
+// { id, status: 'connected' | 'skipped' | 'failed', reason?, client? }
 export async function connectPlatforms(
   { url, ids }: { url: string; ids: string[] },
   {
@@ -178,13 +178,7 @@ export async function connectPlatforms(
       const answer = answers.find((item) => item.runtimeFamily === PLATFORMS[id].runtimeFamily)
       if (answer?.status === 'issued')
         results.set(id, await settle(id, answer.key, answer.client, io, locale))
-      else if (answer?.status === 'denied') {
-        results.set(id, {
-          id,
-          status: 'denied',
-          reason: answer.reason || tr('common.connect.notIssued'),
-        })
-      } else {
+      else {
         results.set(id, {
           id,
           status: 'skipped',
@@ -216,13 +210,11 @@ const STATUS_KEYS: Record<
   | 'common.connect.status.connected'
   | 'common.connect.status.manual'
   | 'common.connect.status.skipped'
-  | 'common.connect.status.denied'
   | 'common.connect.status.failed'
 > = {
   connected: 'common.connect.status.connected',
   manual: 'common.connect.status.manual',
   skipped: 'common.connect.status.skipped',
-  denied: 'common.connect.status.denied',
   failed: 'common.connect.status.failed',
 }
 

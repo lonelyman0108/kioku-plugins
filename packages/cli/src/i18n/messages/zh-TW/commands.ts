@@ -75,6 +75,7 @@ export const commandMessages = {
   'commands.status.allRealms': '全部場域',
   'commands.status.realms': '場域 {realms}',
   'commands.status.generalOnly': '僅通用記憶',
+  'commands.status.pendingDreamCount': '待整理建議 {count} 筆',
   'commands.status.configOnlyTag': '{name}（僅設定）',
   'commands.status.uninstalledSummary': '未偵測到用戶端（{count} 個）：{names}',
   'commands.status.boxTitle': 'Kioku 狀態',
@@ -207,6 +208,10 @@ export const commandMessages = {
   'commands.memory.via.semantic': '語意',
   'commands.memory.via.fulltext': '全文',
   'commands.memory.via.link': '雙鏈',
+  'commands.memory.via.exact': '精確',
+  'commands.memory.bootMode.none': '按需召回',
+  'commands.memory.bootMode.index': '目錄常駐',
+  'commands.memory.bootMode.full': '全文常駐',
   'commands.memory.missingTopic': '--topic 後面須填寫主題標籤',
   'commands.memory.invalidTopic': '主題標籤格式不對：{value}',
   'commands.memory.missingSceneTag': '{flag} 後面須填寫標籤識別碼',
@@ -232,6 +237,9 @@ export const commandMessages = {
   'commands.memory.sceneInline.runtime': '用戶端 {values}',
   'commands.memory.pinned': '常駐',
   'commands.memory.card.pinnedPart': ' · 常駐',
+  'commands.memory.card.bootModeFullPart': ' · 全文常駐',
+  'commands.memory.card.bootModeIndexPart': ' · 目錄常駐',
+  'commands.memory.card.bootModeNonePart': ' · 按需召回',
   'commands.memory.card.metaLine': '短 ID：{shortId} · 類型：{kind}{pinnedPart} · 版本：v{version}',
   'commands.memory.card.projects': '專案：{values}',
   'commands.memory.card.envs': '環境：{values}',
@@ -245,25 +253,39 @@ export const commandMessages = {
   'commands.memory.card.sectionProps': '屬性',
   'commands.memory.card.sectionBody': '正文',
   'commands.memory.card.sectionLinks': '雙鏈',
+  'commands.memory.card.linkRelation': '（{relation}）',
+  'commands.memory.card.unresolvedLink':
+    '未解析斷鏈：[[{shortId}]]（目標不存在、已刪除或不在目前範圍）',
   'commands.memory.card.sectionCredRefs': '憑證參照',
   'commands.memory.card.credAvailable': '可用',
   'commands.memory.card.credUnavailable': '不可用',
   'commands.memory.card.untitled': '未命名記憶',
 
-  'commands.memory.search.usage': `用法：kioku search <查詢> [--env <環境>] [--realm <場域>] [--project <專案>]
+  'commands.memory.search.usage': `用法：kioku search <查詢> [--exact | --mode <hybrid|exact>] [--offset <0..5000>]
+                    [--env <環境>] [--realm <場域>] [--project <專案>]
                     [--runtime <用戶端>] [--limit <筆數>] [--platform <平台>] [--json]
 
-從 Kioku 召回與查詢相關的記憶（綜合語意、全文、場景親和與雙鏈）。於互動式終端機中可直接選擇單筆記憶展開詳情。
+從 Kioku 召回與查詢相關的記憶（預設 hybrid 綜合語意、全文、場景親和與雙鏈；exact 做精確字面比對並支援分頁）。於互動式終端機中可直接選擇單筆記憶展開詳情。
 
-  <查詢>               要檢索的關鍵字或問題
-  --env <環境>         依環境焦點調整排序（例如 mac、linux、win）
-  --realm <場域>       依場域焦點調整排序（例如 work、personal）
-  --project <專案>     依專案焦點調整排序
-  --runtime <用戶端>   依用戶端焦點調整排序
-  --limit <筆數>       最多回傳筆數（1 至 50，預設沿用服務端設定）
-  --platform <平台>    指定使用哪個已設定用戶端的身分（預設自動辨識）
-  --json               以 JSON 格式輸出候選清單
+  <查詢>                 要檢索的關鍵字或問題
+  --exact                精確字面比對模式（等價於 --mode exact）
+  --mode <hybrid|exact>  檢索模式：hybrid（預設）或 exact（精確字面子字串比對）
+  --offset <0..5000>     分頁偏移量（僅 exact 模式可用）
+  --env <環境>           環境條件（hybrid 調整排序，exact 精確篩選）
+  --realm <場域>         場域條件（hybrid 調整排序，exact 精確篩選）
+  --project <專案>       專案條件（hybrid 調整排序，exact 精確篩選）
+  --runtime <用戶端>     用戶端條件（hybrid 調整排序，exact 精確篩選）
+  --limit <筆數>         最多回傳筆數（1 至 50，預設沿用服務端設定）
+  --platform <平台>      指定使用哪個已設定用戶端的身分（預設自動辨識）
+  --json                 以 JSON 格式輸出候選清單
 `,
+  'commands.memory.search.missingMode': '--mode 後面須填寫檢索模式（hybrid 或 exact）',
+  'commands.memory.search.invalidMode': '--mode 僅支援 hybrid 或 exact',
+  'commands.memory.search.exactModeConflict': '--exact 不能與 --mode hybrid 同時傳入',
+  'commands.memory.search.missingOffset': '--offset 後面須填寫偏移量',
+  'commands.memory.search.invalidOffset': '--offset 須為 0 至 {max} 之間的整數',
+  'commands.memory.search.offsetRequiresExact':
+    '--offset 僅於精確檢索模式下可用，請配合 --exact 或 --mode exact 使用',
   'commands.memory.search.missingEnv': '--env 後面須填寫環境識別碼',
   'commands.memory.search.missingRealm': '--realm 後面須填寫場域識別碼',
   'commands.memory.search.missingProject': '--project 後面須填寫專案識別碼',
@@ -276,15 +298,25 @@ export const commandMessages = {
   'commands.memory.search.promptPlaceholder': '輸入關鍵字或問題',
   'commands.memory.search.emptyQueryValidation': '檢索內容不能為空',
   'commands.memory.search.emptyBoxTitle': '檢索：{query}',
+  'commands.memory.search.exactEmptyBoxTitle': '精確檢索：{query}',
   'commands.memory.search.noMatches': '暫無符合的記憶',
+  'commands.memory.search.exactOutOfRange':
+    '精確比對共 {total} 筆，目前偏移 --offset {offset} 已超出結果範圍',
   'commands.memory.search.metaScore': '{kind}{pinnedPart} · 相關度 {score}',
+  'commands.memory.search.metaExact': '{kind}{pinnedPart}',
+  'commands.memory.search.snippetLine': '摘錄：{snippet}',
   'commands.memory.search.disclosureLine': '觸發場景：{value}',
   'commands.memory.search.viaNote': ' · 命中 {via}',
   'commands.memory.search.shortIdLine': '短 ID：{shortId}{viaNote}',
   'commands.memory.search.sceneLine': '場景：{scene}',
   'commands.memory.search.cuesLine': '線索：{cues}',
   'commands.memory.search.boxTitle': '檢索：{query}（{count} 筆）',
+  'commands.memory.search.exactBoxTitle': '精確檢索：{query}（第 {start}–{end} / 共 {total} 筆）',
   'commands.memory.search.sectionCandidates': '候選記憶（{count}）',
+  'commands.memory.search.exactMoreHint':
+    '還有 {remaining} 筆符合項目，可傳入 --offset {nextOffset} 檢視下一頁',
+  'commands.memory.search.exactOffsetCapHint':
+    '還有 {remaining} 筆符合項目，已達分頁上限（{max}），請縮小檢索詞或加上場景篩選條件',
   'commands.memory.search.selectPrompt': '選擇一筆記憶檢視正文',
   'commands.memory.search.exitView': '結束檢視',
 
@@ -364,37 +396,68 @@ export const commandMessages = {
   'commands.memory.add.created': '已建立記憶  {label}',
   'commands.memory.add.createdWithId': '已建立記憶  {label}（{shortId}）',
 
-  'commands.memory.edit.usage': `用法：kioku edit <短ID或標題> [--title <標題>] [--content <正文> | --stdin]
-                  [--topic <標籤>...] [--env <環境>...] [--realm <場域>...]
-                  [--project <專案>...] [--runtime <用戶端>...]
-                  [--pinned | --unpinned] [--disclosure <說明|clear>]
-                  [--valid-to <時間|clear>] [--expected-version <版本號>]
-                  [--platform <平台>] [--json]
+  'commands.memory.edit.usage': `用法：kioku edit <短ID或標題> [--title <標題>]
+                  [--content <正文> | --stdin | --replace <舊> <新>... | --delete-text <舊>...
+                    | --insert-under <小節> <文字>... | --append <文字>...]
+                  [--change-summary <說明>] [--topic <標籤>...] [--env <環境>...]
+                  [--realm <場域>...] [--project <專案>...] [--runtime <用戶端>...]
+                  [--boot-mode <none|index|full> | --pinned | --unpinned]
+                  [--disclosure <說明|clear>] [--valid-to <時間|clear>]
+                  [--expected-version <版本號>] [--platform <平台>] [--json]
 
-修改單筆記憶的標題、正文、場景標籤、常駐狀態或有效期限。
+修改單筆記憶的標題、正文（支援整篇替換或原子局部修補）、場景標籤、啟動載入方式或有效期限。
 
-  <短ID或標題>            例如 m-234567 或記憶標題
-  --title <標題>          更新記憶標題
-  --content <正文>        更新記憶正文
-  --stdin                 從管線標準輸入讀取新正文
-  --topic <標籤>          覆寫主題標籤清單（可重複或逗號分隔，傳入 clear 清空）
-  --env <環境>            覆寫環境或自訂主機識別碼清單（如 mac、home-24；可重複或逗號分隔，傳入 clear 清空）
-  --realm <場域>          覆寫場域標籤清單（可重複或逗號分隔，傳入 clear 清空）
-  --project <專案>        覆寫專案標籤清單（可重複或逗號分隔，傳入 clear 清空）
-  --runtime <用戶端>      覆寫用戶端標籤清單（可重複或逗號分隔，傳入 clear 清空）
-  --pinned / --unpinned   開啟或取消常駐狀態
-  --disclosure <說明>     更新觸發場景說明，傳入 clear 清空
-  --valid-to <時間>       更新有效期限（ISO 8601），傳入 clear 設為長期有效
-  --expected-version <號> 樂觀鎖版本號
-  --platform <平台>       指定使用哪個已設定用戶端的身分
-  --json                  以 JSON 格式輸出更新後的記憶
+  <短ID或標題>                  例如 m-234567 或記憶標題
+  --title <標題>                更新記憶標題
+  --content <正文>              整篇替換正文（與 --stdin、局部修補互斥）
+  --stdin                       從管線標準輸入讀取新正文（與 --content、局部修補互斥）
+  --replace <舊> <新>           局部精確替換（可重複，最多 10 處依序原子生效；<新> 傳 "" 可刪行）
+  --delete-text <舊>            局部刪除符合片段（可重複，與其餘局部修補合計最多 10 處）
+  --insert-under <小節> <文字>  於指定二級小節末尾插入文字（可重複）
+  --append <文字>               於正文末尾追加文字（可重複）
+  --change-summary <說明>       記錄本次變更內容與原因（單行，寫入版本歷史）
+  --topic <標籤>                覆寫主題標籤清單（可重複或逗號分隔，傳入 clear 清空）
+  --env <環境>                  覆寫環境或自訂主機識別碼清單（如 mac、home-24；可重複或逗號分隔，傳入 clear 清空）
+  --realm <場域>                覆寫場域標籤清單（可重複或逗號分隔，傳入 clear 清空）
+  --project <專案>              覆寫專案標籤清單（可重複或逗號分隔，傳入 clear 清空）
+  --runtime <用戶端>            覆寫用戶端標籤清單（可重複或逗號分隔，傳入 clear 清空）
+  --boot-mode <模式>            啟動載入方式：none（按需召回）/ index（目錄常駐）/ full（全文常駐）
+  --pinned / --unpinned         相容開關：等價於 --boot-mode full / none（與 --boot-mode 互斥）
+  --disclosure <說明>           更新觸發場景說明，傳入 clear 清空
+  --valid-to <時間>             更新有效期限（ISO 8601），傳入 clear 設為長期有效
+  --expected-version <號>       樂觀鎖版本號
+  --platform <平台>             指定使用哪個已設定用戶端的身分
+  --json                        以 JSON 格式輸出更新後的記憶
 `,
   'commands.memory.edit.pinnedConflict': '--pinned 與 --unpinned 不能同時傳入',
+  'commands.memory.edit.bootModePinnedConflict':
+    '--boot-mode 不能與 --pinned / --unpinned 同時傳入',
+  'commands.memory.edit.invalidBootMode': '--boot-mode 僅支援 none、index 或 full',
   'commands.memory.edit.contentStdinConflict': '--content 與 --stdin 不能同時傳入',
+  'commands.memory.edit.contentPatchConflict':
+    '--content / --stdin 不能與局部修補選項（--replace、--delete-text、--insert-under、--append）同時傳入',
+  'commands.memory.edit.missingReplaceArgs':
+    '--replace 後面須依序傳入原文字與替換文字（替換文字傳空字串 "" 可刪行）',
+  'commands.memory.edit.emptyReplaceOld': '--replace 的待替換文字不能為空',
+  'commands.memory.edit.whitespaceReplaceNew':
+    '--replace 的替換文字不能僅包含空白字元（如需刪除請傳空字串 "" 或改用 --delete-text）',
+  'commands.memory.edit.missingDeleteText': '--delete-text 後面須填寫待刪除文字',
+  'commands.memory.edit.emptyDeleteText': '--delete-text 的待刪除文字不能為空',
+  'commands.memory.edit.missingInsertUnderArgs':
+    '--insert-under 後面須依序傳入二級小節標題與要插入的文字',
+  'commands.memory.edit.emptyInsertUnderHeading':
+    '--insert-under 的目標小節標題不能為空，且最多 200 個字元',
+  'commands.memory.edit.emptyInsertUnderText': '--insert-under 要插入的文字不能為空',
+  'commands.memory.edit.missingAppendText': '--append 後面須填寫追加文字',
+  'commands.memory.edit.emptyAppendText': '--append 要追加的文字不能為空',
+  'commands.memory.edit.tooManyPatches': '單次最多傳入 {max} 處局部修補',
+  'commands.memory.edit.emptyChangeSummary': '--change-summary 不能為空',
+  'commands.memory.edit.changeSummaryTooLong': '--change-summary 最多 {max} 個字元',
+  'commands.memory.edit.invalidChangeSummary': '--change-summary 不能包含控制字元或憑證預留位置',
   'commands.memory.edit.stdinRequiresPipe': '--stdin 只能配合管線或重新導向標準輸入使用',
   'commands.memory.edit.cancelled': '已取消更新',
   'commands.memory.edit.noFields':
-    '至少須指定一項要修改的內容（如 --title、--content、--topic 等）',
+    '至少須指定一項要修改的內容（如 --title、--content、--replace、--boot-mode、--topic 等）',
   'commands.memory.edit.updated': '已更新記憶  {label}',
   'commands.memory.edit.updatedWithId': '已更新記憶  {label}（{shortId}{verNote}）',
 
@@ -416,28 +479,48 @@ export const commandMessages = {
   'commands.memory.delete.confirmPrompt': '確認刪除記憶 {id}？',
   'commands.memory.delete.cancelled': '已取消刪除',
   'commands.memory.delete.deleted': '已刪除記憶  {id}',
+  'commands.memory.delete.affectedBacklinksHeader':
+    '提醒：以下 {count} 筆記憶仍參照此記憶，刪除後將形成斷鏈，建議清理或改鏈：',
+  'commands.memory.delete.affectedBacklinksMore':
+    '…其餘 {count} 筆已省略，可用 kioku search --exact 依短 ID 定位',
 
-  'commands.memory.boot.usage': `用法：kioku boot [--project <專案>] [--platform <平台>] [--json]
+  'commands.memory.boot.usage': `用法：kioku boot [--project <專案>] [--env <環境>] [--realm <場域>] [--runtime <用戶端>]
+                  [--device-key <裝置識別碼>] [--budget <1000..20000>] [--episode-limit <0..10>]
+                  [--platform <平台>] [--json]
 
-預覽工作階段啟動時自動載入的常駐記憶與近期工作階段摘要。
+預覽工作階段啟動時自動載入的常駐記憶、常駐目錄、近期工作階段摘要與正文參照的關聯記憶。
 
-  --project <專案>   依指定專案識別碼預覽（省略時依預設透鏡編譯）
-  --platform <平台>  指定使用哪個已設定用戶端的身分
-  --json             以 JSON 格式輸出啟動載入內容
+  --project <專案>           依指定專案識別碼預覽（省略時依目前存取金鑰預設焦點編譯）
+  --env <環境>               暫時覆寫環境焦點（如 mac、linux、win）
+  --realm <場域>             暫時覆寫場域焦點（僅作啟動聚焦，不放寬存取金鑰授權範圍）
+  --runtime <用戶端>         暫時覆寫用戶端識別碼
+  --device-key <裝置識別碼>  依指定裝置識別碼拉取近期工作階段摘要
+  --budget <1000..20000>     全文展開字數預算（1000 至 20000）
+  --episode-limit <0..10>    近期工作階段摘要筆數上限（0 至 10）
+  --platform <平台>          指定使用哪個已設定用戶端的身分
+  --json                     以 JSON 格式輸出啟動載入內容
 `,
   'commands.memory.boot.extraArg': '多餘的參數 {arg}',
+  'commands.memory.boot.missingDeviceKey': '--device-key 後面須填寫裝置識別碼',
+  'commands.memory.boot.invalidDeviceKey': '--device-key 不能包含控制字元，且最多 128 個字元',
+  'commands.memory.boot.missingBudget': '--budget 後面須填寫字數預算',
+  'commands.memory.boot.invalidBudget': '--budget 須為 {min} 至 {max} 之間的整數',
+  'commands.memory.boot.missingEpisodeLimit': '--episode-limit 後面須填寫摘要筆數',
+  'commands.memory.boot.invalidEpisodeLimit': '--episode-limit 須為 {min} 至 {max} 之間的整數',
   'commands.memory.boot.emptyBoxTitle': '啟動載入',
   'commands.memory.boot.emptyBody': '暫無啟動載入內容',
   'commands.memory.boot.sectionPinned': '常駐記憶（{count}）',
   'commands.memory.boot.sectionCatalog': '常駐目錄（{count}）',
   'commands.memory.boot.sectionEpisodes': '近期工作階段摘要（{count}）',
   'commands.memory.boot.sectionOverflow': '字數預算外（{count}）',
+  'commands.memory.boot.sectionLinkedTitles': '參照的關聯記憶（{count}）',
   'commands.memory.boot.reasonOversized': '單筆超限',
   'commands.memory.boot.reasonBudget': '預算外',
   'commands.memory.boot.titlePinned': '啟動載入預覽 · 常駐記憶（{count}）',
   'commands.memory.boot.titleCatalog': '啟動載入預覽 · 常駐目錄（{count}）',
   'commands.memory.boot.titleEpisodes': '啟動載入預覽 · 近期工作階段摘要（{count}）',
   'commands.memory.boot.titleOverflow': '啟動載入預覽 · 字數預算外（{count}）',
+  'commands.memory.boot.titleLinkedTitles': '啟動載入預覽 · 參照的關聯記憶（{count}）',
   'commands.memory.boot.titleDefault': '啟動載入預覽',
 
   // migrate.ts
@@ -517,12 +600,13 @@ export const commandMessages = {
   'commands.cred.template.ssh.field.private_key': '私鑰',
   'commands.cred.template.ssh.field.passphrase': '私鑰密碼片語',
 
-  'commands.cred.ls.usage': `用法：kioku cred ls [--kind <類型>] [--realm <場域>] [--platform <平台>] [--json]
+  'commands.cred.ls.usage': `用法：kioku cred ls [--kind <類型>] [--realm <場域>] [--tag <標籤>] [--platform <平台>] [--json]
 
 列出目前存取金鑰可見的託管憑證目錄（僅中繼資料，不含任何明文值）。
 
-  --kind <類型>      依類型篩選：secret / login / api / database / ssh
+  --kind <類型>      依預設類型篩選：secret / login / api / database / ssh
   --realm <場域>     依允許場域篩選（可重複或逗號分隔）
+  --tag <標籤>       依標籤篩選（可重複或逗號分隔）
   --platform <平台>  指定使用哪個已設定用戶端的身分
   --json             以 JSON 格式輸出憑證目錄
 `,
@@ -531,13 +615,15 @@ export const commandMessages = {
 建立或局部更新託管加密憑證；在終端機下省略全部屬性與欄位選項時進入互動式引導。
 
   <識別碼>                   憑證唯一識別碼（小寫字母、數字與 ._-，以字母或數字開頭）
-  --kind <類型>              類型範本：secret / login / api / database / ssh
+  --kind <類型>              選填欄位預設：secret / login / api / database / ssh
   --label <名稱>             顯示名稱（新建時必填，最多 {labelMax} 字）
   --desc <說明>              選填說明（最多 {descMax} 字）
   --clear-desc               清空說明
   --primary <欄位名>         設定預設注入欄位
   --realm <場域>             設定允許場域（可重複或逗號分隔）
   --unscoped                 設為不限場域（允許場域清空）
+  --tag <標籤>               設定分類標籤（可重複或逗號分隔，最多 16 個）
+  --clear-tags               清空分類標籤
   -f, --field <鍵>[=<值>]    設定欄位（可重複；省略 = 時於終端機不回顯輸入）
   --plain-field <鍵>=<值>    設定非機密展示屬性欄位（服務端仍加密儲存）
   --secret-field <鍵>[=<值>] 設定機密欄位（可重複；省略 = 時於終端機不回顯輸入）
@@ -552,7 +638,7 @@ export const commandMessages = {
 
 操作：
   ls    列出可見的託管憑證目錄、欄位結構與允許場域
-  set   建立或局部更新託管加密憑證（支援複合欄位、標準輸入與互動式引導）
+  set   建立或局部更新託管加密憑證（支援多欄位鍵值對、標準輸入與互動式引導）
 
 {lsUsage}
 
@@ -575,6 +661,10 @@ export const commandMessages = {
   'commands.cred.missingRealm': '--realm 後面須填寫場域識別碼',
   'commands.cred.invalidRealm': '--realm 場域格式不對：{value}',
   'commands.cred.tooManyRealms': '--realm 最多 {max} 個',
+  'commands.cred.missingTag': '--tag 後面須填寫標籤識別碼',
+  'commands.cred.invalidTag': '--tag 標籤格式不對：{value}',
+  'commands.cred.tooManyTags': '--tag 最多 {max} 個',
+  'commands.cred.tagsConflict': '--tag 與 --clear-tags 不能同時指定',
   'commands.cred.emptyFieldValue': '欄位 {name} 的值不能為空',
   'commands.cred.nulFieldValue': '欄位 {name} 的值不能包含空字元',
   'commands.cred.fieldTooLarge': '欄位 {name} 的值超出大小上限（16 KiB）',
@@ -615,11 +705,14 @@ export const commandMessages = {
   'commands.cred.realmsEmpty': '未分配場域',
   'commands.cred.filterKind': '類型 {kind}',
   'commands.cred.filterRealms': '場域 {realms}',
+  'commands.cred.filterTags': '標籤 {tags}',
   'commands.cred.listTitle': '託管憑證（{count} 筆{filterSuffix}）',
   'commands.cred.emptyFiltered': '暫無符合篩選條件的憑證',
   'commands.cred.emptyList': '暫無託管憑證',
   'commands.cred.descLine': '說明：{desc}',
+  'commands.cred.tagsLine': '標籤：{tags}',
   'commands.cred.realmsLine': '允許場域：{realms}',
+  'commands.cred.lastUsedLine': '最近取值：{value}',
   'commands.cred.fieldsLine': '欄位：{fields}',
   'commands.cred.savedCreated': '已建立加密憑證',
   'commands.cred.savedUpdated': '已更新加密憑證',

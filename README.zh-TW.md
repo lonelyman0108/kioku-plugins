@@ -56,7 +56,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [DeepSeek Harness](plugins/dsh/README.md) | 生命週期外掛 | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | 外掛市集 | ● | ● | ● | MCP |
 
-\* `Hermes` 與 `OpenClaw` 僅在本機入口下透過外掛原生轉發 `/v1/mcp` 的 9 個工具；其餘 8 個平台直接經由 MCP 接入。各外掛的詳細設定與行為請見各自的 README。
+\* `Hermes` 與 `OpenClaw` 僅在本機入口下透過外掛原生轉發 `/v1/mcp` 工具（依存取金鑰權限回傳，全權共 9 個）；其餘 8 個平台直接經由 MCP 接入。各外掛的詳細設定與行為請見各自的 README。
 
 <details>
 <summary>各平台的安裝步驟</summary>
@@ -87,7 +87,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku upgrade [平台…]` | 更新已安裝外掛並重新整理本機 MCP 工具清單快取 |
 | `kioku migrate [平台…]` | 識別並遷移舊外掛市集來源、過舊外掛、舊工具清單快取與失效存取金鑰 |
 | `kioku doctor [平台] [--all] [--json]` | 診斷服務位址、存取金鑰權限與各用戶端設定 |
-| `kioku boot` | 預覽啟動載入內容（目前終端透鏡對應的常駐記憶與近期會話摘要） |
+| `kioku boot` | 預覽啟動載入內容（目前場景對應的常駐記憶與近期會話摘要） |
 | `kioku search <查詢>` | 日常記憶檢索（混合檢索召回候選，互動終端機可展開詳情） |
 | `kioku get <短ID或標題>` | 依短 ID（`m-xxxxxx`）或精確標題讀取單筆記憶正文、場景標籤、雙鏈與憑證引用狀態 |
 | `kioku ls [分組維度]` | 依主題（`topic`）、專案（`project`）、環境（`env`）、場域（`realm`）、用戶端（`runtime`）或類型（`kind`）分組瀏覽可見記憶 |
@@ -95,7 +95,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku edit <短ID或標題>` | 互動或流式修改既有記憶的標題、正文、場景標籤、常駐狀態或有效期限 |
 | `kioku delete <短ID或標題>` | 軟刪除既有記憶至回收筒（別名 `kioku rm`） |
 | `kioku cred ls` | 列出可見的託管憑證目錄、欄位結構與允許場域（僅中繼資料，不含明文值） |
-| `kioku cred set <識別碼>` | 建立或局部更新託管加密憑證（支援 5 類範本、多欄位、標準輸入與互動引導） |
+| `kioku cred set <識別碼>` | 建立或局部更新託管加密憑證（支援常用欄位預設、多欄位、標準輸入與互動引導） |
 | `kioku run -e 變數=<識別碼>[#<欄位>] -- <命令>` | 取得憑證值並透過環境變數交給命令執行，agent 無法讀取明文 |
 | `kioku lang [en\|zh-CN\|zh-TW\|auto]` | 檢視或設定命令列與外掛的顯示語言 |
 | `kioku local [up\|down\|status\|logs]` | 使用 Docker Compose 管理本機 Kioku 服務 |
@@ -132,7 +132,7 @@ KIOKU_LANG=zh-TW kioku doctor # 透過環境變數暫時覆寫
 
 ## 從舊版升級
 
-- 新版 Kioku 採用單人扁平模型（介面代際 `api: 3`）與 9 個 MCP 工具（`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。既有舊庫資料或 Lore 備份可在管理介面 **設定 › 備份與遷移** 依兩步驟引導匯入。
+- 新版 Kioku 採用單人扁平模型（介面代際 `api: 3`），MCP 工具依存取金鑰權限回傳（全權共 9 個：`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。既有舊庫資料或 Lore 備份可在管理介面 **設定 › 備份與遷移** 依兩步驟引導匯入。
 - 服務端升級完成後，在終端機執行 `npx @kioku-memory/cli migrate`（或在互動控制台按 `M`）：自動清理舊外掛市集來源與包含已移除工具的舊工具清單快取、更新外掛、於瀏覽器一次批次重新授權，並以 `kioku doctor` 驗證。
 - 若服務端介面代際舊於目前命令列，新版命令列會明確提示先升級服務端。
 

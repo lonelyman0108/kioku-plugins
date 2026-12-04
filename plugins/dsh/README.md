@@ -1,6 +1,6 @@
 # Kioku Plugin for DeepSeek Harness (`dsh`)
 
-Injects Kioku boot context on the first prompt of a session: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt, reports completed turns to Kioku for batched session summaries, and attaches an MCP client via the same Cordis patch to expose all 9 Kioku MCP tools for memories, version history, and credential listing (such as `mcp__kioku__kioku_get` and `mcp__kioku__kioku_history`).
+Injects Kioku boot context on the first prompt of a session: pinned memories for the active scope, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt, reports completed turns to Kioku for batched session summaries, and attaches an MCP client via the same Cordis patch to expose Kioku MCP tools according to access key permissions (up to 9 with full permissions for memories, version history, and credential listing, such as `mcp__kioku__kioku_get` and `mcp__kioku__kioku_history`).
 
 The plugin is a thin forwarder—prompts and output formats are controlled by the Kioku server, so server upgrades take effect without reinstalling.
 

@@ -3,6 +3,7 @@ import threading
 
 import pytest
 from hermes.kioku_bridge import (
+    TIMEOUTS,
     KiokuClient,
     KiokuFailure,
     KiokuSession,
@@ -268,6 +269,7 @@ def test_event_stream_answers_from_the_tool_endpoint(kioku):
 
 
 def test_helpers():
+    assert TIMEOUTS["prompt.submit"] == 5.0
     assert context_of({"mode": "return_value", "value": {"context": "甲"}}) == "甲"
     assert context_of({"mode": "stdout_text", "value": "乙"}) == "乙"
     assert (

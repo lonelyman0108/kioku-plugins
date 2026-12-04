@@ -786,7 +786,9 @@ export async function verifyConnectionHandshake(
     try {
       tools = await fetchMcpTools(config, undefined, locale)
       if (id === 'openclaw' && tools.length) {
-        await writeToolCache('openclaw', { url: config.url, tools }, env).catch(() => {})
+        await writeToolCache('openclaw', { url: config.url, key: config.key, tools }, env).catch(
+          () => {},
+        )
       }
     } catch {
       // MCP 握手失败不阻断身份验证展示

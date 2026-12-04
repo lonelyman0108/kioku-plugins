@@ -56,7 +56,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [DeepSeek Harness](plugins/dsh/README.md) | Lifecycle plugin | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | Plugin marketplace | ● | ● | ● | MCP |
 
-\* `Hermes` and `OpenClaw` forward the 9 memory tools natively through `/v1/mcp` on local entry points only; the other 8 platforms connect via MCP directly. See each plugin's README for platform-specific setup and behavior.
+\* `Hermes` and `OpenClaw` forward Kioku's memory tools natively through `/v1/mcp` on local entry points only (returned according to access key permissions; up to 9 tools with full permissions); the other 8 platforms connect via MCP directly. See each plugin's README for platform-specific setup and behavior.
 
 <details>
 <summary>Per-platform installation steps</summary>
@@ -87,7 +87,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku upgrade [platforms...]` | Upgrade installed plugins and refresh local MCP tool-list caches |
 | `kioku migrate [platforms...]` | Detect and migrate legacy plugin marketplaces, outdated plugins, stale tool caches, and invalid access keys |
 | `kioku doctor [platform] [--all] [--json]` | Diagnose server URL, access key permissions, client configs, and conflicting tools |
-| `kioku boot` | Preview startup boot context (pinned memories and recent session summaries for the active lens) |
+| `kioku boot` | Preview startup boot context (pinned memories and recent session summaries for the active scope) |
 | `kioku search <query>` | Search memories with hybrid recall (expand details interactively or output `--json`) |
 | `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, including scene tags, links, and credential references |
 | `kioku ls [group-by]` | Browse visible memories grouped by `topic`, `project`, `env`, `realm`, `runtime`, or `kind` |
@@ -95,7 +95,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku edit <id-or-title>` | Update a memory's title, body, scene tags, pinned state, or expiration |
 | `kioku delete <id-or-title>` | Soft-delete a memory to the trash (alias: `kioku rm`) |
 | `kioku cred ls` | List visible managed credentials, field schemas, and allowed realms (metadata only, no secret values) |
-| `kioku cred set <slug>` | Create or partially update an encrypted managed credential (5 templates, multi-field, stdin pipe, or interactive prompts) |
+| `kioku cred set <slug>` | Create or partially update an encrypted managed credential (common presets, multi-field, stdin pipe, or interactive prompts) |
 | `kioku run -e VAR=<slug>[#<field>] -- <cmd>` | Resolve credentials into environment variables for a command without exposing plaintext to the agent |
 | `kioku lang [en\|zh-CN\|zh-TW\|auto]` | View or persist the display language for the CLI and plugins |
 | `kioku local [up\|down\|status\|logs]` | Manage a local Kioku instance with Docker Compose |
@@ -132,7 +132,7 @@ Resolution order (highest priority first):
 
 ## Upgrading from Earlier Versions
 
-- Current Kioku uses a single-user flat memory architecture (`api: 3`) with 9 MCP tools (`kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`). Legacy backups or Lore exports can be imported through the two-step workflow in the Kioku web console under **Settings › Backup & Migration**.
+- Current Kioku uses a single-user flat memory architecture (`api: 3`) with MCP tools returned according to access key permissions (up to 9 with full permissions: `kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`). Legacy backups or Lore exports can be imported through the two-step workflow in the Kioku web console under **Settings › Backup & Migration**.
 - After upgrading the Kioku server, run `npx @kioku-memory/cli migrate` (or press `M` in the interactive console) to remove legacy plugin marketplace entries and stale tool-list caches, update plugins, re-authorize in the browser, and verify with `kioku doctor`.
 - If the server API generation is older than the CLI, `kioku` detects the mismatch and prompts to upgrade the server first.
 

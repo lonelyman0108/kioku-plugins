@@ -62,11 +62,12 @@ export const SUPPORTED_API = 3
 
 // 服务端的现状：
 // - generation：接口代际，健康检查里没有 api 字段的旧服务端按 1 算；连不上、认不出是 Kioku 时为 null
-// - state：ok 正常；unavailable 数据库暂时连不上；unreachable 连不上、返回跳转或者不像 Kioku（原因在 problem）
+// - state：ok 正常；unavailable 数据库暂时连不上或检查未通过（database 为 failed）；unreachable 连不上、返回跳转或者不像 Kioku（原因在 problem）
 export interface ServerProbe {
   generation: number | null
   state: 'ok' | 'unavailable' | 'unreachable'
   version: string | null
+  database?: 'failed'
   problem?: string
 }
 
@@ -113,6 +114,9 @@ export async function probeServer(url: string, locale: Locale = getLocale()): Pr
   if (status === 200 && data?.status === 'ok') return { generation, state: 'ok', version }
   if (status === 503 && data) {
     const code = errorCodeOf(data)
+    if (data.database === 'failed') {
+      return { generation, state: 'unavailable', version, database: 'failed' }
+    }
     const isKiokuUnavailable =
       data.status === 'unavailable' ||
       data.database === 'unavailable' ||
@@ -138,8 +142,15 @@ export function newerServerText(generation: number, locale: Locale = getLocale()
   return tFor(locale)('common.api.newerServer', { generation })
 }
 
-export function unavailableText(locale: Locale = getLocale()): string {
-  return tFor(locale)('common.api.unavailable')
+export function databaseFailedText(locale: Locale = getLocale()): string {
+  return tFor(locale)('common.api.databaseFailed')
+}
+
+export function unavailableText(
+  locale: Locale = getLocale(),
+  database?: ServerProbe['database'],
+): string {
+  return database === 'failed' ? databaseFailedText(locale) : tFor(locale)('common.api.unavailable')
 }
 
 export const UNAVAILABLE_TEXT = unavailableText('zh-CN')
@@ -169,7 +180,9 @@ export async function assertServerSupported(
   const probe = await probeServer(url, locale)
   const problem = generationProblem(probe, locale)
   if (problem) throw new ServerMismatch(problem, probe)
-  if (probe.state === 'unavailable') throw new ServerMismatch(unavailableText(locale), probe)
+  if (probe.state === 'unavailable') {
+    throw new ServerMismatch(unavailableText(locale, probe.database), probe)
+  }
   return probe
 }
 
@@ -182,7 +195,9 @@ export async function explained(
   const probe = await probeServer(url, locale)
   const problem = generationProblem(probe, locale)
   if (problem) return new ServerMismatch(problem, probe)
-  if (probe.state === 'unavailable') return new ServerMismatch(unavailableText(locale), probe)
+  if (probe.state === 'unavailable') {
+    return new ServerMismatch(unavailableText(locale, probe.database), probe)
+  }
   return fallback
 }
 
@@ -262,6 +277,19 @@ export async function whoami(
     circle.kind === 'personal'
       ? { slug: circle.slug, name: circle.name, kind: 'personal' as const }
       : undefined
+  const focusRealms =
+    Array.isArray(keyInfo.focusRealms) &&
+    keyInfo.focusRealms.every((item) => typeof item === 'string')
+      ? keyInfo.focusRealms
+      : undefined
+  const pendingDreamCount =
+    typeof record.pendingDreamCount === 'number' &&
+    Number.isInteger(record.pendingDreamCount) &&
+    record.pendingDreamCount >= 0
+      ? record.pendingDreamCount
+      : undefined
+  const responseLocale =
+    typeof record.locale === 'string' && record.locale ? record.locale : undefined
   return {
     accountName: record.accountName,
     key: {
@@ -271,6 +299,7 @@ export async function whoami(
       runtimeFamily: keyInfo.runtimeFamily,
       envs: keyInfo.envs,
       allowedRealms: keyInfo.allowedRealms,
+      ...(focusRealms !== undefined ? { focusRealms } : {}),
       canWrite: keyInfo.canWrite,
       canResolveCredentials: keyInfo.canResolveCredentials,
     },
@@ -279,6 +308,8 @@ export async function whoami(
       name: clientInfo.name,
       runtimeFamily: clientInfo.runtimeFamily,
     },
+    ...(pendingDreamCount !== undefined ? { pendingDreamCount } : {}),
+    ...(responseLocale !== undefined ? { locale: responseLocale } : {}),
     ...(validCircle ? { primaryCircle: validCircle } : {}),
   }
 }

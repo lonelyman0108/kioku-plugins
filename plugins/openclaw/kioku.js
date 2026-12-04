@@ -4,8 +4,6 @@
 // 任何失败都不挡这一轮、不往对话里写错误，只在日志里说一次。
 // 服务地址与访问密钥来自 kioku setup openclaw 写下的文件，不放进 OpenClaw 的配置
 
-import { createHash } from 'node:crypto'
-
 import { failureText, KiokuFailure } from './lib/http.mjs'
 import { detectLocale, tCore } from './lib/i18n.mjs'
 import {
@@ -20,7 +18,7 @@ import {
   projectOfAsync,
   TIMEOUTS,
 } from './lib/lifecycle.mjs'
-import { callTool, listTools, readToolCacheSync, writeToolCache } from './lib/mcp.mjs'
+import { callTool, keyHashOf, listTools, readToolCacheSync, writeToolCache } from './lib/mcp.mjs'
 import { readProfile } from './lib/profile.mjs'
 
 const PLATFORM = 'openclaw'
@@ -122,9 +120,9 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   let problem = null
   let loading = null
   let retryAt = 0
-  const keyHashOf = (key) => createHash('sha256').update(key).digest('hex').slice(0, 12)
-  // 工具清单：先用本机留的那一份，取到新的再换
-  const cached = readToolCacheSync(PLATFORM, env)
+  // 工具清单：先用本机留的那一份（缺少 keyHash 的历史旧缓存不信任），取到新的再换
+  const rawCached = readToolCacheSync(PLATFORM, env)
+  const cached = rawCached?.keyHash ? rawCached : null
   let tools = cached?.tools ?? []
   let toolsUrl = cached?.url ?? null
   let toolsKeyHash = cached?.keyHash ?? null
@@ -203,12 +201,12 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
       boots.clear()
       told.clear()
     }
-    // 本机留的清单是别的地址或旧访问密钥的、或者现在没有配置：不用它
+    // 本机留的清单是别的地址、旧访问密钥或缺 keyHash 的历史旧缓存、或者现在没有配置：不用它
     const currentHash = profile ? keyHashOf(profile.key) : null
     if (
       !profile ||
       toolsUrl !== profile.url ||
-      (toolsKeyHash && toolsKeyHash !== currentHash) ||
+      toolsKeyHash !== currentHash ||
       (before && before.key !== profile.key)
     ) {
       tools = []
@@ -231,6 +229,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
     const target = profile
     refreshing = listTools(target, undefined, locale)
       .then(async (list) => {
+        if (profile?.url !== target.url || profile?.key !== target.key) return
         // 一个工具都没有的回答不当真：手上那份接着用，隔一阵再取
         if (!list.length)
           throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, locale))
@@ -242,12 +241,16 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
         await writeToolCache(PLATFORM, { url: target.url, keyHash, tools: list, at: toolsAt }, env)
       })
       .catch((err) => {
+        if (profile?.url !== target.url || profile?.key !== target.key) return
         // 隔一阵再试，不每一轮都试
         toolsAt = now() - TOOLS_TTL + BACKOFF
         tell(tCore('plugin.tools.listFailed', { reason: failureText(err, locale) }, locale))
       })
       .finally(() => {
         refreshing = null
+        if (profile && (profile.url !== target.url || profile.key !== target.key)) {
+          refreshTools()
+        }
       })
     detach(refreshing)
   }

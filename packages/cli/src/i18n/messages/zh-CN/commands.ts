@@ -73,6 +73,7 @@ export const commandMessages = {
   'commands.status.allRealms': '全部场域',
   'commands.status.realms': '场域 {realms}',
   'commands.status.generalOnly': '仅通用记忆',
+  'commands.status.pendingDreamCount': '待整理建议 {count} 条',
   'commands.status.configOnlyTag': '{name}（仅配置）',
   'commands.status.uninstalledSummary': '未检测到客户端（{count} 个）：{names}',
   'commands.status.boxTitle': 'Kioku 状态',
@@ -205,6 +206,10 @@ export const commandMessages = {
   'commands.memory.via.semantic': '语义',
   'commands.memory.via.fulltext': '全文',
   'commands.memory.via.link': '双链',
+  'commands.memory.via.exact': '精确',
+  'commands.memory.bootMode.none': '按需召回',
+  'commands.memory.bootMode.index': '目录常驻',
+  'commands.memory.bootMode.full': '全文常驻',
   'commands.memory.missingTopic': '--topic 后面要写主题标签',
   'commands.memory.invalidTopic': '主题标签格式不对：{value}',
   'commands.memory.missingSceneTag': '{flag} 后面要写标签标识',
@@ -230,6 +235,9 @@ export const commandMessages = {
   'commands.memory.sceneInline.runtime': '客户端 {values}',
   'commands.memory.pinned': '常驻',
   'commands.memory.card.pinnedPart': ' · 常驻',
+  'commands.memory.card.bootModeFullPart': ' · 全文常驻',
+  'commands.memory.card.bootModeIndexPart': ' · 目录常驻',
+  'commands.memory.card.bootModeNonePart': ' · 按需召回',
   'commands.memory.card.metaLine': '短 ID：{shortId} · 类型：{kind}{pinnedPart} · 版本：v{version}',
   'commands.memory.card.projects': '项目：{values}',
   'commands.memory.card.envs': '环境：{values}',
@@ -243,25 +251,39 @@ export const commandMessages = {
   'commands.memory.card.sectionProps': '属性',
   'commands.memory.card.sectionBody': '正文',
   'commands.memory.card.sectionLinks': '双链',
+  'commands.memory.card.linkRelation': '（{relation}）',
+  'commands.memory.card.unresolvedLink':
+    '未解析断链：[[{shortId}]]（目标不存在、已删除或不在当前范围）',
   'commands.memory.card.sectionCredRefs': '凭据引用',
   'commands.memory.card.credAvailable': '可用',
   'commands.memory.card.credUnavailable': '不可用',
   'commands.memory.card.untitled': '未命名记忆',
 
-  'commands.memory.search.usage': `用法：kioku search <查询> [--env <环境>] [--realm <场域>] [--project <项目>]
+  'commands.memory.search.usage': `用法：kioku search <查询> [--exact | --mode <hybrid|exact>] [--offset <0..5000>]
+                    [--env <环境>] [--realm <场域>] [--project <项目>]
                     [--runtime <客户端>] [--limit <条数>] [--platform <平台>] [--json]
 
-从 Kioku 召回与查询相关的记忆（综合语义、全文、场景亲和与双链）。交互式终端中可直接选择某条记忆展开详情。
+从 Kioku 召回与查询相关的记忆（默认 hybrid 综合语义、全文、场景亲和与双链；exact 做精确字面匹配并支持分页）。交互式终端中可直接选择某条记忆展开详情。
 
-  <查询>               要检索的关键词或问题
-  --env <环境>         按环境焦点调制排序（例如 mac、linux、win）
-  --realm <场域>       按场域焦点调制排序（例如 work、personal）
-  --project <项目>     按项目焦点调制排序
-  --runtime <客户端>   按客户端焦点调制排序
-  --limit <条数>       最多返回的条数（1 到 50，默认沿用服务端设置）
-  --platform <平台>    指定使用哪个已配置客户端的身份（默认自动识别）
-  --json               以 JSON 格式输出候选列表
+  <查询>                 要检索的关键词或问题
+  --exact                精确字面匹配模式（等价于 --mode exact）
+  --mode <hybrid|exact>  检索模式：hybrid（默认）或 exact（精确字面子串匹配）
+  --offset <0..5000>     分页偏移量（仅 exact 模式可用）
+  --env <环境>           环境条件（hybrid 调制排序，exact 精确过滤）
+  --realm <场域>         场域条件（hybrid 调制排序，exact 精确过滤）
+  --project <项目>       项目条件（hybrid 调制排序，exact 精确过滤）
+  --runtime <客户端>     客户端条件（hybrid 调制排序，exact 精确过滤）
+  --limit <条数>         最多返回的条数（1 到 50，默认沿用服务端设置）
+  --platform <平台>      指定使用哪个已配置客户端的身份（默认自动识别）
+  --json                 以 JSON 格式输出候选列表
 `,
+  'commands.memory.search.missingMode': '--mode 后面要写检索模式（hybrid 或 exact）',
+  'commands.memory.search.invalidMode': '--mode 只收 hybrid 或 exact',
+  'commands.memory.search.exactModeConflict': '--exact 不能与 --mode hybrid 同时传入',
+  'commands.memory.search.missingOffset': '--offset 后面要写偏移量',
+  'commands.memory.search.invalidOffset': '--offset 须为 0 到 {max} 之间的整数',
+  'commands.memory.search.offsetRequiresExact':
+    '--offset 仅在精确检索模式下可用，请配合 --exact 或 --mode exact 使用',
   'commands.memory.search.missingEnv': '--env 后面要写环境标识',
   'commands.memory.search.missingRealm': '--realm 后面要写场域标识',
   'commands.memory.search.missingProject': '--project 后面要写项目标识',
@@ -274,15 +296,25 @@ export const commandMessages = {
   'commands.memory.search.promptPlaceholder': '输入关键词或问题',
   'commands.memory.search.emptyQueryValidation': '检索内容不能为空',
   'commands.memory.search.emptyBoxTitle': '检索：{query}',
+  'commands.memory.search.exactEmptyBoxTitle': '精确检索：{query}',
   'commands.memory.search.noMatches': '暂无匹配记忆',
+  'commands.memory.search.exactOutOfRange':
+    '精确匹配共 {total} 条，当前偏移 --offset {offset} 已超出结果范围',
   'commands.memory.search.metaScore': '{kind}{pinnedPart} · 相关度 {score}',
+  'commands.memory.search.metaExact': '{kind}{pinnedPart}',
+  'commands.memory.search.snippetLine': '摘录：{snippet}',
   'commands.memory.search.disclosureLine': '触发场景：{value}',
   'commands.memory.search.viaNote': ' · 命中 {via}',
   'commands.memory.search.shortIdLine': '短 ID：{shortId}{viaNote}',
   'commands.memory.search.sceneLine': '场景：{scene}',
   'commands.memory.search.cuesLine': '线索：{cues}',
   'commands.memory.search.boxTitle': '检索：{query}（{count} 条）',
+  'commands.memory.search.exactBoxTitle': '精确检索：{query}（第 {start}–{end} / 共 {total} 条）',
   'commands.memory.search.sectionCandidates': '候选记忆（{count}）',
+  'commands.memory.search.exactMoreHint':
+    '还有 {remaining} 条匹配，可传 --offset {nextOffset} 查看下一页',
+  'commands.memory.search.exactOffsetCapHint':
+    '还有 {remaining} 条匹配，已达分页上限（{max}），请收窄检索词或加场景筛选条件',
   'commands.memory.search.selectPrompt': '选择一条记忆查看正文',
   'commands.memory.search.exitView': '退出查看',
 
@@ -361,36 +393,68 @@ export const commandMessages = {
   'commands.memory.add.created': '已创建记忆  {label}',
   'commands.memory.add.createdWithId': '已创建记忆  {label}（{shortId}）',
 
-  'commands.memory.edit.usage': `用法：kioku edit <短ID或标题> [--title <标题>] [--content <正文> | --stdin]
-                  [--topic <标签>...] [--env <环境>...] [--realm <场域>...]
-                  [--project <项目>...] [--runtime <客户端>...]
-                  [--pinned | --unpinned] [--disclosure <说明|clear>]
-                  [--valid-to <时间|clear>] [--expected-version <版本号>]
-                  [--platform <平台>] [--json]
+  'commands.memory.edit.usage': `用法：kioku edit <短ID或标题> [--title <标题>]
+                  [--content <正文> | --stdin | --replace <旧> <新>... | --delete-text <旧>...
+                    | --insert-under <小节> <文本>... | --append <文本>...]
+                  [--change-summary <说明>] [--topic <标签>...] [--env <环境>...]
+                  [--realm <场域>...] [--project <项目>...] [--runtime <客户端>...]
+                  [--boot-mode <none|index|full> | --pinned | --unpinned]
+                  [--disclosure <说明|clear>] [--valid-to <时间|clear>]
+                  [--expected-version <版本号>] [--platform <平台>] [--json]
 
-修改单条记忆的标题、正文、场景标签、常驻状态或有效期。
+修改单条记忆的标题、正文（支持整篇替换或原子局部补丁）、场景标签、启动加载方式或有效期。
 
-  <短ID或标题>            例如 m-234567 或记忆标题
-  --title <标题>          更新记忆标题
-  --content <正文>        更新记忆正文
-  --stdin                 从管道标准输入读取新正文
-  --topic <标签>          覆盖主题标签列表（可重复或逗号分隔，传 clear 清空）
-  --env <环境>            覆盖环境或自定义主机标识列表（如 mac、home-24；可重复或逗号分隔，传 clear 清空）
-  --realm <场域>          覆盖场域标签列表（可重复或逗号分隔，传 clear 清空）
-  --project <项目>        覆盖项目标签列表（可重复或逗号分隔，传 clear 清空）
-  --runtime <客户端>      覆盖客户端标签列表（可重复或逗号分隔，传 clear 清空）
-  --pinned / --unpinned   开启或取消常驻状态
-  --disclosure <说明>     更新触发场景说明，传入 clear 清空
-  --valid-to <时间>       更新有效期（ISO 8601），传入 clear 设为长期有效
-  --expected-version <号> 乐观锁版本号
-  --platform <平台>       指定使用哪个已配置客户端的身份
-  --json                  以 JSON 格式输出更新后的记忆
+  <短ID或标题>                  例如 m-234567 或记忆标题
+  --title <标题>                更新记忆标题
+  --content <正文>              整篇替换正文（与 --stdin、局部补丁互斥）
+  --stdin                       从管道标准输入读取新正文（与 --content、局部补丁互斥）
+  --replace <旧> <新>           局部精确替换（可重复，最多 10 处按序原子生效；<新> 传 "" 可删行）
+  --delete-text <旧>            局部删除匹配片段（可重复，与其余局部补丁合算最多 10 处）
+  --insert-under <小节> <文本>  在指定二级小节末尾插入文本（可重复）
+  --append <文本>               在正文末尾追加文本（可重复）
+  --change-summary <说明>       记录本次变更内容与原因（单行，写入版本历史）
+  --topic <标签>                覆盖主题标签列表（可重复或逗号分隔，传 clear 清空）
+  --env <环境>                  覆盖环境或自定义主机标识列表（如 mac、home-24；可重复或逗号分隔，传 clear 清空）
+  --realm <场域>                覆盖场域标签列表（可重复或逗号分隔，传 clear 清空）
+  --project <项目>              覆盖项目标签列表（可重复或逗号分隔，传 clear 清空）
+  --runtime <客户端>            覆盖客户端标签列表（可重复或逗号分隔，传 clear 清空）
+  --boot-mode <模式>            启动加载方式：none（按需召回）/ index（目录常驻）/ full（全文常驻）
+  --pinned / --unpinned         兼容开关：等价于 --boot-mode full / none（与 --boot-mode 互斥）
+  --disclosure <说明>           更新触发场景说明，传入 clear 清空
+  --valid-to <时间>             更新有效期（ISO 8601），传入 clear 设为长期有效
+  --expected-version <号>       乐观锁版本号
+  --platform <平台>             指定使用哪个已配置客户端的身份
+  --json                        以 JSON 格式输出更新后的记忆
 `,
   'commands.memory.edit.pinnedConflict': '--pinned 与 --unpinned 不能同时传入',
+  'commands.memory.edit.bootModePinnedConflict':
+    '--boot-mode 不能与 --pinned / --unpinned 同时传入',
+  'commands.memory.edit.invalidBootMode': '--boot-mode 只收 none、index 或 full',
   'commands.memory.edit.contentStdinConflict': '--content 与 --stdin 不能同时传入',
+  'commands.memory.edit.contentPatchConflict':
+    '--content / --stdin 不能与局部补丁选项（--replace、--delete-text、--insert-under、--append）同时传入',
+  'commands.memory.edit.missingReplaceArgs':
+    '--replace 后面须依次传入原文本与替换文本（替换文本传空串 "" 可删行）',
+  'commands.memory.edit.emptyReplaceOld': '--replace 的待替换文本不能为空',
+  'commands.memory.edit.whitespaceReplaceNew':
+    '--replace 的替换文本不能仅包含空白字符（如需删除请传空串 "" 或改用 --delete-text）',
+  'commands.memory.edit.missingDeleteText': '--delete-text 后面要写待删除文本',
+  'commands.memory.edit.emptyDeleteText': '--delete-text 的待删除文本不能为空',
+  'commands.memory.edit.missingInsertUnderArgs':
+    '--insert-under 后面须依次传入二级小节标题与要插入的文本',
+  'commands.memory.edit.emptyInsertUnderHeading':
+    '--insert-under 的目标小节标题不能为空，且最多 200 个字符',
+  'commands.memory.edit.emptyInsertUnderText': '--insert-under 要插入的文本不能为空',
+  'commands.memory.edit.missingAppendText': '--append 后面要写追加文本',
+  'commands.memory.edit.emptyAppendText': '--append 要追加的文本不能为空',
+  'commands.memory.edit.tooManyPatches': '单次最多传入 {max} 处局部补丁',
+  'commands.memory.edit.emptyChangeSummary': '--change-summary 不能为空',
+  'commands.memory.edit.changeSummaryTooLong': '--change-summary 最多 {max} 个字符',
+  'commands.memory.edit.invalidChangeSummary': '--change-summary 不能含控制字符或凭据占位符',
   'commands.memory.edit.stdinRequiresPipe': '--stdin 只能配合管道或重定向标准输入使用',
   'commands.memory.edit.cancelled': '已取消更新',
-  'commands.memory.edit.noFields': '至少指定一项要修改的内容（如 --title、--content、--topic 等）',
+  'commands.memory.edit.noFields':
+    '至少指定一项要修改的内容（如 --title、--content、--replace、--boot-mode、--topic 等）',
   'commands.memory.edit.updated': '已更新记忆  {label}',
   'commands.memory.edit.updatedWithId': '已更新记忆  {label}（{shortId}{verNote}）',
 
@@ -412,28 +476,48 @@ export const commandMessages = {
   'commands.memory.delete.confirmPrompt': '确认删除记忆 {id}？',
   'commands.memory.delete.cancelled': '已取消删除',
   'commands.memory.delete.deleted': '已删除记忆  {id}',
+  'commands.memory.delete.affectedBacklinksHeader':
+    '提醒：以下 {count} 条记忆仍引用该记忆，删除后将形成断链，建议清理或改链：',
+  'commands.memory.delete.affectedBacklinksMore':
+    '…其余 {count} 条已省略，可用 kioku search --exact 按短 ID 定位',
 
-  'commands.memory.boot.usage': `用法：kioku boot [--project <项目>] [--platform <平台>] [--json]
+  'commands.memory.boot.usage': `用法：kioku boot [--project <项目>] [--env <环境>] [--realm <场域>] [--runtime <客户端>]
+                  [--device-key <设备标识>] [--budget <1000..20000>] [--episode-limit <0..10>]
+                  [--platform <平台>] [--json]
 
-预览会话启动时自动加载的常驻记忆与近期会话摘要。
+预览会话启动时自动加载的常驻记忆、常驻目录、近期会话摘要与正文引用的关联记忆。
 
-  --project <项目>   按指定项目标识预览（省略时按默认透镜编译）
-  --platform <平台>  指定使用哪个已配置客户端的身份
-  --json             以 JSON 格式输出启动加载内容
+  --project <项目>           按指定项目标识预览（省略时按当前访问密钥默认焦点编译）
+  --env <环境>               临时覆盖环境焦点（如 mac、linux、win）
+  --realm <场域>             临时覆盖场域焦点（仅作启动聚焦，不放宽访问密钥授权范围）
+  --runtime <客户端>         临时覆盖客户端标识
+  --device-key <设备标识>    按指定设备标识拉取近期会话摘要
+  --budget <1000..20000>     全文展开字数预算（1000 到 20000）
+  --episode-limit <0..10>    近期会话摘要条数上限（0 到 10）
+  --platform <平台>          指定使用哪个已配置客户端的身份
+  --json                     以 JSON 格式输出启动加载内容
 `,
   'commands.memory.boot.extraArg': '多余的参数 {arg}',
+  'commands.memory.boot.missingDeviceKey': '--device-key 后面要写设备标识',
+  'commands.memory.boot.invalidDeviceKey': '--device-key 不能含控制字符，且最多 128 个字符',
+  'commands.memory.boot.missingBudget': '--budget 后面要写字数预算',
+  'commands.memory.boot.invalidBudget': '--budget 须为 {min} 到 {max} 之间的整数',
+  'commands.memory.boot.missingEpisodeLimit': '--episode-limit 后面要写摘要条数',
+  'commands.memory.boot.invalidEpisodeLimit': '--episode-limit 须为 {min} 到 {max} 之间的整数',
   'commands.memory.boot.emptyBoxTitle': '启动加载',
   'commands.memory.boot.emptyBody': '暂无启动加载内容',
   'commands.memory.boot.sectionPinned': '常驻记忆（{count}）',
   'commands.memory.boot.sectionCatalog': '常驻目录（{count}）',
   'commands.memory.boot.sectionEpisodes': '近期会话摘要（{count}）',
   'commands.memory.boot.sectionOverflow': '字数预算外（{count}）',
+  'commands.memory.boot.sectionLinkedTitles': '引用的关联记忆（{count}）',
   'commands.memory.boot.reasonOversized': '单条超限',
   'commands.memory.boot.reasonBudget': '预算外',
   'commands.memory.boot.titlePinned': '启动加载预览 · 常驻记忆（{count}）',
   'commands.memory.boot.titleCatalog': '启动加载预览 · 常驻目录（{count}）',
   'commands.memory.boot.titleEpisodes': '启动加载预览 · 近期会话摘要（{count}）',
   'commands.memory.boot.titleOverflow': '启动加载预览 · 字数预算外（{count}）',
+  'commands.memory.boot.titleLinkedTitles': '启动加载预览 · 引用的关联记忆（{count}）',
   'commands.memory.boot.titleDefault': '启动加载预览',
 
   // migrate.ts
@@ -513,12 +597,13 @@ export const commandMessages = {
   'commands.cred.template.ssh.field.private_key': '私钥',
   'commands.cred.template.ssh.field.passphrase': '私钥口令',
 
-  'commands.cred.ls.usage': `用法：kioku cred ls [--kind <类型>] [--realm <场域>] [--platform <平台>] [--json]
+  'commands.cred.ls.usage': `用法：kioku cred ls [--kind <类型>] [--realm <场域>] [--tag <标签>] [--platform <平台>] [--json]
 
 列出当前访问密钥可见的托管凭据目录（仅元数据，不含任何明文值）。
 
-  --kind <类型>      按类型筛选：secret / login / api / database / ssh
+  --kind <类型>      按预设类型筛选：secret / login / api / database / ssh
   --realm <场域>     按允许场域筛选（可重复或逗号分隔）
+  --tag <标签>       按标签筛选（可重复或逗号分隔）
   --platform <平台>  指定使用哪个已配置客户端的身份
   --json             以 JSON 格式输出凭据目录
 `,
@@ -527,13 +612,15 @@ export const commandMessages = {
 创建或局部更新托管加密凭据；在终端下省略全部属性与字段选项时进入交互式引导。
 
   <标识>                     凭据唯一标识（小写字母、数字与 ._-，以字母或数字开头）
-  --kind <类型>              类型模板：secret / login / api / database / ssh
+  --kind <类型>              可选字段预设：secret / login / api / database / ssh
   --label <名称>             显示名称（新建时必填，最多 {labelMax} 字）
   --desc <说明>              可选说明（最多 {descMax} 字）
   --clear-desc               清空说明
   --primary <字段名>         设置默认注入字段
   --realm <场域>             设置允许场域（可重复或逗号分隔）
   --unscoped                 设为不限场域（允许场域置空）
+  --tag <标签>               设置分类标签（可重复或逗号分隔，最多 16 个）
+  --clear-tags               清空分类标签
   -f, --field <键>[=<值>]    设置字段（可重复；省略 = 时在终端不回显输入）
   --plain-field <键>=<值>    设置非机密展示属性字段（服务端仍加密存储）
   --secret-field <键>[=<值>] 设置机密字段（可重复；省略 = 时在终端不回显输入）
@@ -548,7 +635,7 @@ export const commandMessages = {
 
 操作：
   ls    列出可见的托管凭据目录、字段结构与允许场域
-  set   创建或局部更新托管加密凭据（支持复合字段、标准输入与交互式引导）
+  set   创建或局部更新托管加密凭据（支持多字段键值对、标准输入与交互式引导）
 
 {lsUsage}
 
@@ -571,6 +658,10 @@ export const commandMessages = {
   'commands.cred.missingRealm': '--realm 后面要写场域标识',
   'commands.cred.invalidRealm': '--realm 场域格式不对：{value}',
   'commands.cred.tooManyRealms': '--realm 最多 {max} 个',
+  'commands.cred.missingTag': '--tag 后面要写标签标识',
+  'commands.cred.invalidTag': '--tag 标签格式不对：{value}',
+  'commands.cred.tooManyTags': '--tag 最多 {max} 个',
+  'commands.cred.tagsConflict': '--tag 与 --clear-tags 不能同时指定',
   'commands.cred.emptyFieldValue': '字段 {name} 的值不能为空',
   'commands.cred.nulFieldValue': '字段 {name} 的值不能包含空字符',
   'commands.cred.fieldTooLarge': '字段 {name} 的值超出大小上限（16 KiB）',
@@ -611,11 +702,14 @@ export const commandMessages = {
   'commands.cred.realmsEmpty': '未分配场域',
   'commands.cred.filterKind': '类型 {kind}',
   'commands.cred.filterRealms': '场域 {realms}',
+  'commands.cred.filterTags': '标签 {tags}',
   'commands.cred.listTitle': '托管凭据（{count} 条{filterSuffix}）',
   'commands.cred.emptyFiltered': '暂无符合筛选条件的凭据',
   'commands.cred.emptyList': '暂无托管凭据',
   'commands.cred.descLine': '说明：{desc}',
+  'commands.cred.tagsLine': '标签：{tags}',
   'commands.cred.realmsLine': '允许场域：{realms}',
+  'commands.cred.lastUsedLine': '最近取值：{value}',
   'commands.cred.fieldsLine': '字段：{fields}',
   'commands.cred.savedCreated': '已创建加密凭据',
   'commands.cred.savedUpdated': '已更新加密凭据',

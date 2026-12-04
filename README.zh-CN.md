@@ -56,7 +56,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [DeepSeek Harness](plugins/dsh/README.md) | 生命周期插件 | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | 插件市场 | ● | ● | ● | MCP |
 
-\* `Hermes` 与 `OpenClaw` 仅在本机入口下通过插件原生转发 `/v1/mcp` 的 9 个工具；其余 8 个平台直接经由 MCP 接入。各插件的配置与行为见各自的 README。
+\* `Hermes` 与 `OpenClaw` 仅在本机入口下通过插件原生转发 `/v1/mcp` 工具（按访问密钥权限返回，全权共 9 个）；其余 8 个平台直接经由 MCP 接入。各插件的配置与行为见各自的 README。
 
 <details>
 <summary>各平台的安装步骤</summary>
@@ -87,7 +87,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku upgrade [平台…]` | 更新已安装插件并刷新本机 MCP 工具清单缓存 |
 | `kioku migrate [平台…]` | 识别并迁移旧插件市场来源、过旧插件、旧工具清单缓存与失效访问密钥 |
 | `kioku doctor [平台] [--all] [--json]` | 诊断服务地址、访问密钥权限与各客户端配置 |
-| `kioku boot` | 预览启动加载内容（当前终端透镜对应的常驻记忆与近期会话摘要） |
+| `kioku boot` | 预览启动加载内容（当前场景对应的常驻记忆与近期会话摘要） |
 | `kioku search <查询>` | 日常记忆检索（混合检索召回候选，交互终端可展开详情） |
 | `kioku get <短ID或标题>` | 按短 ID（`m-xxxxxx`）或精确标题读取单条记忆正文、场景标签、双链与凭据引用状态 |
 | `kioku ls [分组维度]` | 按主题（`topic`）、项目（`project`）、环境（`env`）、场域（`realm`）、客户端（`runtime`）或类型（`kind`）分组浏览可见记忆 |
@@ -95,7 +95,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku edit <短ID或标题>` | 交互或流式修改现有记忆标题、正文、场景标签、常驻状态或有效期 |
 | `kioku delete <短ID或标题>` | 软删除现有记忆至回收站（别名 `kioku rm`） |
 | `kioku cred ls` | 列出可见的托管凭据目录、字段结构与允许场域（仅元数据，不含明文值） |
-| `kioku cred set <标识>` | 创建或局部更新托管加密凭据（支持 5 类模板、多字段、标准输入与交互引导） |
+| `kioku cred set <标识>` | 创建或局部更新托管加密凭据（支持常用字段预设、多字段、标准输入与交互引导） |
 | `kioku run -e 变量=<标识>[#<字段>] -- <命令>` | 取凭据的值放进环境变量交给命令，agent 无法读取明文 |
 | `kioku lang [en\|zh-CN\|zh-TW\|auto]` | 查看或设置命令行与插件的显示语言 |
 | `kioku local [up\|down\|status\|logs]` | 使用 Docker Compose 管理本机 Kioku 服务 |
@@ -132,7 +132,7 @@ KIOKU_LANG=zh-TW kioku doctor # 通过环境变量临时覆盖
 
 ## 从旧版升级
 
-- 新版 Kioku 采用单人扁平模型（接口代际 `api: 3`）与 9 个 MCP 工具（`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。已有旧库数据或 Lore 备份可在管理界面 **设置 › 备份与迁移** 按两步引导导入。
+- 新版 Kioku 采用单人扁平模型（接口代际 `api: 3`），MCP 工具按访问密钥权限返回（全权共 9 个：`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。已有旧库数据或 Lore 备份可在管理界面 **设置 › 备份与迁移** 按两步引导导入。
 - 服务端升级完成后，在终端运行 `npx @kioku-memory/cli migrate`（或在交互控制台按 `M`）：自动清理旧插件市场来源与包含已移除工具的旧工具清单缓存、更新插件、在浏览器内批量重新授权并用 `kioku doctor` 验证。
 - 若服务端接口代际旧于当前命令行，新版命令行会明确提示先升级服务端。
 

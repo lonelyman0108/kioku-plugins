@@ -40,6 +40,7 @@ const TIMEOUT = 15_000
 const MAX_FIELD_BYTES = 16 * 1024
 const MAX_FIELDS = 32
 const MAX_REALMS = 32
+const MAX_TAGS = 16
 const LABEL_MAX = 64
 const DESC_MAX = 500
 const MIN_SECRET_MASK_CHARS = 4
@@ -67,9 +68,11 @@ export interface CredentialMeta {
   kind: CredentialKind
   primaryField: string
   fieldMeta: CredentialFieldMeta[]
+  tags: string[]
   provider: string
   externalRef: string | null
   allowedRealms: string[] | null
+  lastUsedAt: string | null
   createdAt: string
   updatedAt: string
 }
@@ -340,10 +343,31 @@ function parseRealmList(raw: string, into: string[], locale: Locale): void {
   }
 }
 
-// 未知选项报错时截断 = 及后续内容并过滤控制字符，避免拼写错误（如 --filed=password=...）泄露明文
+function parseTagList(raw: string, into: string[], locale: Locale): void {
+  const tr = tFor(locale)
+  const parts = raw
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean)
+  if (!parts.length) throw new UsageError(tr('commands.cred.missingTag'))
+  for (const part of parts) {
+    if (!REALM_RE.test(part) || part.includes('{{cred:')) {
+      throw new UsageError(tr('commands.cred.invalidTag', { value: plain(part) }))
+    }
+    if (!into.includes(part)) into.push(part)
+  }
+  if (into.length > MAX_TAGS) {
+    throw new UsageError(tr('commands.cred.tooManyTags', { max: MAX_TAGS }))
+  }
+}
+
+// 未知选项或参数报错时截断 = 及后续内容并过滤控制字符，避免拼写错误（如 --filed=password=...）泄露明文
+function redactArgToken(arg: string): string {
+  return plain(arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg)
+}
+
 function unknownFlagError(arg: string, locale: Locale): UsageError {
-  const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
-  return new UsageError(tFor(locale)('commands.common.unknownOption', { arg: plain(flagName) }))
+  return new UsageError(tFor(locale)('commands.common.unknownOption', { arg: redactArgToken(arg) }))
 }
 
 function validateFieldValue(name: string, value: string, locale: Locale): void {
@@ -392,6 +416,7 @@ function readFlagValue(
 export interface CredLsOptions {
   kind?: CredentialKind
   realms: string[]
+  tags: string[]
   platform?: string
   json: boolean
 }
@@ -400,6 +425,7 @@ export function parseCredLsArgs(argv: string[], locale: Locale = getLocale()): C
   const tr = tFor(locale)
   let kind: CredentialKind | undefined
   const realms: string[] = []
+  const tags: string[] = []
   let platform: string | undefined
   let json = false
   let endOfFlags = false
@@ -420,6 +446,10 @@ export function parseCredLsArgs(argv: string[], locale: Locale = getLocale()): C
       const [val, next] = readFlagValue(argv, i, '--realm', locale)
       i = next
       parseRealmList(val, realms, locale)
+    } else if (!endOfFlags && (arg === '--tag' || arg.startsWith('--tag='))) {
+      const [val, next] = readFlagValue(argv, i, '--tag', locale)
+      i = next
+      parseTagList(val, tags, locale)
     } else if (!endOfFlags && (arg === '--platform' || arg.startsWith('--platform='))) {
       const [val, next] = readFlagValue(argv, i, '--platform', locale)
       i = next
@@ -428,11 +458,11 @@ export function parseCredLsArgs(argv: string[], locale: Locale = getLocale()): C
     } else if (!endOfFlags && arg.startsWith('-')) {
       throw unknownFlagError(arg, locale)
     } else {
-      throw new UsageError(tr('commands.common.unknownArg', { arg: plain(arg) }))
+      throw new UsageError(tr('commands.common.unknownArg', { arg: redactArgToken(arg) }))
     }
   }
 
-  return { kind, realms, platform, json }
+  return { kind, realms, tags, platform, json }
 }
 
 export interface PromptedFieldSpec {
@@ -447,6 +477,7 @@ export interface CredSetOptions {
   description?: string | null
   primaryField?: string
   allowedRealms?: string[] | null
+  tags?: string[]
   fields: Map<string, string>
   secretFlagByField: Map<string, boolean>
   sensitiveFieldNames: Set<string>
@@ -468,6 +499,8 @@ export function parseCredSetArgs(argv: string[], locale: Locale = getLocale()): 
   let primaryField: string | undefined
   let realms: string[] | undefined
   let unscoped = false
+  let tags: string[] | undefined
+  let clearTags = false
   const fields = new Map<string, string>()
   const secretFlagByField = new Map<string, boolean>()
   const sensitiveFieldNames = new Set<string>()
@@ -531,6 +564,9 @@ export function parseCredSetArgs(argv: string[], locale: Locale = getLocale()): 
     } else if (!endOfFlags && arg === '--unscoped') {
       if (realms !== undefined) throw new UsageError(tr('commands.cred.realmConflict'))
       unscoped = true
+    } else if (!endOfFlags && arg === '--clear-tags') {
+      if (tags !== undefined) throw new UsageError(tr('commands.cred.tagsConflict'))
+      clearTags = true
     } else if (!endOfFlags && (arg === '--kind' || arg.startsWith('--kind='))) {
       const [val, next] = readFlagValue(argv, i, '--kind', locale)
       i = next
@@ -555,6 +591,12 @@ export function parseCredSetArgs(argv: string[], locale: Locale = getLocale()): 
       i = next
       realms ??= []
       parseRealmList(val, realms, locale)
+    } else if (!endOfFlags && (arg === '--tag' || arg.startsWith('--tag='))) {
+      if (clearTags) throw new UsageError(tr('commands.cred.tagsConflict'))
+      const [val, next] = readFlagValue(argv, i, '--tag', locale)
+      i = next
+      tags ??= []
+      parseTagList(val, tags, locale)
     } else if (
       !endOfFlags &&
       (arg === '-f' || arg.startsWith('-f=') || arg === '--field' || arg.startsWith('--field='))
@@ -627,6 +669,7 @@ export function parseCredSetArgs(argv: string[], locale: Locale = getLocale()): 
     description,
     primaryField,
     allowedRealms: unscoped ? null : realms,
+    tags: clearTags ? [] : tags,
     fields,
     secretFlagByField,
     sensitiveFieldNames,
@@ -638,13 +681,14 @@ export function parseCredSetArgs(argv: string[], locale: Locale = getLocale()): 
   }
 }
 
-const LS_VALUE_FLAGS = new Set(['--kind', '--realm', '--platform'])
+const LS_VALUE_FLAGS = new Set(['--kind', '--realm', '--tag', '--platform'])
 const SET_VALUE_FLAGS = new Set([
   '--kind',
   '--label',
   '--desc',
   '--primary',
   '--realm',
+  '--tag',
   '--field',
   '-f',
   '--plain-field',
@@ -821,6 +865,10 @@ function parseCredentialMeta(raw: unknown): CredentialMeta | null {
       : Array.isArray(rec.allowedRealms)
         ? rec.allowedRealms.filter((item): item is string => typeof item === 'string')
         : null
+  const tags = Array.isArray(rec.tags)
+    ? rec.tags.filter((item): item is string => typeof item === 'string')
+    : []
+  const lastUsedAt = typeof rec.lastUsedAt === 'string' && rec.lastUsedAt ? rec.lastUsedAt : null
   return {
     id: typeof rec.id === 'string' ? rec.id : '',
     slug: rec.slug,
@@ -832,9 +880,11 @@ function parseCredentialMeta(raw: unknown): CredentialMeta | null {
         ? rec.primaryField
         : TEMPLATE_SCHEMAS[kind].defaultPrimaryField,
     fieldMeta: normalizeFieldMetaList(rec.fieldMeta),
+    tags,
     provider: typeof rec.provider === 'string' ? rec.provider : 'builtin',
     externalRef: typeof rec.externalRef === 'string' ? rec.externalRef : null,
     allowedRealms,
+    lastUsedAt,
     createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : '',
     updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : '',
   }
@@ -909,17 +959,21 @@ function formatKindLabel(kind: CredentialKind, locale: Locale): string {
 function renderCredentialList(
   items: CredentialMeta[],
   totalCount: number,
-  options: Pick<CredLsOptions, 'kind' | 'realms'>,
+  options: Pick<CredLsOptions, 'kind' | 'realms' | 'tags'>,
   out: { isTTY?: boolean; columns?: number },
   theme: CliTheme,
   locale: Locale,
 ): string {
   const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
   const width = boxWidthFor(out)
   const filterParts: string[] = []
   if (options.kind) filterParts.push(tr('commands.cred.filterKind', { kind: options.kind }))
   if (options.realms.length) {
     filterParts.push(tr('commands.cred.filterRealms', { realms: options.realms.join(',') }))
+  }
+  if (options.tags.length) {
+    filterParts.push(tr('commands.cred.filterTags', { tags: options.tags.join(',') }))
   }
   const filterSuffix = filterParts.length ? ` · ${filterParts.join(' · ')}` : ''
   const title = tr('commands.cred.listTitle', { count: items.length, filterSuffix })
@@ -958,11 +1012,27 @@ function renderCredentialList(
     for (const line of formatFieldLines(item, contentMax, locale)) {
       lines.push(`  ${line}`)
     }
+    if (item.tags.length) {
+      for (const wrapped of wrapWidth(
+        tr('commands.cred.tagsLine', { tags: item.tags.map((tag) => plain(tag)).join(sep) }),
+        contentMax,
+      )) {
+        lines.push(`  ${theme.muted(wrapped)}`)
+      }
+    }
     for (const wrapped of wrapWidth(
       tr('commands.cred.realmsLine', { realms: formatRealms(item.allowedRealms, locale) }),
       contentMax,
     )) {
       lines.push(`  ${theme.muted(wrapped)}`)
+    }
+    if (item.lastUsedAt) {
+      for (const wrapped of wrapWidth(
+        tr('commands.cred.lastUsedLine', { value: plain(item.lastUsedAt) }),
+        contentMax,
+      )) {
+        lines.push(`  ${theme.muted(wrapped)}`)
+      }
     }
     return { lines }
   })
@@ -1015,6 +1085,9 @@ export async function credLsCommand(
     if (options.realms.length) {
       if (!Array.isArray(item.allowedRealms)) return false
       if (!options.realms.some((realm) => item.allowedRealms!.includes(realm))) return false
+    }
+    if (options.tags.length) {
+      if (!options.tags.some((tag) => item.tags.includes(tag))) return false
     }
     return true
   })
@@ -1298,6 +1371,13 @@ function renderCredentialSaved(
       kind: formatKindLabel(meta.kind, locale),
     })}`,
     `  ${tr('commands.cred.fieldsLine', { fields: formatFieldTags(meta, locale) })}`,
+    ...(meta.tags.length
+      ? [
+          `  ${tr('commands.cred.tagsLine', {
+            tags: meta.tags.map((tag) => plain(tag)).join(tr('common.listSeparator')),
+          })}`,
+        ]
+      : []),
     `  ${tr('commands.cred.realmsLine', { realms: formatRealms(meta.allowedRealms, locale) })}`,
   ]
   const extraField = meta.fieldMeta.find((f) => f.name !== meta.primaryField)?.name
@@ -1349,6 +1429,7 @@ export async function credSetCommand(
     options.description !== undefined ||
     options.primaryField !== undefined ||
     options.allowedRealms !== undefined ||
+    options.tags !== undefined ||
     options.fields.size > 0 ||
     options.promptedFields.length > 0 ||
     options.stdinField !== undefined ||
@@ -1433,6 +1514,7 @@ export async function credSetCommand(
       ...(explicitFieldMeta ? { fieldMeta: explicitFieldMeta } : {}),
       ...(Object.keys(fieldValues).length ? { fields: fieldValues } : {}),
       ...(options.removeFields.length ? { removeFields: options.removeFields } : {}),
+      ...(options.tags !== undefined ? { tags: options.tags } : {}),
       ...(options.allowedRealms !== undefined ? { allowedRealms: options.allowedRealms } : {}),
     }
   }
@@ -1483,5 +1565,5 @@ export async function credCommand(
   }
   if (action === 'ls') return credLsCommand(rest, io)
   if (action === 'set') return credSetCommand(rest, io)
-  throw new UsageError(tr('commands.cred.unknownAction', { action: plain(action) }))
+  throw new UsageError(tr('commands.cred.unknownAction', { action: redactArgToken(action) }))
 }

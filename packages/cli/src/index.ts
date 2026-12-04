@@ -86,15 +86,25 @@ const VALUE_FLAGS = new Set([
   '--project',
   '--runtime',
   '--group-by',
+  '--mode',
   '--limit',
+  '--offset',
   '--dir',
   '--from',
   '--valid-to',
   '--expected-version',
+  '--delete-text',
+  '--append',
+  '--change-summary',
+  '--boot-mode',
+  '--budget',
+  '--episode-limit',
+  '--device-key',
   '--kind',
   '--label',
   '--desc',
   '--primary',
+  '--tag',
   '--field',
   '-f',
   '--plain-field',
@@ -113,6 +123,8 @@ const VALUE_FLAGS = new Set([
   '-p',
   '-l',
 ])
+
+const TWO_VALUE_FLAGS = new Set(['--replace', '--insert-under'])
 
 function isAutoLangToken(value: string): boolean {
   const lower = value.trim().toLowerCase()
@@ -156,7 +168,10 @@ export function extractGlobalLangFlag(argv: string[]): GlobalLangExtraction {
       continue
     }
     rest.push(arg)
-    if (VALUE_FLAGS.has(arg) && i + 1 < argv.length) {
+    if (TWO_VALUE_FLAGS.has(arg)) {
+      if (i + 1 < argv.length) rest.push(argv[++i])
+      if (i + 1 < argv.length) rest.push(argv[++i])
+    } else if (VALUE_FLAGS.has(arg) && i + 1 < argv.length) {
       rest.push(argv[++i])
     }
   }
@@ -179,7 +194,8 @@ function wantsHelp(argv: string[]): boolean {
     const arg = argv[i]
     if (arg === '--') return false
     if (arg === '-h' || arg === '--help') return true
-    if (VALUE_FLAGS.has(arg)) i++
+    if (TWO_VALUE_FLAGS.has(arg)) i += 2
+    else if (VALUE_FLAGS.has(arg)) i++
   }
   return false
 }

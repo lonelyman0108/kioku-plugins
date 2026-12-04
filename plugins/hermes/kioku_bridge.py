@@ -24,8 +24,8 @@ from .i18n import detect_locale, normalize_locale, t
 
 logger = logging.getLogger("kioku")
 
-# 各事件等待服务端的上限（秒）。召回在用户发出消息之后等着，给得紧
-TIMEOUTS = {"session.start": 6.0, "prompt.submit": 4.0, "turn.end": 5.0}
+# 各事件等待服务端的上限（秒）。召回在用户发出消息之后等着，与服务端 3 秒语义超时及 JS 核心 5 秒对齐
+TIMEOUTS = {"session.start": 6.0, "prompt.submit": 5.0, "turn.end": 5.0}
 TOOLS_TIMEOUT = 4.0
 TOOL_CALL_TIMEOUT = 20.0
 # 与服务端 contracts 的上限一致

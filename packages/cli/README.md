@@ -56,14 +56,14 @@ Resolution priority (highest first):
 
 | Subcommand | Description |
 |---|---|
-| `kioku search <query>` | Recall relevant memories (semantic, full-text, scene affinity, and wiki links); press Enter in a TTY to inspect full content; supports `--json` |
-| `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, showing scene tags, wiki links, and credential references; supports `--json` |
+| `kioku search <query>` | Recall relevant memories (`hybrid` semantic/full-text/scene/links, or `--exact` / `--mode exact` literal substring match with `--offset` pagination and snippets); press Enter in a TTY to inspect full content; supports `--json` |
+| `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, showing three-state `bootMode` (`none` / `index` / `full`), scene tags, wiki links (with distinct relations and unresolved link warnings), and credential references; supports `--json` |
 | `kioku ls [group-by]` | Browse visible memories grouped by `topic`, `project`, `env`, `realm`, `runtime`, or `kind` |
 | `kioku add [title]` | Create a memory (`--topic`, `--env`, `--realm`, `--project`, `--runtime`, `--pinned`, `--disclosure`, `--valid-to`, and stdin pipe) |
-| `kioku edit <id-or-title>` | Edit a memory's title, body, scene tags, pinned status, or expiration |
-| `kioku delete <id-or-title>` | Soft-delete a memory (alias: `kioku rm`) |
-| `kioku boot` | Preview the startup boot context (pinned memories and recent session summaries) |
-| `kioku status [--json]` | Read-only overview of server health and local client connections |
+| `kioku edit <id-or-title>` | Edit a memory's title, body (full replacement or up to 10 atomic local patches via `--replace`, `--delete-text`, `--insert-under`, `--append`), `--change-summary`, scene tags, `--boot-mode <none\|index\|full>`, or expiration |
+| `kioku delete <id-or-title>` | Soft-delete a memory and warn about affected backlinks (alias: `kioku rm`) |
+| `kioku boot` | Preview the startup boot context (pinned memories, catalog items, recent session summaries, and referenced linked titles; supports `--project`, `--env`, `--realm`, `--runtime`, `--device-key`, `--budget`, `--episode-limit`) |
+| `kioku status [--json]` | Read-only overview of server health, local client connections, and pending organize suggestion counts |
 | `kioku connect [platforms...]` | One-stop browser authorization, disable built-in memory, install plugin, and verify MCP handshake |
 | `kioku disconnect <platform>` | Restore built-in memory, remove credential config, and clean up managed plugins |
 | `kioku upgrade [platforms...]` | Upgrade installed plugins and refresh local MCP tool-list caches |
@@ -76,8 +76,8 @@ Resolution priority (highest first):
 | `kioku login <platform>` | Issue an access key via browser authorization and configure a single platform |
 | `kioku setup <platform>` | Disable built-in long-term memory and configure server URL and access key manually |
 | `kioku install --platforms <list>` | Configure multiple platforms in batch using environment variables (for scripts) |
-| `kioku cred ls` | List visible managed credentials, field schemas, and allowed realms (metadata only, no plaintext values) |
-| `kioku cred set <slug>` | Create or partially update an encrypted managed credential (5 templates, multi-field, stdin pipe, or interactive wizard) |
+| `kioku cred ls` | List visible managed credentials, field schemas, tags, allowed realms, and last-used timestamps (metadata only, no plaintext values) |
+| `kioku cred set <slug>` | Create or partially update an encrypted managed credential (unified key-value multi-field, tags, stdin pipe, or interactive wizard) |
 | `kioku run -e VAR=<slug>[#<field>] -- <cmd>` | Resolve credential values from Kioku into environment variables for a command |
 | `kioku lang [en\|zh-CN\|zh-TW\|auto]` | View or set the display language for the CLI and plugins |
 
@@ -90,13 +90,13 @@ Manage encrypted credentials without echoing or storing plaintext on disk:
 ```bash
 # List visible credentials (metadata only)
 kioku cred ls
-kioku cred ls --kind database --realm prod --json
+kioku cred ls --kind database --realm prod --tag db --json
 
-# Create or update interactively (TTY prompt guides through template and hidden secret inputs)
+# Create or update interactively (TTY prompt guides through field presets and hidden secret inputs)
 kioku cred set db-prod
 
 # Create or partially update non-interactively
-kioku cred set db-prod --kind database --label "Production DB" --realm prod \
+kioku cred set db-prod --kind database --label "Production DB" --realm prod --tag db,prod \
   --plain-field host=db.example.com --plain-field port=5432 --plain-field username=app \
   --secret-field password --primary url
 
@@ -104,7 +104,7 @@ kioku cred set db-prod --kind database --label "Production DB" --realm prod \
 cat ~/.ssh/id_ed25519 | kioku cred set deploy-key --kind ssh --label "Deploy SSH" --field-stdin private_key
 ```
 
-Supported credential templates (`--kind`):
+Optional field presets (`--kind`):
 
 - `secret`: single secret value (`value`)
 - `login`: account credentials (`url`, `username`, `password`, `recovery_codes`)
@@ -112,7 +112,7 @@ Supported credential templates (`--kind`):
 - `database`: database connection (`url`, `host`, `port`, `database`, `username`, `password`)
 - `ssh`: SSH host & key pair (`host`, `username`, `public_key`, `private_key`, `passphrase`)
 
-Useful flags for `kioku cred set <slug>`: `--label`, `--desc`, `--clear-desc`, `--primary <field>`, `--realm <realm>`, `--unscoped`, `-f`/`--field <key>[=<value>]`, `--plain-field <key>=<value>`, `--secret-field <key>[=<value>]`, `--field-stdin <key>`, `--remove-field <key>`, `--platform <platform>`, and `--json`. Omitting `=<value>` on `--field` or `--secret-field` prompts with hidden input in a TTY.
+Useful flags for `kioku cred set <slug>`: `--label`, `--desc`, `--clear-desc`, `--primary <field>`, `--realm <realm>`, `--unscoped`, `--tag <tag>`, `--clear-tags`, `-f`/`--field <key>[=<value>]`, `--plain-field <key>=<value>`, `--secret-field <key>[=<value>]`, `--field-stdin <key>`, `--remove-field <key>`, `--platform <platform>`, and `--json`. Omitting `=<value>` on `--field` or `--secret-field` prompts with hidden input in a TTY.
 
 To inject resolved credentials into commands without exposing plaintext to agents, use `kioku run`:
 
@@ -253,10 +253,14 @@ Daily memory commands share a zero-config identity resolution chain: `--platform
 
 ```bash
 kioku search "release process" --limit 5
+kioku search m-234567 --exact --offset 0
 kioku get m-234567
 kioku ls                                # Group visible memories by topic
 kioku ls realm --project kioku --json
 echo "Prefer pnpm" | kioku add "Package Manager" --topic tooling --realm work
+kioku edit m-234567 --replace "old rule" "new rule" --delete-text "obsolete line" \
+  --boot-mode index --change-summary "Tighten release checklist"
+kioku boot --project kioku --env mac --budget 6000 --episode-limit 2
 ```
 
 - `search` calls `POST /v1/recall`, `boot` calls `GET /v1/boot`, and `get`, `ls`, `add`, `edit`, and `delete` execute via `POST /v1/mcp`.

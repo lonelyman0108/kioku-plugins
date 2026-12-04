@@ -1,7 +1,14 @@
 // 向导的面板：扫描服务器与本机各平台的现状，排成几行文字，再按缺什么列出可做的动作。
 // 只读：不写文件、不签发访问密钥。无法判断的项写「无法判断」，不猜
 
-import { generationProblem, KeyRejected, probeServer, SUPPORTED_API, whoami } from './api.ts'
+import {
+  databaseFailedText,
+  generationProblem,
+  KeyRejected,
+  probeServer,
+  SUPPORTED_API,
+  whoami,
+} from './api.ts'
 import { conflictToolsText, scanConflicts, type ConflictItem } from './conflicts.ts'
 import {
   KiokuFailure,
@@ -159,7 +166,13 @@ export async function serverHealth(
     return { reachable: true, version, generation, problem, mismatch }
   }
   if (probe.state === 'unavailable') {
-    return { reachable: true, version, generation, problem: tr('tui.panel.dbUnavailable') }
+    return {
+      reachable: true,
+      version,
+      generation,
+      problem:
+        probe.database === 'failed' ? databaseFailedText(locale) : tr('tui.panel.dbUnavailable'),
+    }
   }
   let needsSetup = false
   try {

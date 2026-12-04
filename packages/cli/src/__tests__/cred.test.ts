@@ -56,9 +56,11 @@ const SAMPLE_ITEMS: CredentialMeta[] = [
       { name: 'username', label: '用户名', secret: false },
       { name: 'password', label: '密码', secret: true },
     ],
+    tags: ['prod', 'db'],
     provider: 'builtin',
     externalRef: null,
     allowedRealms: ['work'],
+    lastUsedAt: '2026-01-04T08:30:00.000Z',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-02T00:00:00.000Z',
   },
@@ -73,9 +75,11 @@ const SAMPLE_ITEMS: CredentialMeta[] = [
       { name: 'endpoint', label: '接口地址', secret: false },
       { name: 'token', label: '访问令牌', secret: true },
     ],
+    tags: ['github'],
     provider: 'builtin',
     externalRef: null,
     allowedRealms: null,
+    lastUsedAt: null,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-02T00:00:00.000Z',
   },
@@ -87,9 +91,11 @@ const SAMPLE_ITEMS: CredentialMeta[] = [
     kind: 'ssh',
     primaryField: 'private_key',
     fieldMeta: [{ name: 'private_key', label: '私钥', secret: true, multiline: true }],
+    tags: [],
     provider: 'builtin',
     externalRef: null,
     allowedRealms: [],
+    lastUsedAt: null,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-02T00:00:00.000Z',
   },
@@ -204,12 +210,14 @@ const defaultCredReply = (req: RecordedRequest) => {
       kind: nextKind,
       primaryField,
       fieldMeta: nextFieldMeta.length ? nextFieldMeta : [{ name: primaryField, secret: true }],
+      tags: body.tags === undefined ? (existing?.meta.tags ?? []) : (body.tags as string[]),
       provider: 'builtin',
       externalRef: null,
       allowedRealms:
         body.allowedRealms === undefined
           ? (existing?.meta.allowedRealms ?? null)
           : (body.allowedRealms as string[] | null),
+      lastUsedAt: existing?.meta.lastUsedAt ?? null,
       createdAt: existing?.meta.createdAt ?? '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-03T00:00:00.000Z',
     }
@@ -318,20 +326,22 @@ describe('kioku cred ls', () => {
     expect(text).toContain('允许场域：work')
     expect(text).toContain('允许场域：不限场域')
     expect(text).toContain('允许场域：未分配场域')
+    expect(text).toContain('标签：prod、db')
+    expect(text).toContain('最近取值：2026-01-04T08:30:00.000Z')
     expect(text).not.toContain(KEY)
     expect(requests).toHaveLength(1)
     expect(requests[0].headers.authorization).toBe(`Bearer ${KEY}`)
 
-    // 按类型与场域筛选
+    // 按类型、场域与标签筛选
     const filteredOut = captureOut()
     expect(
-      await credLsCommand(['--kind', 'database', '--realm', 'work'], {
+      await credLsCommand(['--kind', 'database', '--realm', 'work', '--tag', 'prod'], {
         env,
         out: filteredOut.stream,
       }),
     ).toBe(0)
     const filteredText = filteredOut.read()
-    expect(filteredText).toContain('托管凭据（1 条 · 类型 database · 场域 work）')
+    expect(filteredText).toContain('托管凭据（1 条 · 类型 database · 场域 work · 标签 prod）')
     expect(filteredText).toContain('pg-main')
     expect(filteredText).not.toContain('gh-token')
 
@@ -340,13 +350,27 @@ describe('kioku cred ls', () => {
     expect(await credLsCommand(['--realm', 'personal'], { env, out: emptyFilter.stream })).toBe(0)
     expect(emptyFilter.read()).toContain('暂无符合筛选条件的凭据')
 
-    // --json 输出
+    // --json 输出保留 tags 与 lastUsedAt
     const jsonOut = captureOut()
-    expect(await credLsCommand(['--kind', 'api', '--json'], { env, out: jsonOut.stream })).toBe(0)
+    expect(
+      await credLsCommand(['--kind', 'database', '--json'], { env, out: jsonOut.stream }),
+    ).toBe(0)
     const parsed = JSON.parse(jsonOut.read()) as { items: CredentialMeta[] }
     expect(parsed.items).toHaveLength(1)
-    expect(parsed.items[0].slug).toBe('gh-token')
+    expect(parsed.items[0].slug).toBe('pg-main')
+    expect(parsed.items[0].tags).toEqual(['prod', 'db'])
+    expect(parsed.items[0].lastUsedAt).toBe('2026-01-04T08:30:00.000Z')
     expect(jsonOut.read()).not.toContain(KEY)
+
+    const apiJsonOut = captureOut()
+    expect(await credLsCommand(['--kind', 'api', '--json'], { env, out: apiJsonOut.stream })).toBe(
+      0,
+    )
+    const apiParsed = JSON.parse(apiJsonOut.read()) as { items: CredentialMeta[] }
+    expect(apiParsed.items).toHaveLength(1)
+    expect(apiParsed.items[0].slug).toBe('gh-token')
+    expect(apiParsed.items[0].tags).toEqual(['github'])
+    expect(apiParsed.items[0].lastUsedAt).toBeNull()
   })
 
   it('清洗服务端返回的控制字符，并处理空列表、403、404 旧服务端与 401', async () => {
@@ -478,12 +502,29 @@ describe('kioku cred set', () => {
 
     const textOut = captureOut()
     expect(
-      await credSetCommand(['pg-main', '--label', '生产主库（更新）'], {
+      await credSetCommand(['pg-main', '--label', '生产主库（更新）', '--tag', 'core,primary'], {
         env,
         out: textOut.stream,
       }),
     ).toBe(0)
     expect(textOut.read()).toContain('已更新加密凭据')
+    expect(textOut.read()).toContain('标签：core、primary')
+    expect(requests.at(-1)?.body).toEqual({
+      label: '生产主库（更新）',
+      tags: ['core', 'primary'],
+    })
+
+    const clearTagsOut = captureOut()
+    expect(
+      await credSetCommand(['pg-main', '--clear-tags', '--json'], {
+        env,
+        out: clearTagsOut.stream,
+      }),
+    ).toBe(0)
+    expect(requests.at(-1)?.body).toEqual({ tags: [] })
+    const clearedMeta = JSON.parse(clearTagsOut.read()) as CredentialMeta & { created: boolean }
+    expect(clearedMeta.tags).toEqual([])
+    expect(clearedMeta.lastUsedAt).toBe('2026-01-04T08:30:00.000Z')
   })
 
   it('局部更新 --plain-field / --secret-field：保留已有 label、multiline 与字段顺序并按模板补齐新增字段', async () => {
@@ -806,8 +847,33 @@ describe('kioku cred set', () => {
     expect(lsUnknownErr).toBeInstanceOf(UsageError)
     expect((lsUnknownErr as Error).message).toBe('不认识的选项 --bogus')
 
+    // 非选项位参数（-- 之后或未知子操作）含 = 时同样不回显等号后密文
+    let lsPosErr: unknown
+    try {
+      parseCredLsArgs(['--', `--secret=${leaked}`], 'zh-CN')
+    } catch (err) {
+      lsPosErr = err
+    }
+    expect(lsPosErr).toBeInstanceOf(UsageError)
+    expect((lsPosErr as Error).message).toBe('不认识的参数 --secret')
+    expect((lsPosErr as Error).message).not.toContain(leaked)
+
+    let actionErr: unknown
+    try {
+      await credCommand([`--secret=${leaked}`], { env, out: captureOut().stream })
+    } catch (err) {
+      actionErr = err
+    }
+    expect(actionErr).toBeInstanceOf(UsageError)
+    expect((actionErr as Error).message).toContain('不认识的凭据操作 --secret')
+    expect((actionErr as Error).message).not.toContain(leaked)
+
     expect(() => parseCredSetArgs(['my-cred', '--desc', 'a', '--clear-desc'])).toThrow(UsageError)
     expect(() => parseCredSetArgs(['my-cred', '--realm', 'work', '--unscoped'])).toThrow(UsageError)
+    expect(() => parseCredSetArgs(['my-cred', '--tag', 'prod', '--clear-tags'])).toThrow(UsageError)
+    const manyTags = Array.from({ length: 17 }, (_, i) => `tag_${i}`).join(',')
+    expect(() => parseCredSetArgs(['my-cred', '--tag', manyTags])).toThrow('最多 16 个')
+    expect(() => parseCredLsArgs(['--tag', manyTags])).toThrow('最多 16 个')
     expect(() => parseCredSetArgs(['my-cred', '-f', 'a=1', '-f', 'a=2'])).toThrow(UsageError)
     expect(() => parseCredSetArgs(['my-cred', '-f', 'a=1', '--remove-field', 'a'])).toThrow(
       UsageError,

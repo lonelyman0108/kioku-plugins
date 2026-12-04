@@ -282,11 +282,10 @@ export type MultiKeyItem =
       key: string
       client: { name?: string; slug?: string }
     }
-  | { runtimeFamily: string; status: 'denied'; reason: string }
   | { runtimeFamily: string; status: 'skipped' }
 
 // 几个平台一起的申请被确认之后，每个平台的结果：按申请的顺序，
-// { runtimeFamily, status: 'issued', key, client } | { runtimeFamily, status: 'skipped' } | { runtimeFamily, status: 'denied', reason }。
+// { runtimeFamily, status: 'issued', key, client } | { runtimeFamily, status: 'skipped' }。
 // 服务端没提到的平台算跳过，不认识的平台、重复的项不收；签发了却不像访问密钥的算响应不对
 export async function waitForKeys(
   url: string,
@@ -319,9 +318,6 @@ export async function waitForKeys(
         key: item.key,
         client: (item.client as { name?: string; slug?: string } | undefined) ?? {},
       })
-    } else if (item?.status === 'denied') {
-      const reason = typeof item.reason === 'string' ? plain(item.reason) : ''
-      byFamily.set(family, { runtimeFamily: family, status: 'denied', reason })
     } else byFamily.set(family, { runtimeFamily: family, status: 'skipped' })
   }
   return families.map(
@@ -529,7 +525,7 @@ export async function deviceLoginMany(
       locale,
     })
     waitUi.stop()
-    // 确认了也可能一个都没签发：取走时照签发规则再核对，全都没过（例如确认人已停用）
+    // 确认了也可能一个都没签发：例如所有平台都在确认页被跳过
     const issued = results.filter((item) => item.status === 'issued').length
     out.write(
       issued

@@ -14,7 +14,12 @@ import {
   editCommand,
   getCommand,
   lsCommand,
+  parseBootArgs,
+  parseDeleteArgs,
+  parseEditArgs,
   parseEditorCommand,
+  parseGetArgs,
+  parseSearchArgs,
   searchCommand,
 } from '../commands/memory.ts'
 import { KeyRejected, KiokuFailure, UsageError, writeProfile } from '../core.ts'
@@ -52,6 +57,9 @@ interface RecordedRequest {
 let server: Server
 let base: string
 let lastRequests: RecordedRequest[] = []
+let healthOverride: (() => { status: number; body: unknown }) | null = null
+let recallOverride: (() => { status: number; body: unknown }) | null = null
+let bootOverride: (() => { status: number; body: unknown }) | null = null
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -68,6 +76,10 @@ beforeAll(async () => {
       }
 
       if (req.method === 'GET' && url.pathname === '/v1/health') {
+        if (healthOverride) {
+          const custom = healthOverride()
+          return send(custom.status, custom.body)
+        }
         return send(200, { status: 'ok', api: 3, version: '2.0.0' })
       }
 
@@ -141,8 +153,80 @@ beforeAll(async () => {
       }
 
       if (req.method === 'POST' && url.pathname === '/v1/recall') {
+        if (recallOverride) {
+          const custom = recallOverride()
+          return send(custom.status, custom.body)
+        }
         const query = String(body?.query ?? '')
         if (query === 'empty') return send(200, { candidates: [] })
+        if (body?.mode === 'exact') {
+          const offset = typeof body.offset === 'number' ? body.offset : 0
+          if (query === 'exact-oor') {
+            return send(200, { mode: 'exact', total: 10, offset, candidates: [] })
+          }
+          if (query === 'exact-cap') {
+            const count = offset === 4999 ? 1 : 11
+            return send(200, {
+              mode: 'exact',
+              total: 6000,
+              offset,
+              candidates: Array.from({ length: count }, (_, idx) => ({
+                entryId: `cap-${idx}`,
+                shortId: `m-cap${String(idx + 2).padStart(3, '2')}`,
+                title: `超页命中 ${idx + 1}`,
+                kind: 'entry',
+                isPinned: false,
+                bootMode: 'none',
+                disclosure: null,
+                snippet: `包含精确词 ${query} 的正文片段 ${idx + 1}`,
+                score: 1,
+                via: ['exact'],
+                cues: [],
+              })),
+            })
+          }
+          return send(200, {
+            mode: 'exact',
+            total: 25,
+            offset,
+            candidates: [
+              {
+                entryId: 'ex-1',
+                shortId: 'm-ex2345',
+                title: '精确命中规范',
+                kind: 'entry',
+                isPinned: true,
+                bootMode: 'index',
+                envs: ['mac'],
+                realms: ['work'],
+                projects: ['kioku'],
+                runtimes: [],
+                disclosure: null,
+                snippet: '命中片段 \x1b[31mexact-page\x1b[0m 细节',
+                score: 1,
+                via: ['exact'],
+                cues: [],
+              },
+              {
+                entryId: 'ex-2',
+                shortId: 'm-ex6789',
+                title: '第二条精确结果',
+                kind: 'entry',
+                isPinned: false,
+                bootMode: 'none',
+                envs: [],
+                realms: [],
+                projects: [],
+                runtimes: [],
+                disclosure: null,
+                snippet: '另一处 exact-page 引用',
+                score: 1,
+                via: ['exact'],
+                cues: [],
+              },
+            ],
+          })
+        }
         return send(200, {
           candidates: [
             {
@@ -165,6 +249,10 @@ beforeAll(async () => {
       }
 
       if (req.method === 'GET' && url.pathname === '/v1/boot') {
+        if (bootOverride) {
+          const custom = bootOverride()
+          return send(custom.status, custom.body)
+        }
         const project = url.searchParams.get('project')
         if (project === 'structured') {
           return send(200, {
@@ -248,6 +336,35 @@ beforeAll(async () => {
             omitted: [],
           })
         }
+        if (project === 'withlinks') {
+          return send(200, {
+            entries: [
+              {
+                shortId: 'm-234567',
+                title: '核心规范',
+                kind: 'entry',
+                bootMode: 'full',
+                content: '参见 [[m-lnk234]] 与 [[m-lnk567]]',
+              },
+            ],
+            episodes: [],
+            omitted: [],
+            linkedTitles: {
+              'm-lnk234': '关联架构\x1b[31m说明',
+              'm-lnk567': '部署检查清单',
+            },
+          })
+        }
+        if (project === 'linkedonly') {
+          return send(200, {
+            entries: [],
+            episodes: [],
+            omitted: [],
+            linkedTitles: {
+              'm-lnk888': '仅外链标题',
+            },
+          })
+        }
         return send(200, {
           entries: [
             {
@@ -319,6 +436,110 @@ beforeAll(async () => {
           }
           if (id === 'm-textonly') {
             return sendMcp(undefined, '纯文本回退记忆正文')
+          }
+          if (id === 'm-rich') {
+            return sendMcp({
+              entry: {
+                id: 'mem-rich',
+                shortId: 'm-rich22',
+                kind: 'entry',
+                title: '发布流程总览',
+                content: '参见 [[m-out222|发版前检查]]、[[m-out333|镜像构建]] 与 [[m-dead22]]',
+                disclosure: null,
+                isPinned: true,
+                bootMode: 'index',
+                envs: [],
+                realms: ['work'],
+                projects: ['kioku'],
+                runtimes: [],
+                topics: ['release'],
+                validTo: null,
+                version: 5,
+              },
+              outboundLinks: [
+                {
+                  shortId: 'm-out222',
+                  title: '核对清单',
+                  kind: 'entry',
+                  direction: 'outgoing',
+                  relation: '发版前检查',
+                },
+                {
+                  shortId: 'm-out333',
+                  title: '镜像构建',
+                  kind: 'entry',
+                  direction: 'outgoing',
+                  relation: '  镜像构建 ',
+                },
+              ],
+              backlinks: [
+                {
+                  shortId: 'm-in2222',
+                  title: '运维手册',
+                  kind: 'entry',
+                  direction: 'incoming',
+                  relation: '上线依赖',
+                },
+                {
+                  shortId: 'm-in3333',
+                  title: '团队公约',
+                  kind: 'entry',
+                  direction: 'incoming',
+                  relation: '发布流程总览',
+                },
+              ],
+              unresolvedLinks: ['m-dead22'],
+              credentialRefs: [],
+            })
+          }
+          if (id === 'm-none-mode') {
+            return sendMcp({
+              entry: {
+                id: 'mem-none',
+                shortId: 'm-none22',
+                kind: 'entry',
+                title: '按需排障记录',
+                content: '关联断链 [[m-dead33]]',
+                disclosure: null,
+                isPinned: false,
+                bootMode: 'none',
+                envs: [],
+                realms: [],
+                projects: [],
+                runtimes: [],
+                topics: [],
+                validTo: null,
+                version: 1,
+              },
+              outboundLinks: [],
+              backlinks: [],
+              unresolvedLinks: ['m-dead33'],
+              credentialRefs: [],
+            })
+          }
+          if (id === 'm-full-mode') {
+            return sendMcp({
+              entry: {
+                id: 'mem-full',
+                shortId: 'm-full22',
+                kind: 'entry',
+                title: '核心开发约束',
+                content: '保持测试通过',
+                disclosure: null,
+                isPinned: true,
+                bootMode: 'full',
+                envs: [],
+                realms: [],
+                projects: [],
+                runtimes: [],
+                topics: [],
+                validTo: null,
+                version: 2,
+              },
+              outboundLinks: [],
+              backlinks: [],
+              credentialRefs: [],
+            })
           }
           return sendMcpError(404, '记忆不存在或无权读取')
         }
@@ -466,7 +687,28 @@ beforeAll(async () => {
         }
 
         if (toolName === 'kioku_delete') {
-          return sendMcp({ deleted: true, id: String(args.id ?? '') })
+          const id = String(args.id ?? '')
+          if (id === 'm-linked') {
+            return sendMcp({
+              deleted: true,
+              id,
+              affectedBacklinks: [
+                { shortId: 'm-ref222', title: '引用方\n标题' },
+                { shortId: 'm-ref333', title: '第二引用方' },
+              ],
+            })
+          }
+          if (id === 'm-many-links') {
+            return sendMcp({
+              deleted: true,
+              id,
+              affectedBacklinks: Array.from({ length: 22 }, (_, i) => ({
+                shortId: `m-r${String(i + 2).padStart(5, '2')}`,
+                title: `关联项 ${i + 1}`,
+              })),
+            })
+          }
+          return sendMcp({ deleted: true, id })
         }
 
         return sendMcpError(400, `未知工具 ${String(toolName)}`)
@@ -486,6 +728,9 @@ let env: Env
 
 beforeEach(() => {
   lastRequests = []
+  healthOverride = null
+  recallOverride = null
+  bootOverride = null
   dir = mkdtempSync(join(tmpdir(), 'kioku-mem-'))
   env = {
     HOME: dir,
@@ -1136,5 +1381,447 @@ describe('日常记忆读写命令（search / get / ls / add / edit / delete / b
     })
     expect(code).toBe(0)
     expect(out.read()).toContain('写入 1 条')
+  })
+
+  it('search --exact / --mode exact 与 --offset：不展示相关度分，渲染摘录、命中总数与分页上限提示', async () => {
+    const exactOut = captureOut()
+    expect(
+      await searchCommand(['exact-page', '--exact', '--offset', '10', '--limit', '2'], {
+        env,
+        out: exactOut.stream,
+      }),
+    ).toBe(0)
+    const exactText = exactOut.read()
+    expect(exactText).toContain('精确检索：exact-page（第 11–12 / 共 25 条）')
+    expect(exactText).toContain('11. 精确命中规范')
+    expect(exactText).toContain('正式记忆 · 目录常驻')
+    expect(exactText).not.toContain('相关度')
+    expect(exactText).toContain('摘录：命中片段 exact-page 细节')
+    expect(exactText).not.toContain('\x1b[31m')
+    expect(exactText).toContain('命中 精确')
+    expect(exactText).toContain('还有 13 条匹配，可传 --offset 12 查看下一页')
+    expect(lastRequests.at(-1)?.body).toEqual({
+      query: 'exact-page',
+      mode: 'exact',
+      limit: 2,
+      offset: 10,
+    })
+
+    // 下一页刚好等于 5000 时仍提示 --offset 5000
+    const capOkOut = captureOut()
+    expect(
+      await searchCommand(['exact-cap', '--mode', 'exact', '--offset', '4999'], {
+        env,
+        out: capOkOut.stream,
+      }),
+    ).toBe(0)
+    expect(capOkOut.read()).toContain('--offset 5000')
+
+    // 下一页超出 5000 上限时不再建议 --offset，改为提示收窄检索词
+    const capExceededOut = captureOut()
+    expect(
+      await searchCommand(['exact-cap', '--mode=exact', '--offset=4990'], {
+        env,
+        out: capExceededOut.stream,
+      }),
+    ).toBe(0)
+    const capText = capExceededOut.read()
+    expect(capText).toContain('已达分页上限（5000）')
+    expect(capText).toContain('请收窄检索词')
+    expect(capText).not.toContain('--offset 5001')
+
+    // 偏移越界时展示越界说明
+    const oorOut = captureOut()
+    expect(
+      await searchCommand(['exact-oor', '--exact', '--offset', '20'], { env, out: oorOut.stream }),
+    ).toBe(0)
+    expect(oorOut.read()).toContain('精确匹配共 10 条，当前偏移 --offset 20 已超出结果范围')
+
+    // --json 保留 mode / total / offset / snippet / bootMode
+    const exactJsonOut = captureOut()
+    expect(
+      await searchCommand(['exact-page', '--exact', '--offset', '10', '--json'], {
+        env,
+        out: exactJsonOut.stream,
+      }),
+    ).toBe(0)
+    const exactParsed = JSON.parse(exactJsonOut.read()) as {
+      mode: string
+      total: number
+      offset: number
+      candidates: Array<{ snippet: string; bootMode: string }>
+    }
+    expect(exactParsed.mode).toBe('exact')
+    expect(exactParsed.total).toBe(25)
+    expect(exactParsed.offset).toBe(10)
+    expect(exactParsed.candidates[0].bootMode).toBe('index')
+    expect(exactParsed.candidates[0].snippet).toContain('exact-page')
+
+    // 参数校验：hybrid / 默认模式拒绝 --offset，范围外偏移拒绝，--exact 与 --mode hybrid 冲突
+    expect(() => parseSearchArgs(['foo', '--offset', '0'], 'zh-CN')).toThrow(UsageError)
+    expect(() => parseSearchArgs(['foo', '--mode', 'hybrid', '--offset', '10'], 'en')).toThrow(
+      '--offset is only supported in exact mode',
+    )
+    expect(() => parseSearchArgs(['foo', '--exact', '--offset', '5001'], 'zh-CN')).toThrow(
+      UsageError,
+    )
+    expect(() => parseSearchArgs(['foo', '--exact', '--offset', '-1'], 'zh-CN')).toThrow(UsageError)
+    expect(() => parseSearchArgs(['foo', '--exact', '--mode', 'hybrid'], 'zh-CN')).toThrow(
+      UsageError,
+    )
+    expect(() => parseSearchArgs(['foo', '--mode', 'fuzzy'], 'zh-CN')).toThrow(UsageError)
+
+    // --replace=foo / --insert-under=Heading 给出清晰的参数用法提示且不回显等号后值
+    const eqSecret = 'InlinePatchSecret_555'
+    try {
+      parseEditArgs(['m-234567', `--replace=${eqSecret}`], 'zh-CN')
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UsageError)
+      expect((err as Error).message).toContain('--replace 后面须依次传入原文本与替换文本')
+      expect((err as Error).message).not.toContain(eqSecret)
+    }
+    try {
+      parseEditArgs(['m-234567', `--insert-under=${eqSecret}`], 'zh-CN')
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UsageError)
+      expect((err as Error).message).toContain('--insert-under 后面须依次传入二级小节标题')
+      expect((err as Error).message).not.toContain(eqSecret)
+    }
+
+    // 未知选项带 = 不回显密文
+    const secret = 'SearchSecret_9876'
+    expect(() => parseSearchArgs(['foo', `--token=${secret}`], 'zh-CN')).toThrow(
+      '不认识的选项 --token',
+    )
+    try {
+      parseSearchArgs(['foo', `--token=${secret}`], 'zh-CN')
+    } catch (err) {
+      expect((err as Error).message).not.toContain(secret)
+    }
+  })
+
+  it('edit：支持单块与多块原子补丁、显式 new_text="" 删行、--change-summary 与三态 --boot-mode', async () => {
+    // 单块 --replace（含显式空串删行，绝不传 text）
+    const delByReplaceOut = captureOut()
+    expect(
+      await editCommand(
+        ['m-234567', '--replace', '过时规则行', '', '--change-summary', '移除过时规则'],
+        { env, out: delByReplaceOut.stream },
+      ),
+    ).toBe(0)
+    const replaceReq = lastRequests.at(-1)
+    expect(replaceReq?.tool).toBe('kioku_update')
+    expect(replaceReq?.args).toEqual({
+      id: 'm-234567',
+      patch: { kind: 'replace', old_text: '过时规则行', new_text: '' },
+      change_summary: '移除过时规则',
+    })
+    expect(Object.hasOwn(replaceReq?.args?.patch as object, 'text')).toBe(false)
+
+    // 单块 --delete-text（显式 new_text: ""，绝不传 text）
+    const delTextOut = captureOut()
+    expect(
+      await editCommand(['m-234567', '--delete-text', '废弃配置项'], {
+        env,
+        out: delTextOut.stream,
+      }),
+    ).toBe(0)
+    const delTextReq = lastRequests.at(-1)
+    expect(delTextReq?.args).toEqual({
+      id: 'm-234567',
+      patch: { kind: 'replace', old_text: '废弃配置项', new_text: '' },
+    })
+    expect(Object.hasOwn(delTextReq?.args?.patch as object, 'text')).toBe(false)
+
+    // 多块原子 patches 按顺序保留，并同步发送 --boot-mode 与 --change-summary
+    const multiOut = captureOut()
+    expect(
+      await editCommand(
+        [
+          'm-234567',
+          '--replace',
+          '旧主机',
+          '新主机',
+          '--delete-text',
+          '待删旧行',
+          '--insert-under',
+          '配置',
+          '- 端口 5432',
+          '--append',
+          '- 补充约定',
+          '--boot-mode',
+          'index',
+          '--change-summary',
+          '多处精简更新',
+        ],
+        { env, out: multiOut.stream },
+      ),
+    ).toBe(0)
+    const multiReq = lastRequests.at(-1)
+    expect(multiReq?.args).toEqual({
+      id: 'm-234567',
+      patches: [
+        { kind: 'replace', old_text: '旧主机', new_text: '新主机' },
+        { kind: 'replace', old_text: '待删旧行', new_text: '' },
+        { kind: 'insert_under_heading', heading: '配置', text: '- 端口 5432' },
+        { kind: 'append', text: '- 补充约定' },
+      ],
+      boot_mode: 'index',
+      change_summary: '多处精简更新',
+    })
+    expect(Object.hasOwn((multiReq?.args?.patches as object[])[1], 'text')).toBe(false)
+
+    // 兼容 --pin / --unpin 别名
+    expect(parseEditArgs(['m-234567', '--pin']).isPinned).toBe(true)
+    expect(parseEditArgs(['m-234567', '--unpin']).isPinned).toBe(false)
+    expect(parseEditArgs(['m-234567', '--boot-mode=full']).bootMode).toBe('full')
+
+    // 校验：互斥、数量上限 10、空值、非法 boot-mode 与 change-summary
+    expect(() => parseEditArgs(['m-234567', '--content', '正文', '--append', '追加'])).toThrow(
+      UsageError,
+    )
+    expect(() => parseEditArgs(['m-234567', '--stdin', '--delete-text', '旧'])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--boot-mode', 'index', '--pinned'])).toThrow(
+      UsageError,
+    )
+    expect(() => parseEditArgs(['m-234567', '--unpinned', '--boot-mode', 'none'])).toThrow(
+      UsageError,
+    )
+    expect(() => parseEditArgs(['m-234567', '--boot-mode', 'invalid'])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--replace', 'only-old'])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--replace', '   ', 'new'])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--replace', 'old', '   '])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--delete-text', ''])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--insert-under', '只有标题'])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--append', '   '])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--change-summary', '   '])).toThrow(UsageError)
+    expect(() => parseEditArgs(['m-234567', '--change-summary', 'a'.repeat(301)])).toThrow(
+      UsageError,
+    )
+    expect(() => parseEditArgs(['m-234567', '--change-summary', '含 {{cred:gh-token}}'])).toThrow(
+      UsageError,
+    )
+
+    const elevenPatches = Array.from({ length: 11 }, (_, i) => ['--append', `行 ${i}`]).flat()
+    expect(() => parseEditArgs(['m-234567', ...elevenPatches], 'zh-CN')).toThrow(
+      '单次最多传入 10 处局部补丁',
+    )
+
+    // --replace=foo / --insert-under=Heading 给出清晰的参数用法提示且不回显等号后值
+    const eqSecret = 'InlinePatchSecret_555'
+    try {
+      parseEditArgs(['m-234567', `--replace=${eqSecret}`], 'zh-CN')
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UsageError)
+      expect((err as Error).message).toContain('--replace 后面须依次传入原文本与替换文本')
+      expect((err as Error).message).not.toContain(eqSecret)
+    }
+    try {
+      parseEditArgs(['m-234567', `--insert-under=${eqSecret}`], 'zh-CN')
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UsageError)
+      expect((err as Error).message).toContain('--insert-under 后面须依次传入二级小节标题')
+      expect((err as Error).message).not.toContain(eqSecret)
+    }
+
+    // 未知选项带 = 不回显密文
+    const secret = 'EditSecret_7777'
+    try {
+      parseEditArgs(['m-234567', `--secret=${secret}`], 'zh-CN')
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UsageError)
+      expect((err as Error).message).toBe('不认识的选项 --secret')
+      expect((err as Error).message).not.toContain(secret)
+    }
+
+    // main 分发时 --replace 的两个参数含 -h / --lang 不误触发帮助或全局语言
+    const mainOut = captureOut()
+    const mainErr = captureOut()
+    const code = await main(
+      ['edit', 'm-234567', '--replace', '--help', '-h', '--change-summary', '-h'],
+      {
+        env: { ...env, KIOKU_SERVER_URL: base, KIOKU_API_KEY: KEY },
+        out: mainOut.stream,
+        err: mainErr.stream,
+      },
+    )
+    expect(code).toBe(0)
+    expect(lastRequests.at(-1)?.args).toEqual({
+      id: 'm-234567',
+      patch: { kind: 'replace', old_text: '--help', new_text: '-h' },
+      change_summary: '-h',
+    })
+  })
+
+  it('get / delete / boot：渲染三态 bootMode、去重关系说明、断链警告、反链风险、boot 新参数与外链标题', async () => {
+    // get：目录常驻 + 出/反链关系消重 + 未解析断链警告
+    const richGetOut = captureOut()
+    expect(await getCommand(['m-rich'], { env, out: richGetOut.stream })).toBe(0)
+    const richText = richGetOut.read()
+    expect(richText).toContain('正式记忆 · 目录常驻')
+    expect(richText).toContain('→ m-out222  核对清单（发版前检查）')
+    expect(richText).toContain('→ m-out333  镜像构建')
+    expect(richText).not.toContain('镜像构建（镜像构建）')
+    expect(richText).toContain('← m-in2222  运维手册（上线依赖）')
+    expect(richText).toContain('← m-in3333  团队公约')
+    expect(richText).not.toContain('团队公约（发布流程总览）')
+    expect(richText).toContain('未解析断链：[[m-dead22]]')
+
+    // get：按需召回（bootMode: none）且仅有断链时仍渲染双链区块
+    const noneGetOut = captureOut()
+    expect(await getCommand(['m-none-mode'], { env, out: noneGetOut.stream })).toBe(0)
+    const noneText = noneGetOut.read()
+    expect(noneText).toContain('正式记忆 · 按需召回')
+    expect(noneText).toContain('未解析断链：[[m-dead33]]')
+
+    // get：全文常驻（bootMode: full）
+    const fullGetOut = captureOut()
+    expect(await getCommand(['m-full-mode'], { env, out: fullGetOut.stream })).toBe(0)
+    expect(fullGetOut.read()).toContain('正式记忆 · 全文常驻')
+
+    // delete：有 affectedBacklinks 时列出受影响反链并提示断链风险，超 20 条展示省略提示
+    const delLinkedOut = captureOut()
+    expect(await deleteCommand(['m-linked', '--yes'], { env, out: delLinkedOut.stream })).toBe(0)
+    const delLinkedText = delLinkedOut.read()
+    expect(delLinkedText).toContain('已删除记忆  m-linked')
+    expect(delLinkedText).toContain('以下 2 条记忆仍引用该记忆，删除后将形成断链')
+    expect(delLinkedText).toContain('- m-ref222  引用方 标题')
+    expect(delLinkedText).toContain('- m-ref333  第二引用方')
+
+    const delManyOut = captureOut()
+    expect(await deleteCommand(['m-many-links', '--yes'], { env, out: delManyOut.stream })).toBe(0)
+    expect(delManyOut.read()).toContain('其余 2 条已省略')
+
+    const delLinkedJsonOut = captureOut()
+    expect(await deleteCommand(['m-linked', '--json'], { env, out: delLinkedJsonOut.stream })).toBe(
+      0,
+    )
+    const delParsed = JSON.parse(delLinkedJsonOut.read()) as {
+      affectedBacklinks: Array<{ shortId: string }>
+    }
+    expect(delParsed.affectedBacklinks).toHaveLength(2)
+
+    // boot：支持 --budget / --episode-limit / --env / --realm / --runtime / --device-key 与 linkedTitles 区块
+    const bootLinksOut = captureOut()
+    expect(
+      await bootCommand(
+        [
+          '--project',
+          'withlinks',
+          '--env',
+          'mac',
+          '--realm',
+          'work',
+          '--runtime',
+          'codex',
+          '--device-key',
+          'mac-studio',
+          '--budget',
+          '8000',
+          '--episode-limit',
+          '4',
+        ],
+        { env, out: bootLinksOut.stream },
+      ),
+    ).toBe(0)
+    const bootUrl = lastRequests.at(-1)?.url ?? ''
+    const parsedUrl = new URL(bootUrl, 'http://127.0.0.1')
+    expect(parsedUrl.pathname).toBe('/v1/boot')
+    expect(parsedUrl.searchParams.get('project')).toBe('withlinks')
+    expect(parsedUrl.searchParams.get('env')).toBe('mac')
+    expect(parsedUrl.searchParams.get('realm')).toBe('work')
+    expect(parsedUrl.searchParams.get('runtime')).toBe('codex')
+    expect(parsedUrl.searchParams.get('deviceKey')).toBe('mac-studio')
+    expect(parsedUrl.searchParams.get('budget')).toBe('8000')
+    expect(parsedUrl.searchParams.get('episodeLimit')).toBe('4')
+
+    const bootLinksText = bootLinksOut.read()
+    expect(bootLinksText).toContain('引用的关联记忆（2）')
+    expect(bootLinksText).toContain('m-lnk234')
+    expect(bootLinksText).toContain('关联架构 [31m说明')
+    expect(bootLinksText).not.toContain('\x1b[31m')
+    expect(bootLinksText).toContain('m-lnk567')
+    expect(bootLinksText).toContain('部署检查清单')
+
+    // 仅有 linkedTitles 时仍非空渲染
+    const bootLinkedOnlyOut = captureOut()
+    expect(
+      await bootCommand(['--project', 'linkedonly'], { env, out: bootLinkedOnlyOut.stream }),
+    ).toBe(0)
+    expect(bootLinkedOnlyOut.read()).toContain('启动加载预览 · 引用的关联记忆（1）')
+    expect(bootLinkedOnlyOut.read()).toContain('仅外链标题')
+
+    // boot 参数范围校验与未知选项防回显
+    expect(() => parseBootArgs(['--budget', '999'])).toThrow(UsageError)
+    expect(() => parseBootArgs(['--budget', '20001'])).toThrow(UsageError)
+    expect(() => parseBootArgs(['--budget', 'abc'])).toThrow(UsageError)
+    expect(() => parseBootArgs(['--episode-limit', '11'])).toThrow(UsageError)
+    expect(() => parseBootArgs(['--episode-limit', '-1'])).toThrow(UsageError)
+    expect(() => parseBootArgs(['--device-key', '   '])).toThrow(UsageError)
+    expect(() => parseBootArgs(['--device-key', 'a'.repeat(129)])).toThrow(UsageError)
+    expect(parseBootArgs(['--budget=1000', '--episode-limit=0'])).toMatchObject({
+      budget: 1000,
+      episodeLimit: 0,
+    })
+
+    for (const fn of [
+      () => parseGetArgs(['m-123456', '--secret=SecretGet_1']),
+      () => parseDeleteArgs(['m-123456', '--secret=SecretDel_1']),
+      () => parseBootArgs(['--secret=SecretBoot_1']),
+    ]) {
+      try {
+        fn()
+        expect.unreachable()
+      } catch (err) {
+        expect(err).toBeInstanceOf(UsageError)
+        expect((err as Error).message).toBe('不认识的选项 --secret')
+      }
+    }
+
+    // boot 位于 -- 之后的额外参数含 = 时不回显等号后密文
+    try {
+      parseBootArgs(['--', '--secret=BootExtraSecret_99'], 'zh-CN')
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UsageError)
+      expect((err as Error).message).toBe('多余的参数 --secret')
+      expect((err as Error).message).not.toContain('BootExtraSecret_99')
+    }
+  })
+
+  it('search 与 boot 遇到服务端 503 + database: failed 时透传数据库诊断失败提示', async () => {
+    healthOverride = () => ({
+      status: 503,
+      body: { status: 'unavailable', api: 3, version: '1.1.0', database: 'failed' },
+    })
+    recallOverride = () => ({
+      status: 503,
+      body: { code: 'database_unavailable', error: 'database unavailable' },
+    })
+    bootOverride = () => ({
+      status: 503,
+      body: { code: 'database_unavailable', error: 'database unavailable' },
+    })
+
+    const searchErr = await searchCommand(['query'], {
+      env: { ...env, KIOKU_LANG: 'zh-CN' },
+      out: captureOut().stream,
+    }).catch((err: unknown) => err)
+    expect(searchErr).toBeInstanceOf(ServerMismatch)
+    expect((searchErr as ServerMismatch).probe.database).toBe('failed')
+    expect((searchErr as Error).message).toContain('数据库检查未通过')
+
+    const bootErr = await bootCommand([], {
+      env: { ...env, KIOKU_LANG: 'en' },
+      out: captureOut().stream,
+    }).catch((err: unknown) => err)
+    expect(bootErr).toBeInstanceOf(ServerMismatch)
+    expect((bootErr as ServerMismatch).probe.database).toBe('failed')
+    expect((bootErr as Error).message).toContain('database check failed')
   })
 })

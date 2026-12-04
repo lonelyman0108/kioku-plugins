@@ -414,6 +414,36 @@ describe('全局 --lang / --locale 标志与主入口分发', () => {
       flag: 'en-US',
       argv: ['--help'],
     })
+    expect(
+      extractGlobalLangFlag([
+        'edit',
+        'm-234567',
+        '--replace',
+        '--lang',
+        '--locale',
+        '--lang',
+        'en',
+      ]),
+    ).toEqual({
+      ok: true,
+      flag: 'en',
+      argv: ['edit', 'm-234567', '--replace', '--lang', '--locale'],
+    })
+    expect(
+      extractGlobalLangFlag([
+        'boot',
+        '--device-key',
+        '--lang',
+        '--budget',
+        '6000',
+        '--lang',
+        'zh-TW',
+      ]),
+    ).toEqual({
+      ok: true,
+      flag: 'zh-TW',
+      argv: ['boot', '--device-key', '--lang', '--budget', '6000'],
+    })
   })
 
   it('extractGlobalLangFlag 遇到缺值或非法语言代码时返回结构化错误', () => {

@@ -298,7 +298,7 @@ describe('几个平台一起的浏览器授权', () => {
     )
   })
 
-  it('确认页上没选的算跳过，拒绝的带原因，服务端没提到的也算跳过', async () => {
+  it('确认页上没选的算跳过，服务端没提到的也算跳过，未申请的平台不收', async () => {
     mkdirSync(join(dir, 'home', '.openclaw'))
     answers = [
       {
@@ -308,47 +308,46 @@ describe('几个平台一起的浏览器授权', () => {
           keys: [
             { runtimeFamily: 'pi', status: 'issued', key: 'key-pi', client: client('pi') },
             { runtimeFamily: 'dsh', status: 'skipped' },
-            { runtimeFamily: 'codex', status: 'denied', reason: '客户端\n不可用' },
             // 没申请的不收
             { runtimeFamily: 'hermes', status: 'issued', key: 'key-hermes' },
           ],
         },
       },
     ]
-    const { results } = await connect(['pi', 'dsh', 'codex', 'openclaw'])
+    const { results } = await connect(['pi', 'dsh', 'openclaw'])
     expect(results).toEqual([
       { id: 'pi', status: 'connected', client: client('pi') },
       { id: 'dsh', status: 'skipped', reason: '确认页上没有勾选' },
-      { id: 'codex', status: 'denied', reason: '客户端 不可用' },
       { id: 'openclaw', status: 'skipped', reason: '确认页上没有勾选' },
     ])
     expect(await readProfile('dsh', env)).toBeNull()
     expect(existsSync(join(dir, 'hermes', '.env'))).toBe(false)
   })
 
-  it('确认了却一个都没签发（例如确认人已停用）：每个平台都是被拒绝，不算接上', async () => {
-    const reason = '账号已停用或无权签发'
+  it('确认了却一个都没签发（全部跳过）：每个平台都是跳过，不算接上', async () => {
     answers = [
       {
         status: 200,
         body: {
           status: 'approved',
           keys: [
-            { runtimeFamily: 'pi', status: 'denied', reason },
-            { runtimeFamily: 'dsh', status: 'denied', reason },
+            { runtimeFamily: 'pi', status: 'skipped' },
+            { runtimeFamily: 'dsh', status: 'skipped' },
           ],
         },
       },
     ]
     const { results, text } = await connect(['pi', 'dsh'])
     expect(results).toEqual([
-      { id: 'pi', status: 'denied', reason },
-      { id: 'dsh', status: 'denied', reason },
+      { id: 'pi', status: 'skipped', reason: '确认页上没有勾选' },
+      { id: 'dsh', status: 'skipped', reason: '确认页上没有勾选' },
     ])
     expect(text).toContain('✗ 已确认，但没有签发访问密钥')
     expect(text).not.toContain('✓ 已确认')
     expect(await readProfile('pi', env)).toBeNull()
-    expect(resultsText(results)).toBe(`被拒绝：pi（${reason}）、DeepSeek Harness（${reason}）`)
+    expect(resultsText(results)).toBe(
+      '跳过：pi（确认页上没有勾选）、DeepSeek Harness（确认页上没有勾选）',
+    )
   })
 
   it('机器名去掉 .local 这类后缀与控制字符', () => {
@@ -895,7 +894,7 @@ describe('向导', () => {
   })
 
   it('一个平台都没接上时结果里写明', async () => {
-    const reason = '账号已停用或无权签发'
+    const reason = '申请被拒绝，未签发访问密钥'
     const ui = fakeUi(['connect', ['pi'], true, 'exit'])
     await wizard({
       ui,
@@ -905,12 +904,12 @@ describe('向导', () => {
       deps: {
         defaultServerUrl: async () => base,
         scan: async () => state('none'),
-        connectPlatforms: async () => [{ id: 'pi', status: 'denied', reason }],
+        connectPlatforms: async () => [{ id: 'pi', status: 'failed', reason }],
         pluginSteps: vi.fn(async () => ''),
       },
     })
     expect(ui.shown.find((item) => item.title === '结果').text).toBe(
-      `一个平台都没有接上\n被拒绝：pi（${reason}）`,
+      `一个平台都没有接上\n失败：pi（${reason}）`,
     )
   })
 

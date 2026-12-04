@@ -76,6 +76,7 @@ Show Kioku server health and local client connection, plugin, and native-memory 
   'commands.status.allRealms': 'all realms',
   'commands.status.realms': 'realms {realms}',
   'commands.status.generalOnly': 'general memories only',
+  'commands.status.pendingDreamCount': 'pending suggestions: {count}',
   'commands.status.configOnlyTag': '{name} (config only)',
   'commands.status.uninstalledSummary': 'Not detected ({count}): {names}',
   'commands.status.boxTitle': 'Kioku Status',
@@ -210,6 +211,10 @@ Run and manage a local Kioku server with Docker Compose (listens on 127.0.0.1:{p
   'commands.memory.via.semantic': 'semantic',
   'commands.memory.via.fulltext': 'fulltext',
   'commands.memory.via.link': 'link',
+  'commands.memory.via.exact': 'exact',
+  'commands.memory.bootMode.none': 'On-demand',
+  'commands.memory.bootMode.index': 'Index pinned',
+  'commands.memory.bootMode.full': 'Full pinned',
   'commands.memory.missingTopic': '--topic requires a topic tag',
   'commands.memory.invalidTopic': 'Invalid topic tag: {value}',
   'commands.memory.missingSceneTag': '{flag} requires a tag value',
@@ -236,6 +241,9 @@ Run and manage a local Kioku server with Docker Compose (listens on 127.0.0.1:{p
   'commands.memory.sceneInline.runtime': 'client {values}',
   'commands.memory.pinned': 'Pinned',
   'commands.memory.card.pinnedPart': ' · Pinned',
+  'commands.memory.card.bootModeFullPart': ' · Full pinned',
+  'commands.memory.card.bootModeIndexPart': ' · Index pinned',
+  'commands.memory.card.bootModeNonePart': ' · On-demand',
   'commands.memory.card.metaLine':
     'Short ID: {shortId} · Type: {kind}{pinnedPart} · Version: v{version}',
   'commands.memory.card.projects': 'Projects: {values}',
@@ -250,26 +258,41 @@ Run and manage a local Kioku server with Docker Compose (listens on 127.0.0.1:{p
   'commands.memory.card.sectionProps': 'Properties',
   'commands.memory.card.sectionBody': 'Content',
   'commands.memory.card.sectionLinks': 'Links',
+  'commands.memory.card.linkRelation': ' ({relation})',
+  'commands.memory.card.unresolvedLink':
+    'Unresolved link: [[{shortId}]] (target missing, deleted, or out of scope)',
   'commands.memory.card.sectionCredRefs': 'Credential Refs',
   'commands.memory.card.credAvailable': 'available',
   'commands.memory.card.credUnavailable': 'unavailable',
   'commands.memory.card.untitled': 'Untitled memory',
 
-  'commands.memory.search.usage': `Usage: kioku search <query> [--env <env>] [--realm <realm>] [--project <project>]
+  'commands.memory.search.usage': `Usage: kioku search <query> [--exact | --mode <hybrid|exact>] [--offset <0..5000>]
+                    [--env <env>] [--realm <realm>] [--project <project>]
                     [--runtime <client>] [--limit <count>] [--platform <platform>] [--json]
 
-Recall relevant memories from Kioku (combining semantic, full-text, scene affinity, and links).
+Recall relevant memories from Kioku (default hybrid combines semantic, full-text, scene affinity,
+and links; exact runs deterministic literal substring search with pagination).
 In an interactive terminal, select a result to view its full content.
 
   <query>                Keywords or question to search for
-  --env <env>            Boost ranking for an environment (e.g. mac, linux, win)
-  --realm <realm>        Boost ranking for a realm (e.g. work, personal)
-  --project <project>    Boost ranking for a project
-  --runtime <client>     Boost ranking for a client
+  --exact                Exact literal match mode (equivalent to --mode exact)
+  --mode <hybrid|exact>  Search mode: hybrid (default) or exact (literal substring match)
+  --offset <0..5000>     Pagination offset (only supported in exact mode)
+  --env <env>            Environment focus (hybrid) or exact tag filter (exact)
+  --realm <realm>        Realm focus (hybrid) or exact tag filter (exact)
+  --project <project>    Project focus (hybrid) or exact tag filter (exact)
+  --runtime <client>     Client focus (hybrid) or exact tag filter (exact)
   --limit <count>        Maximum candidates to return (1 to 50; defaults to server setting)
   --platform <platform>  Use a specific configured client identity (auto-detected by default)
   --json                 Output candidates as JSON
 `,
+  'commands.memory.search.missingMode': '--mode requires a search mode (hybrid or exact)',
+  'commands.memory.search.invalidMode': '--mode accepts only hybrid or exact',
+  'commands.memory.search.exactModeConflict': '--exact cannot be combined with --mode hybrid',
+  'commands.memory.search.missingOffset': '--offset requires an integer offset',
+  'commands.memory.search.invalidOffset': '--offset must be an integer between 0 and {max}',
+  'commands.memory.search.offsetRequiresExact':
+    '--offset is only supported in exact mode; pass --exact or --mode exact',
   'commands.memory.search.missingEnv': '--env requires an environment tag',
   'commands.memory.search.missingRealm': '--realm requires a realm tag',
   'commands.memory.search.missingProject': '--project requires a project tag',
@@ -283,15 +306,25 @@ In an interactive terminal, select a result to view its full content.
   'commands.memory.search.promptPlaceholder': 'Enter keywords or a question',
   'commands.memory.search.emptyQueryValidation': 'Search query cannot be empty',
   'commands.memory.search.emptyBoxTitle': 'Search: {query}',
+  'commands.memory.search.exactEmptyBoxTitle': 'Exact Search: {query}',
   'commands.memory.search.noMatches': 'No matching memories found',
+  'commands.memory.search.exactOutOfRange':
+    'Exact search matched {total} total; --offset {offset} is past the end of results',
   'commands.memory.search.metaScore': '{kind}{pinnedPart} · score {score}',
+  'commands.memory.search.metaExact': '{kind}{pinnedPart}',
+  'commands.memory.search.snippetLine': 'Snippet: {snippet}',
   'commands.memory.search.disclosureLine': 'Trigger scenario: {value}',
   'commands.memory.search.viaNote': ' · via {via}',
   'commands.memory.search.shortIdLine': 'Short ID: {shortId}{viaNote}',
   'commands.memory.search.sceneLine': 'Scene: {scene}',
   'commands.memory.search.cuesLine': 'Cues: {cues}',
   'commands.memory.search.boxTitle': 'Search: {query} ({count})',
+  'commands.memory.search.exactBoxTitle': 'Exact Search: {query} ({start}-{end} of {total})',
   'commands.memory.search.sectionCandidates': 'Candidates ({count})',
+  'commands.memory.search.exactMoreHint':
+    '{remaining} more matches available; pass --offset {nextOffset} for the next page',
+  'commands.memory.search.exactOffsetCapHint':
+    '{remaining} more matches remain beyond the offset limit ({max}); narrow the query or add scene filters',
   'commands.memory.search.selectPrompt': 'Select a memory to view full content',
   'commands.memory.search.exitView': 'Exit viewer',
 
@@ -371,37 +404,71 @@ Create a new memory (body can be passed via --content, piped from stdin, or comp
   'commands.memory.add.created': 'Created memory  {label}',
   'commands.memory.add.createdWithId': 'Created memory  {label} ({shortId})',
 
-  'commands.memory.edit.usage': `Usage: kioku edit <short-id-or-title> [--title <title>] [--content <text> | --stdin]
-                  [--topic <tag>...] [--env <env>...] [--realm <realm>...]
-                  [--project <project>...] [--runtime <client>...]
-                  [--pinned | --unpinned] [--disclosure <text|clear>]
-                  [--valid-to <time|clear>] [--expected-version <num>]
-                  [--platform <platform>] [--json]
+  'commands.memory.edit.usage': `Usage: kioku edit <short-id-or-title> [--title <title>]
+                  [--content <text> | --stdin | --replace <old> <new>... | --delete-text <old>...
+                    | --insert-under <heading> <text>... | --append <text>...]
+                  [--change-summary <text>] [--topic <tag>...] [--env <env>...]
+                  [--realm <realm>...] [--project <project>...] [--runtime <client>...]
+                  [--boot-mode <none|index|full> | --pinned | --unpinned]
+                  [--disclosure <text|clear>] [--valid-to <time|clear>]
+                  [--expected-version <num>] [--platform <platform>] [--json]
 
-Update a memory's title, content, scene tags, pinned status, or expiration.
+Update a memory's title, content (full replacement or atomic local patches), scene tags,
+boot loading mode, or expiration.
 
-  <short-id-or-title>       For example m-234567 or a memory title
-  --title <title>           Update title
-  --content <text>          Update content
-  --stdin                   Read new content from piped stdin
-  --topic <tag>             Replace topic tags (repeatable or comma-separated; pass clear to empty)
-  --env <env>               Replace env/host tags (repeatable or comma-separated; pass clear to empty)
-  --realm <realm>           Replace realm tags (repeatable or comma-separated; pass clear to empty)
-  --project <project>       Replace project tags (repeatable or comma-separated; pass clear to empty)
-  --runtime <client>        Replace client tags (repeatable or comma-separated; pass clear to empty)
-  --pinned / --unpinned     Enable or disable pinned boot loading
-  --disclosure <text>       Update trigger scenario; pass clear to empty
-  --valid-to <time>         Update expiration (ISO 8601); pass clear for no expiration
-  --expected-version <num>  Optimistic lock version number
-  --platform <platform>     Use a specific configured client identity
-  --json                    Output updated memory as JSON
+  <short-id-or-title>           For example m-234567 or a memory title
+  --title <title>               Update title
+  --content <text>              Replace full content (mutually exclusive with --stdin and local patches)
+  --stdin                       Read full content from piped stdin (mutually exclusive with --content and local patches)
+  --replace <old> <new>         Replace a unique snippet (repeatable, up to 10 atomic patches; pass "" as <new> to delete)
+  --delete-text <old>           Delete a unique snippet (repeatable, counted toward the 10-patch limit)
+  --insert-under <heading> <text>
+                                Insert text at the end of a level-2 section (repeatable)
+  --append <text>               Append text at the end of content (repeatable)
+  --change-summary <text>       Record what changed and why (single line in version history)
+  --topic <tag>                 Replace topic tags (repeatable or comma-separated; pass clear to empty)
+  --env <env>                   Replace env/host tags (repeatable or comma-separated; pass clear to empty)
+  --realm <realm>               Replace realm tags (repeatable or comma-separated; pass clear to empty)
+  --project <project>           Replace project tags (repeatable or comma-separated; pass clear to empty)
+  --runtime <client>            Replace client tags (repeatable or comma-separated; pass clear to empty)
+  --boot-mode <mode>            Boot loading mode: none (on-demand), index (index pinned), or full (full pinned)
+  --pinned / --unpinned         Legacy alias for --boot-mode full / none (mutually exclusive with --boot-mode)
+  --disclosure <text>           Update trigger scenario; pass clear to empty
+  --valid-to <time>             Update expiration (ISO 8601); pass clear for no expiration
+  --expected-version <num>      Optimistic lock version number
+  --platform <platform>         Use a specific configured client identity
+  --json                        Output updated memory as JSON
 `,
   'commands.memory.edit.pinnedConflict': '--pinned and --unpinned cannot be combined',
+  'commands.memory.edit.bootModePinnedConflict':
+    '--boot-mode cannot be combined with --pinned or --unpinned',
+  'commands.memory.edit.invalidBootMode': '--boot-mode accepts only none, index, or full',
   'commands.memory.edit.contentStdinConflict': '--content and --stdin cannot be combined',
+  'commands.memory.edit.contentPatchConflict':
+    '--content or --stdin cannot be combined with local patch options (--replace, --delete-text, --insert-under, --append)',
+  'commands.memory.edit.missingReplaceArgs':
+    '--replace requires <old> and <new> arguments (pass "" as <new> to delete the matched snippet)',
+  'commands.memory.edit.emptyReplaceOld': '--replace old text cannot be empty',
+  'commands.memory.edit.whitespaceReplaceNew':
+    '--replace new text cannot be whitespace-only (pass "" or use --delete-text to delete)',
+  'commands.memory.edit.missingDeleteText': '--delete-text requires the text snippet to delete',
+  'commands.memory.edit.emptyDeleteText': '--delete-text snippet cannot be empty',
+  'commands.memory.edit.missingInsertUnderArgs':
+    '--insert-under requires <heading> and <text> arguments',
+  'commands.memory.edit.emptyInsertUnderHeading':
+    '--insert-under heading cannot be empty and must be at most 200 characters',
+  'commands.memory.edit.emptyInsertUnderText': '--insert-under text cannot be empty',
+  'commands.memory.edit.missingAppendText': '--append requires text to append',
+  'commands.memory.edit.emptyAppendText': '--append text cannot be empty',
+  'commands.memory.edit.tooManyPatches': 'At most {max} local patches are allowed per update',
+  'commands.memory.edit.emptyChangeSummary': '--change-summary cannot be empty',
+  'commands.memory.edit.changeSummaryTooLong': '--change-summary must be at most {max} characters',
+  'commands.memory.edit.invalidChangeSummary':
+    '--change-summary must not contain control characters or credential placeholders',
   'commands.memory.edit.stdinRequiresPipe': '--stdin requires piped or redirected standard input',
   'commands.memory.edit.cancelled': 'Cancelled update',
   'commands.memory.edit.noFields':
-    'Specify at least one field to update (e.g. --title, --content, --topic)',
+    'Specify at least one field to update (e.g. --title, --content, --replace, --boot-mode, --topic)',
   'commands.memory.edit.updated': 'Updated memory  {label}',
   'commands.memory.edit.updatedWithId': 'Updated memory  {label} ({shortId}{verNote})',
 
@@ -425,28 +492,51 @@ Soft-delete a memory (moves it to trash; restorable in the web console).
   'commands.memory.delete.confirmPrompt': 'Delete memory {id}?',
   'commands.memory.delete.cancelled': 'Cancelled deletion',
   'commands.memory.delete.deleted': 'Deleted memory  {id}',
+  'commands.memory.delete.affectedBacklinksHeader':
+    'Warning: {count} memory item(s) still link to this memory and will become broken links; consider updating or removing them:',
+  'commands.memory.delete.affectedBacklinksMore':
+    '...{count} more omitted; use kioku search --exact by short ID to locate them',
 
-  'commands.memory.boot.usage': `Usage: kioku boot [--project <project>] [--platform <platform>] [--json]
+  'commands.memory.boot.usage': `Usage: kioku boot [--project <project>] [--env <env>] [--realm <realm>] [--runtime <client>]
+                  [--device-key <key>] [--budget <1000..20000>] [--episode-limit <0..10>]
+                  [--platform <platform>] [--json]
 
-Preview pinned memories and recent session summaries loaded at session start.
+Preview pinned memories, catalog items, recent session summaries, and referenced linked memories
+loaded at session start.
 
-  --project <project>    Preview for a specific project (defaults to key lens)
-  --platform <platform>  Use a specific configured client identity
-  --json                 Output boot payload as JSON
+  --project <project>       Preview for a specific project (defaults to current access key focus)
+  --env <env>               Temporary environment focus override (e.g. mac, linux, win)
+  --realm <realm>           Temporary realm focus override (never widens access key authorization)
+  --runtime <client>        Temporary client identifier override
+  --device-key <key>        Device identifier for loading recent session summaries
+  --budget <1000..20000>    Full-content expansion budget in characters (1000 to 20000)
+  --episode-limit <0..10>   Maximum recent session summaries to load (0 to 10)
+  --platform <platform>     Use a specific configured client identity
+  --json                    Output boot payload as JSON
 `,
   'commands.memory.boot.extraArg': 'Unexpected argument {arg}',
+  'commands.memory.boot.missingDeviceKey': '--device-key requires a device identifier',
+  'commands.memory.boot.invalidDeviceKey':
+    '--device-key must not contain control characters and must be at most 128 characters',
+  'commands.memory.boot.missingBudget': '--budget requires a character budget',
+  'commands.memory.boot.invalidBudget': '--budget must be an integer between {min} and {max}',
+  'commands.memory.boot.missingEpisodeLimit': '--episode-limit requires an integer limit',
+  'commands.memory.boot.invalidEpisodeLimit':
+    '--episode-limit must be an integer between {min} and {max}',
   'commands.memory.boot.emptyBoxTitle': 'Boot Preview',
   'commands.memory.boot.emptyBody': 'No boot content',
   'commands.memory.boot.sectionPinned': 'Pinned Memories ({count})',
   'commands.memory.boot.sectionCatalog': 'Pinned Catalog ({count})',
   'commands.memory.boot.sectionEpisodes': 'Recent Session Summaries ({count})',
   'commands.memory.boot.sectionOverflow': 'Outside Character Budget ({count})',
+  'commands.memory.boot.sectionLinkedTitles': 'Referenced Linked Memories ({count})',
   'commands.memory.boot.reasonOversized': 'oversized',
   'commands.memory.boot.reasonBudget': 'over budget',
   'commands.memory.boot.titlePinned': 'Boot Preview · Pinned Memories ({count})',
   'commands.memory.boot.titleCatalog': 'Boot Preview · Pinned Catalog ({count})',
   'commands.memory.boot.titleEpisodes': 'Boot Preview · Recent Session Summaries ({count})',
   'commands.memory.boot.titleOverflow': 'Boot Preview · Outside Character Budget ({count})',
+  'commands.memory.boot.titleLinkedTitles': 'Boot Preview · Referenced Linked Memories ({count})',
   'commands.memory.boot.titleDefault': 'Boot Preview',
 
   // migrate.ts
@@ -528,12 +618,13 @@ Migrate legacy client plugins, caches, and revoked access keys to the latest Kio
   'commands.cred.template.ssh.field.private_key': 'Private key',
   'commands.cred.template.ssh.field.passphrase': 'Passphrase',
 
-  'commands.cred.ls.usage': `Usage: kioku cred ls [--kind <kind>] [--realm <realm>] [--platform <platform>] [--json]
+  'commands.cred.ls.usage': `Usage: kioku cred ls [--kind <kind>] [--realm <realm>] [--tag <tag>] [--platform <platform>] [--json]
 
 List managed credentials visible to the current access key (metadata only, never plaintext values).
 
-  --kind <kind>          Filter by kind: secret / login / api / database / ssh
+  --kind <kind>          Filter by preset kind: secret / login / api / database / ssh
   --realm <realm>        Filter by allowed realms (repeatable or comma-separated)
+  --tag <tag>            Filter by tags (repeatable or comma-separated)
   --platform <platform>  Use a specific configured client identity
   --json                 Output credential catalog as JSON
 `,
@@ -543,13 +634,15 @@ Create or partially update a managed encrypted credential; omit all attribute an
 in a terminal to start interactive setup.
 
   <slug>                     Unique slug (lowercase letters, digits, ._-; starts with letter/digit)
-  --kind <kind>              Template kind: secret / login / api / database / ssh
+  --kind <kind>              Optional field preset: secret / login / api / database / ssh
   --label <name>             Display label (required when creating; max {labelMax} chars)
   --desc <text>              Optional description (max {descMax} chars)
   --clear-desc               Clear description
   --primary <field>          Set default injection field
   --realm <realm>            Set allowed realms (repeatable or comma-separated)
   --unscoped                 Allow all realms (clear realm restriction)
+  --tag <tag>                Set tags (repeatable or comma-separated; max 16)
+  --clear-tags               Clear tags
   -f, --field <k>[=<v>]      Set field (repeatable; omit = for hidden terminal input)
   --plain-field <k>=<v>      Set non-secret display field (still encrypted at rest on server)
   --secret-field <k>[=<v>]   Set secret field (repeatable; omit = for hidden terminal input)
@@ -564,7 +657,7 @@ Manage encrypted Kioku credentials (secret values are written in transit and nev
 
 Actions:
   ls    List visible managed credentials, field structure, and allowed realms
-  set   Create or partially update a managed credential (composite fields, stdin, or interactive setup)
+  set   Create or partially update a managed credential (multi-field key-value, stdin, or interactive setup)
 
 {lsUsage}
 
@@ -588,6 +681,10 @@ Actions:
   'commands.cred.missingRealm': '--realm requires a realm tag',
   'commands.cred.invalidRealm': 'Invalid --realm value: {value}',
   'commands.cred.tooManyRealms': '--realm accepts at most {max} realms',
+  'commands.cred.missingTag': '--tag requires a tag slug',
+  'commands.cred.invalidTag': 'Invalid --tag value: {value}',
+  'commands.cred.tooManyTags': '--tag accepts at most {max} tags',
+  'commands.cred.tagsConflict': '--tag and --clear-tags cannot be combined',
   'commands.cred.emptyFieldValue': 'Value for field {name} cannot be empty',
   'commands.cred.nulFieldValue': 'Value for field {name} cannot contain NUL bytes',
   'commands.cred.fieldTooLarge': 'Value for field {name} exceeds size limit (16 KiB)',
@@ -631,11 +728,14 @@ Actions:
   'commands.cred.realmsEmpty': 'No realms assigned',
   'commands.cred.filterKind': 'kind {kind}',
   'commands.cred.filterRealms': 'realms {realms}',
+  'commands.cred.filterTags': 'tags {tags}',
   'commands.cred.listTitle': 'Managed Credentials ({count}{filterSuffix})',
   'commands.cred.emptyFiltered': 'No credentials match the current filters',
   'commands.cred.emptyList': 'No managed credentials',
   'commands.cred.descLine': 'Description: {desc}',
+  'commands.cred.tagsLine': 'Tags: {tags}',
   'commands.cred.realmsLine': 'Allowed realms: {realms}',
+  'commands.cred.lastUsedLine': 'Last used: {value}',
   'commands.cred.fieldsLine': 'Fields: {fields}',
   'commands.cred.savedCreated': 'Created encrypted credential',
   'commands.cred.savedUpdated': 'Updated encrypted credential',

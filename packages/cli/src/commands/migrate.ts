@@ -295,7 +295,7 @@ export async function migrateCommand(
     return 1
   }
   if (probe.state === 'unavailable') {
-    out.write(`✗ ${unavailableText(locale)}\n`)
+    out.write(`✗ ${unavailableText(locale, probe.database)}\n`)
     return 1
   }
   if (probe.state === 'unreachable') {
@@ -395,7 +395,7 @@ export async function migrateCommand(
       },
     )
     for (const r of results) {
-      if (r.status === 'failed' || r.status === 'denied') failed = true
+      if (r.status === 'failed') failed = true
       const statusText =
         r.status === 'connected'
           ? `✓ ${tr('commands.migrate.reauthIssued')}`
@@ -414,7 +414,9 @@ export async function migrateCommand(
         const tools = await fetchMcpTools(cfg, undefined, locale)
         if (Array.isArray(tools) && tools.length) {
           if (item.id === 'openclaw') {
-            await writeToolCache('openclaw', { url: cfg.url, tools }, env).catch(() => {})
+            await writeToolCache('openclaw', { url: cfg.url, key: cfg.key, tools }, env).catch(
+              () => {},
+            )
             out.write(
               `  [${item.name}] ✓ ${tr('commands.common.mcpToolsRefreshed', { count: tools.length })}\n`,
             )

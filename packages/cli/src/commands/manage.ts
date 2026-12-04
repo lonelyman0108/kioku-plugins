@@ -4,7 +4,13 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { assertServerSupported, fetchMcpTools, generationProblem, SUPPORTED_API } from '../api.ts'
+import {
+  assertServerSupported,
+  databaseFailedText,
+  fetchMcpTools,
+  generationProblem,
+  SUPPORTED_API,
+} from '../api.ts'
 import { ensureNoConflicts } from '../conflicts.ts'
 import { connectPlatforms, pluginSteps, resultsText } from '../connect.ts'
 import {
@@ -440,7 +446,9 @@ export async function upgradeCommand(
         const tools = await fetchMcpTools(cfg, undefined, locale)
         if (Array.isArray(tools) && tools.length) {
           if (id === 'openclaw') {
-            await writeToolCache('openclaw', { url: cfg.url, tools }, env).catch(() => {})
+            await writeToolCache('openclaw', { url: cfg.url, key: cfg.key, tools }, env).catch(
+              () => {},
+            )
             out.write(`  ✓ ${tr('commands.common.mcpToolsRefreshed', { count: tools.length })}\n`)
           } else {
             out.write(`  ✓ ${tr('commands.common.mcpHandshakeOk', { count: tools.length })}\n`)
@@ -568,7 +576,9 @@ export async function localCommand(
       : newerGen
         ? tr('commands.local.statusNewerGen', { generation: probe!.generation! })
         : probe?.state === 'unavailable'
-          ? tr('commands.local.statusDbUnavailable')
+          ? probe.database === 'failed'
+            ? databaseFailedText(locale)
+            : tr('commands.local.statusDbUnavailable')
           : isUp
             ? tr('commands.local.statusReady', { url: LOCAL_URL })
             : tr('commands.local.statusNotReady')

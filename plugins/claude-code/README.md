@@ -1,6 +1,6 @@
 # Kioku Plugin for Claude Code
 
-Injects Kioku boot context at session start: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on every prompt, reports each completed turn to Kioku for batched session summaries, exposes all 9 `kioku_*` MCP tools for reading/writing memories, inspecting version history (`kioku_history`), and listing available credential slugs, and provides [`kioku run`](#kioku-run) to inject managed credentials via environment variables without exposing plaintext in transcripts or to the model.
+Injects Kioku boot context at session start: pinned memories for the active scope, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on every prompt, reports each completed turn to Kioku for batched session summaries, exposes `kioku_*` MCP tools according to access key permissions (up to 9 with full permissions: reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs), and provides [`kioku run`](#kioku-run) to inject managed credentials via environment variables without exposing plaintext in transcripts or to the model.
 
 The plugin is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect immediately without reinstalling the plugin.
 

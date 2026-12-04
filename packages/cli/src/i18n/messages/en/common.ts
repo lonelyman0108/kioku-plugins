@@ -65,6 +65,8 @@ Subcommand help: kioku <command> --help
     'Server API generation {generation} is newer than this CLI: upgrade CLI (npx @kioku-memory/cli@latest)',
   'common.api.unavailable':
     'Kioku database is temporarily unavailable: retry shortly or check the server logs',
+  'common.api.databaseFailed':
+    'Kioku database check failed (configuration, extensions, or master key issue): check the web console diagnostics or server logs',
   'common.api.httpStatus': 'Kioku returned HTTP {status}',
   'common.api.invalidResponse': 'Invalid response format from Kioku',
 
@@ -283,13 +285,11 @@ Plugins are installed separately: commands are printed at the end; verify with k
   'common.connect.batchNotice':
     'Up to {max} clients per request: split into {batches} batches, one approval each',
   'common.connect.batchRequest': 'Requesting {count} client(s): {names}',
-  'common.connect.notIssued': 'Not issued',
   'common.connect.notSelectedOnPage': 'Not selected on confirmation page',
   'common.connect.legacyPlatformAuth': '{name}: browser authorization',
   'common.connect.status.connected': 'Connected',
   'common.connect.status.manual': 'Action needed',
   'common.connect.status.skipped': 'Skipped',
-  'common.connect.status.denied': 'Denied',
   'common.connect.status.failed': 'Failed',
   'common.connect.resultClient': 'client {name}',
   'common.connect.resultWithDetail': '{name} ({detail})',

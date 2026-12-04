@@ -1,7 +1,7 @@
 // 向 Kioku 的 MCP 端点发一次调用（取工具清单、调用工具）。给没有自己的 MCP 客户端、
 // 要把 Kioku 的工具登记成平台自己的工具的平台用。端点是无状态的，一次请求一个回答，不用先握手
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 
@@ -168,17 +168,44 @@ export function readToolCacheSync(platform, env) {
   }
 }
 
+// 计算访问密钥的短指纹，用来区分工具清单缓存是否属于当前访问密钥（绝不落盘明文密钥）
+/**
+ * @param {string} key
+ * @returns {string}
+ */
+export function keyHashOf(key) {
+  return createHash('sha256').update(key).digest('hex').slice(0, 12)
+}
+
 // 写不进去不算失败：下次再取
+/**
+ * @param {string} platform
+ * @param {{
+ *   url: string
+ *   key?: string
+ *   keyHash?: string
+ *   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>
+ *   at?: number
+ * }} cache
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {Promise<boolean>}
+ */
 export async function writeToolCache(
   platform,
-  { url, keyHash = undefined, tools, at = Date.now() },
+  { url, key = undefined, keyHash = undefined, tools, at = Date.now() },
   env,
 ) {
   const file = toolCacheFile(platform, env)
   const temp = `${file}.${randomUUID()}.tmp`
+  const resolvedHash =
+    typeof keyHash === 'string' && keyHash
+      ? keyHash
+      : typeof key === 'string' && key
+        ? keyHashOf(key)
+        : undefined
   try {
     await mkdir(profileDir(env), { recursive: true, mode: 0o700 })
-    const body = { url, ...(keyHash ? { keyHash } : {}), at, tools }
+    const body = { url, ...(resolvedHash ? { keyHash: resolvedHash } : {}), at, tools }
     await writeFile(temp, `${JSON.stringify(body)}\n`, { mode: 0o600, flag: 'wx' })
     await chmod(temp, 0o600)
     await rename(temp, file)

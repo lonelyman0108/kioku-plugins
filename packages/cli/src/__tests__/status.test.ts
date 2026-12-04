@@ -1,0 +1,228 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+
+import { parseStatusArgs, statusCommand } from '../commands/status.ts'
+import { UsageError, writeProfile } from '../core.ts'
+import type { Env } from '../types.ts'
+
+const KEY = 'kioku_status_test_key'
+
+let server: Server
+let base: string
+let pendingDreamCountReply: number | undefined
+let healthReplyOverride: (() => { status: number; body: unknown }) | null = null
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    const send = (status: number, payload: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(payload))
+    }
+    if (req.url === '/v1/health') {
+      if (healthReplyOverride) {
+        const custom = healthReplyOverride()
+        return send(custom.status, custom.body)
+      }
+      return send(200, { status: 'ok', version: '1.1.0', api: 3 })
+    }
+    if (req.url === '/v1/setup/status') {
+      return send(200, { needsSetup: false })
+    }
+    if (req.url === '/v1/whoami') {
+      return send(200, {
+        accountName: 'owner',
+        key: {
+          id: 'key-codex',
+          name: 'Codex',
+          prefix: 'kioku_cdx',
+          runtimeFamily: 'codex',
+          envs: ['mac'],
+          allowedRealms: ['work'],
+          focusRealms: ['work'],
+          canWrite: true,
+          canResolveCredentials: true,
+        },
+        client: {
+          slug: 'codex',
+          name: 'Codex',
+          runtimeFamily: 'codex',
+        },
+        locale: 'zh-CN',
+        ...(pendingDreamCountReply !== undefined
+          ? { pendingDreamCount: pendingDreamCountReply }
+          : {}),
+      })
+    }
+    send(404, { error: 'not found' })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+})
+
+afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
+
+let dir: string
+let env: Env
+
+beforeEach(async () => {
+  pendingDreamCountReply = undefined
+  healthReplyOverride = null
+  dir = mkdtempSync(join(tmpdir(), 'kioku-status-'))
+  env = {
+    HOME: join(dir, 'home'),
+    KIOKU_CONFIG_DIR: join(dir, 'kioku'),
+    CLAUDE_CONFIG_DIR: join(dir, 'claude'),
+    AGY_HOME: join(dir, 'agy'),
+    GEMINI_CLI_HOME: join(dir, 'gemini'),
+    CODEX_HOME: join(dir, 'codex'),
+    OPENCLAW_HOME: join(dir, 'openclaw'),
+    HERMES_HOME: join(dir, 'hermes'),
+    PI_CODING_AGENT_DIR: join(dir, 'pi'),
+    DSH_HOME: join(dir, 'dsh'),
+    OPENCODE_CONFIG_DIR: join(dir, 'opencode'),
+    ZCODE_HOME: join(dir, 'zcode'),
+    PATH: '',
+  }
+  mkdirSync(join(dir, 'codex'), { recursive: true })
+  await writeProfile('codex', { url: base, key: KEY }, env)
+})
+
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+describe('kioku status pendingDreamCount 与参数安全', () => {
+  it('whoami.pendingDreamCount > 0 时按三语展示待整理建议条数，并透传至 --json', async () => {
+    pendingDreamCountReply = 5
+
+    let zhOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (zhOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(zhOut).toContain('待整理建议 5 条')
+    expect(zhOut).not.toContain(KEY)
+
+    let twOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-TW' },
+        cwd: dir,
+        out: { write: (c) => (twOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(twOut).toContain('待整理建議 5 筆')
+
+    let enOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'en' },
+        cwd: dir,
+        out: { write: (c) => (enOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(enOut).toContain('pending suggestions: 5')
+
+    let jsonOut = ''
+    expect(
+      await statusCommand(['--json'], {
+        env,
+        cwd: dir,
+        out: { write: (c) => (jsonOut += String(c)) },
+      }),
+    ).toBe(0)
+    const parsed = JSON.parse(jsonOut) as {
+      platforms: Array<{
+        id: string
+        who?: { pendingDreamCount?: number; locale?: string; key: { focusRealms?: string[] } }
+      }>
+    }
+    const codex = parsed.platforms.find((p) => p.id === 'codex')
+    expect(codex?.who?.pendingDreamCount).toBe(5)
+    expect(jsonOut).not.toContain(KEY)
+  })
+
+  it('pendingDreamCount 为 0 或缺失时不展示待整理建议提示', async () => {
+    pendingDreamCountReply = 0
+    let outZero = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (outZero += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(outZero).not.toContain('待整理建议')
+
+    pendingDreamCountReply = undefined
+    let outMissing = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'en' },
+        cwd: dir,
+        out: { write: (c) => (outMissing += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(outMissing).not.toContain('pending suggestions')
+  })
+
+  it('未知选项含 = 时不回显等号后的密文', () => {
+    const secret = 'SuperSecretStatusVal_999'
+    let caught: unknown
+    try {
+      parseStatusArgs([`--token=${secret}`], 'zh-CN')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(UsageError)
+    expect((caught as Error).message).toBe('不认识的选项 --token')
+    expect((caught as Error).message).not.toContain(secret)
+  })
+
+  it('服务端返回 503 + database: failed 时区分展示数据库检查失败提示，不误报暂时无法连接', async () => {
+    healthReplyOverride = () => ({
+      status: 503,
+      body: { status: 'unavailable', api: 3, version: '1.1.0', database: 'failed' },
+    })
+
+    let zhFailedOut = ''
+    expect(
+      await statusCommand(['--server-url', base], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (zhFailedOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(zhFailedOut).toContain('数据库检查未通过')
+    expect(zhFailedOut).not.toContain('数据库暂时无法连接')
+
+    let enFailedOut = ''
+    expect(
+      await statusCommand(['--server-url', base], {
+        env: { ...env, KIOKU_LANG: 'en' },
+        cwd: dir,
+        out: { write: (c) => (enFailedOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(enFailedOut).toContain('database check failed')
+
+    healthReplyOverride = () => ({
+      status: 503,
+      body: { status: 'unavailable', api: 3, version: '1.1.0', database: 'unavailable' },
+    })
+    let zhUnavailOut = ''
+    expect(
+      await statusCommand(['--server-url', base], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (zhUnavailOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(zhUnavailOut).toContain('数据库暂时无法连接')
+  })
+})

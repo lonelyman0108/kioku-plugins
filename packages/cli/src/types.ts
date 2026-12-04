@@ -38,6 +38,7 @@ export interface WhoamiKey {
   runtimeFamily: string
   envs: string[]
   allowedRealms: string[] | null
+  focusRealms?: string[]
   canWrite: boolean
   canResolveCredentials: boolean
 }
@@ -50,6 +51,8 @@ export interface WhoamiResponse {
     name: string
     runtimeFamily: string
   }
+  pendingDreamCount?: number
+  locale?: string
   primaryCircle?: {
     slug: string
     name: string
