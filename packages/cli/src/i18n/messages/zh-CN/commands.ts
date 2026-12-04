@@ -214,6 +214,7 @@ export const commandMessages = {
   'commands.memory.invalidValidTo':
     '--valid-to 须为带时区的 ISO 8601 时间（例如 2026-12-31T23:59:00+08:00 或 2026-12-31T15:59:00Z）',
   'commands.memory.errForbidden': '当前访问密钥无权执行此操作',
+  'commands.memory.errReadOnly': '当前访问密钥为只读，没有写入权限',
   'commands.memory.errNotFound': '记忆不存在，或当前访问密钥无权读取',
   'commands.memory.errConflict': '版本已变更或发生冲突，请重新读取后再试',
   'commands.memory.errFailed': '操作未能完成',

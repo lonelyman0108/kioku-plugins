@@ -14,6 +14,7 @@ import {
   generationProblem,
   probeServer,
   unavailableText,
+  whoami,
 } from '../api.ts'
 import {
   DATABASE_UNAVAILABLE_CODE,
@@ -465,14 +466,63 @@ function throwForToolError(outcome: McpToolOutcome<unknown>, locale: Locale): ne
   )
 }
 
+const WRITE_MEMORY_TOOLS = new Set(['kioku_create', 'kioku_update', 'kioku_delete'])
+
+function isMissingToolMessage(name: string, message: string | undefined): boolean {
+  if (!message) return false
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(
+    `\\btool\\s+['"\`]?${escaped}['"\`]?\\s+(?:not\\s+found|disabled)\\b`,
+    'i',
+  ).test(message)
+}
+
+// 服务端对只读访问密钥不再注册写工具；收到工具未注册错误时复查权限，给出明确的只读提示
+async function throwIfReadOnlyWriteError(
+  config: TargetConfig,
+  name: string,
+  message: string | undefined,
+  locale: Locale,
+): Promise<void> {
+  if (!WRITE_MEMORY_TOOLS.has(name) || !isMissingToolMessage(name, message)) return
+  let who: Awaited<ReturnType<typeof whoami>>
+  try {
+    who = await whoami(config, locale)
+  } catch (err) {
+    if (err instanceof KeyRejected || err instanceof ServerMismatch) throw err
+    if (err instanceof KiokuFailure) return
+    throw err
+  }
+  if (!who.key.canWrite) {
+    throw new KiokuFailure(tFor(locale)('commands.memory.errReadOnly'))
+  }
+}
+
 async function requireMemoryTool<T = Record<string, unknown>>(
   config: TargetConfig,
   name: string,
   args: Record<string, unknown>,
   locale: Locale,
 ): Promise<{ text: string; structured: T | null }> {
-  const outcome = await callMemoryTool<T>(config, name, args, locale)
-  if (outcome.isError) throwForToolError(outcome, locale)
+  let outcome: McpToolOutcome<T>
+  try {
+    outcome = await callMemoryTool<T>(config, name, args, locale)
+  } catch (err) {
+    if (
+      err instanceof KiokuFailure &&
+      !(err instanceof KeyRejected) &&
+      !(err instanceof ServerMismatch)
+    ) {
+      await throwIfReadOnlyWriteError(config, name, err.message, locale)
+    }
+    throw err
+  }
+  if (outcome.isError) {
+    if (outcome.errorStatus === undefined) {
+      await throwIfReadOnlyWriteError(config, name, outcome.text || outcome.errorMessage, locale)
+    }
+    throwForToolError(outcome, locale)
+  }
   return { text: outcome.text, structured: outcome.structured }
 }
 
