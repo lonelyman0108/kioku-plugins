@@ -216,6 +216,7 @@ export const commandMessages = {
   'commands.memory.invalidValidTo':
     '--valid-to 須為含時區的 ISO 8601 時間（例如 2026-12-31T23:59:00+08:00 或 2026-12-31T15:59:00Z）',
   'commands.memory.errForbidden': '目前存取金鑰無權執行此操作',
+  'commands.memory.errReadOnly': '目前存取金鑰為唯讀，沒有寫入權限',
   'commands.memory.errNotFound': '記憶不存在，或目前存取金鑰無權讀取',
   'commands.memory.errConflict': '版本已變更或發生衝突，請重新讀取後再試',
   'commands.memory.errFailed': '操作未能完成',

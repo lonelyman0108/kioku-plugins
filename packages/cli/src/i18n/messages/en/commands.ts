@@ -219,6 +219,8 @@ Run and manage a local Kioku server with Docker Compose (listens on 127.0.0.1:{p
   'commands.memory.invalidValidTo':
     '--valid-to must be an ISO 8601 timestamp with timezone (for example 2026-12-31T23:59:00+08:00 or 2026-12-31T15:59:00Z)',
   'commands.memory.errForbidden': 'Current access key is not permitted to perform this action',
+  'commands.memory.errReadOnly':
+    'Current access key is read-only and does not have write permission',
   'commands.memory.errNotFound': 'Memory not found, or current access key cannot access it',
   'commands.memory.errConflict': 'Version conflict; reload the memory and retry',
   'commands.memory.errFailed': 'Operation failed',

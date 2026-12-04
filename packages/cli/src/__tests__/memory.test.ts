@@ -30,6 +30,9 @@ import type { Env } from '../types.ts'
 
 const KEY = 'kioku_test_key'
 const SCOPED_KEY = 'kioku_scoped'
+const READONLY_KEY = 'kioku_readonly'
+const READONLY_RPC_KEY = 'kioku_ro_rpc'
+const MISSING_TOOL_KEY = 'kioku_missing'
 
 interface RecordedRequest {
   method: string
@@ -95,6 +98,8 @@ beforeAll(async () => {
         })
 
       if (url.pathname === '/v1/whoami') {
+        const auth = req.headers.authorization ?? ''
+        const canWrite = auth !== `Bearer ${READONLY_KEY}` && auth !== `Bearer ${READONLY_RPC_KEY}`
         return send(200, {
           accountName: 'owner',
           key: {
@@ -104,7 +109,7 @@ beforeAll(async () => {
             runtimeFamily: 'claudecode',
             envs: [],
             allowedRealms: null,
-            canWrite: true,
+            canWrite,
             canResolveCredentials: false,
           },
           client: {
@@ -322,6 +327,34 @@ beforeAll(async () => {
             ],
             truncated: args.limit === 1,
           })
+        }
+
+        if (
+          toolName === 'kioku_create' ||
+          toolName === 'kioku_update' ||
+          toolName === 'kioku_delete'
+        ) {
+          const auth = req.headers.authorization ?? ''
+          if (auth === `Bearer ${READONLY_KEY}` || auth === `Bearer ${MISSING_TOOL_KEY}`) {
+            return send(200, {
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: `MCP error -32602: Tool ${toolName} not found` }],
+              },
+            })
+          }
+          if (auth === `Bearer ${READONLY_RPC_KEY}`) {
+            return send(200, {
+              jsonrpc: '2.0',
+              id: rpcId,
+              error: {
+                code: -32602,
+                message: `MCP error -32602: Tool ${toolName} not found`,
+              },
+            })
+          }
         }
 
         if (toolName === 'kioku_create') {
@@ -852,6 +885,76 @@ describe('日常记忆读写命令（search / get / ls / add / edit / delete / b
       process.stdout.write = origWrite
     }
     expect(verOut.trim()).toMatch(/^\d+\.\d+\.\d+/)
+  })
+
+  it('只读密钥调用 add / edit / delete 遇到未注册写工具时返回本地化只读提示', async () => {
+    const roEnv: Env = { ...env, KIOKU_SERVER_URL: base, KIOKU_API_KEY: READONLY_KEY }
+
+    await expect(
+      addCommand(['--title', '只读新增', '--content', '测试内容'], {
+        env: { ...roEnv, KIOKU_LANG: 'zh-CN' },
+        out: captureOut().stream,
+      }),
+    ).rejects.toThrow('当前访问密钥为只读，没有写入权限')
+    expect(lastRequests.map((r) => r.url)).toEqual(['/v1/mcp', '/v1/whoami'])
+
+    lastRequests = []
+    await expect(
+      editCommand(['m-234567', '--title', '只读修改'], {
+        env: { ...roEnv, KIOKU_LANG: 'en' },
+        out: captureOut().stream,
+      }),
+    ).rejects.toThrow('Current access key is read-only and does not have write permission')
+    expect(lastRequests.map((r) => r.url)).toEqual(['/v1/mcp', '/v1/whoami'])
+
+    lastRequests = []
+    await expect(
+      deleteCommand(['m-234567', '--yes'], {
+        env: { ...roEnv, KIOKU_LANG: 'zh-TW' },
+        out: captureOut().stream,
+      }),
+    ).rejects.toThrow('目前存取金鑰為唯讀，沒有寫入權限')
+    expect(lastRequests.map((r) => r.url)).toEqual(['/v1/mcp', '/v1/whoami'])
+
+    // JSON-RPC error 通道返回未注册写工具时同样识别为只读提示
+    lastRequests = []
+    await expect(
+      addCommand(['--title', '只读新增', '--content', '测试内容'], {
+        env: {
+          ...env,
+          KIOKU_SERVER_URL: base,
+          KIOKU_API_KEY: READONLY_RPC_KEY,
+          KIOKU_LANG: 'zh-CN',
+        },
+        out: captureOut().stream,
+      }),
+    ).rejects.toThrow('当前访问密钥为只读，没有写入权限')
+    expect(lastRequests.map((r) => r.url)).toEqual(['/v1/mcp', '/v1/whoami'])
+
+    // 可写密钥本身缺工具时不误报只读，保留原始错误
+    lastRequests = []
+    await expect(
+      addCommand(['--title', '缺工具', '--content', '测试内容'], {
+        env: {
+          ...env,
+          KIOKU_SERVER_URL: base,
+          KIOKU_API_KEY: MISSING_TOOL_KEY,
+          KIOKU_LANG: 'zh-CN',
+        },
+        out: captureOut().stream,
+      }),
+    ).rejects.toThrow('Tool kioku_create not found')
+    expect(lastRequests.map((r) => r.url)).toEqual(['/v1/mcp', '/v1/whoami'])
+
+    // 可写密钥正常写入时不额外请求 /v1/whoami
+    lastRequests = []
+    expect(
+      await addCommand(['--title', '正常新增', '--content', '测试内容'], {
+        env: { ...env, KIOKU_SERVER_URL: base, KIOKU_API_KEY: KEY, KIOKU_LANG: 'zh-CN' },
+        out: captureOut().stream,
+      }),
+    ).toBe(0)
+    expect(lastRequests.map((r) => r.url)).toEqual(['/v1/mcp'])
   })
 
   it('import：支持 -y 短参数免确认写入', async () => {
