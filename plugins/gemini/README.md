@@ -5,7 +5,7 @@ Connects Gemini CLI to Kioku long-term memory:
 - `SessionStart`: injects startup boot context.
 - `BeforeAgent`: injects recall candidates for the current prompt.
 - `AfterAgent`: submits the completed turn to Kioku for session summaries.
-- Automatically configures `mcpServers.kioku` (`httpUrl`, exposing Kioku's 9 `kioku_*` MCP tools including `kioku_history`) in `~/.gemini/settings.json` and adds the built-in `save_memory` tool to `excludeTools`.
+- Automatically configures `mcpServers.kioku` (`httpUrl`, exposing `kioku_*` MCP tools according to access key permissions—up to 9 with full permissions, including `kioku_history`) in `~/.gemini/settings.json` and adds the built-in `save_memory` tool to `excludeTools`.
 - Lifecycle hooks honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Installation & Setup

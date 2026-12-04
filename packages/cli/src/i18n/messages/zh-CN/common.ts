@@ -62,6 +62,8 @@ export const commonMessages = {
   'common.api.newerServer':
     '服务端的接口是第 {generation} 代，比当前命令行新：升级命令行（npx @kioku-memory/cli@latest）',
   'common.api.unavailable': 'Kioku 的数据库暂时无法连接：稍后再试，或者让管理员查看服务端日志',
+  'common.api.databaseFailed':
+    'Kioku 的数据库检查未通过（配置、扩展或主密钥异常）：前往管理界面查看诊断详情或检查服务端日志',
   'common.api.httpStatus': 'Kioku 返回 HTTP {status}',
   'common.api.invalidResponse': 'Kioku 的响应格式不对',
 
@@ -272,13 +274,11 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.connect.unsupportedConfigure': '平台 {id} 不支持自动写入配置',
   'common.connect.batchNotice': '一次最多申请 {max} 个平台：分 {batches} 批，每批确认一次',
   'common.connect.batchRequest': '这次申请 {count} 个平台：{names}',
-  'common.connect.notIssued': '没有签发',
   'common.connect.notSelectedOnPage': '确认页上没有勾选',
   'common.connect.legacyPlatformAuth': '{name}：浏览器授权',
   'common.connect.status.connected': '已接入',
   'common.connect.status.manual': '待完成',
   'common.connect.status.skipped': '跳过',
-  'common.connect.status.denied': '被拒绝',
   'common.connect.status.failed': '失败',
   'common.connect.resultClient': '客户端 {name}',
   'common.connect.resultWithDetail': '{name}（{detail}）',

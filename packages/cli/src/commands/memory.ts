@@ -46,6 +46,19 @@ import { stripAnsi, wrapWidth } from '../ui/width.ts'
 
 const TIMEOUT = 15_000
 const STDIN_MAX_BYTES = 256 * 1024
+const RECALL_EXACT_OFFSET_MAX = 5_000
+const EDIT_PATCHES_MAX = 10
+const CHANGE_SUMMARY_MAX = 300
+const HEADING_MAX = 200
+const BOOT_BUDGET_MIN = 1_000
+const BOOT_BUDGET_MAX = 20_000
+const BOOT_EPISODE_LIMIT_MIN = 0
+const BOOT_EPISODE_LIMIT_MAX = 10
+const BOOT_DEVICE_KEY_MAX = 128
+const MAX_DELETE_BACKLINKS_LISTED = 20
+
+export type RecallMode = 'hybrid' | 'exact'
+export type BootMode = 'none' | 'index' | 'full'
 
 const GROUP_BY_VALUES = ['topic', 'project', 'env', 'realm', 'runtime', 'kind'] as const
 export type BrowseGroupBy = (typeof GROUP_BY_VALUES)[number]
@@ -106,17 +119,95 @@ function viaLabel(via: string, locale: Locale): string {
   if (via === 'semantic') return tr('commands.memory.via.semantic')
   if (via === 'fulltext') return tr('commands.memory.via.fulltext')
   if (via === 'link') return tr('commands.memory.via.link')
+  if (via === 'exact') return tr('commands.memory.via.exact')
   return plain(via)
 }
 
+function redactArgToken(arg: string): string {
+  return plain(arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg)
+}
+
+function unknownFlagError(arg: string, locale: Locale): UsageError {
+  return new UsageError(tFor(locale)('commands.common.unknownOption', { arg: redactArgToken(arg) }))
+}
+
+function readInlineOrNextValue(
+  argv: string[],
+  index: number,
+  flag: string,
+): [string | undefined, number] {
+  const arg = argv[index]
+  if (arg.startsWith(`${flag}=`)) {
+    return [arg.slice(flag.length + 1), index]
+  }
+  const next = argv[index + 1]
+  if (next === undefined) return [undefined, index]
+  return [next, index + 1]
+}
+
+function normalizeLinkLabel(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function formatDistinctLinkRelation(
+  relation: string | null | undefined,
+  compareTitle: string,
+): string | null {
+  const trimmed = relation ? plain(relation).trim() : ''
+  if (!trimmed) return null
+  if (normalizeLinkLabel(trimmed) === normalizeLinkLabel(plain(compareTitle))) return null
+  return trimmed
+}
+
+function cardBootModePart(
+  item: { bootMode?: BootMode; isPinned?: boolean },
+  locale: Locale,
+): string {
+  const tr = tFor(locale)
+  if (item.bootMode === 'full') return tr('commands.memory.card.bootModeFullPart')
+  if (item.bootMode === 'index') return tr('commands.memory.card.bootModeIndexPart')
+  if (item.bootMode === 'none') return tr('commands.memory.card.bootModeNonePart')
+  return item.isPinned ? tr('commands.memory.card.pinnedPart') : ''
+}
+
+function searchBootModePart(
+  item: { bootMode?: BootMode; isPinned?: boolean },
+  locale: Locale,
+): string {
+  const tr = tFor(locale)
+  if (item.bootMode === 'full') return tr('commands.memory.card.bootModeFullPart')
+  if (item.bootMode === 'index') return tr('commands.memory.card.bootModeIndexPart')
+  if (item.bootMode === 'none') return ''
+  return item.isPinned ? tr('commands.memory.card.pinnedPart') : ''
+}
+
+const CONTROL_CHAR_RE = /\p{Cc}/u
 const SCENE_SLUG_RE = /^[a-z0-9._\-\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{1,64}$/
 const VALID_TO_OFFSET_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
+
+export type EditPatchSpec =
+  | { kind: 'replace'; old_text: string; new_text: string }
+  | { kind: 'insert_under_heading'; heading: string; text: string }
+  | { kind: 'append'; text: string }
+
+export interface AffectedBacklinkData {
+  shortId: string
+  title: string
+}
+
+export interface DeleteResultData {
+  deleted: boolean
+  id: string
+  affectedBacklinks?: AffectedBacklinkData[]
+}
 
 export interface EntryLinkNeighborData {
   shortId: string
   title: string
   kind?: string
   direction: 'outgoing' | 'incoming'
+  relation?: string | null
+  contextSnippet?: string | null
 }
 
 export interface CredentialRefStatusData {
@@ -131,9 +222,11 @@ export interface EntryViewData {
   shortId: string
   kind: string
   title: string
+  summary?: string | null
   content: string
   disclosure: string | null
   isPinned: boolean
+  bootMode?: BootMode
   envs: string[]
   realms: string[]
   projects: string[]
@@ -142,6 +235,8 @@ export interface EntryViewData {
   deviceKey?: string | null
   projectSlug?: string | null
   validTo: string | null
+  verifiedAt?: string | null
+  lastChangeSummary?: string | null
   version: number
   createdAt?: string
   updatedAt?: string
@@ -152,6 +247,7 @@ export interface EntryDetailData {
   entry: EntryViewData
   outboundLinks?: EntryLinkNeighborData[]
   backlinks?: EntryLinkNeighborData[]
+  unresolvedLinks?: string[]
   credentialRefs?: CredentialRefStatusData[]
 }
 
@@ -161,17 +257,27 @@ export interface RecallCandidateData {
   title: string
   kind: string
   isPinned?: boolean
+  bootMode?: BootMode
   envs?: string[]
   realms?: string[]
   projects?: string[]
   runtimes?: string[]
+  summary?: string | null
   disclosure: string | null
+  updatedAt?: string
+  lastChangeSummary?: string | null
+  charCount?: number
+  linkRelation?: string | null
+  snippet?: string | null
   score: number
   via?: string[]
   cues?: string[]
 }
 
 export interface RecallResponseData {
+  mode?: RecallMode
+  total?: number
+  offset?: number
   candidates: RecallCandidateData[]
 }
 
@@ -180,6 +286,7 @@ export interface EntryBrowseItemData {
   title: string
   kind: string
   isPinned?: boolean
+  bootMode?: BootMode
   topics?: string[]
   envs?: string[]
   realms?: string[]
@@ -242,6 +349,7 @@ export interface BootResponseData {
   episodes?: BootEpisodeData[]
   omitted: string[]
   omittedItems?: BootOmittedItemData[]
+  linkedTitles?: Record<string, string>
 }
 
 export interface McpToolOutcome<T = Record<string, unknown>> {
@@ -358,6 +466,44 @@ function parseValidTo(
     throw new UsageError(tr('commands.memory.invalidValidTo'))
   }
   return clean
+}
+
+function parseBootModeValue(raw: string, locale: Locale): BootMode {
+  const clean = raw.trim().toLowerCase()
+  if (clean === 'none' || clean === 'index' || clean === 'full') return clean
+  throw new UsageError(tFor(locale)('commands.memory.edit.invalidBootMode'))
+}
+
+function parseChangeSummaryValue(raw: string, locale: Locale): string {
+  const tr = tFor(locale)
+  const clean = raw.trim()
+  if (!clean) throw new UsageError(tr('commands.memory.edit.emptyChangeSummary'))
+  if (clean.length > CHANGE_SUMMARY_MAX) {
+    throw new UsageError(
+      tr('commands.memory.edit.changeSummaryTooLong', { max: CHANGE_SUMMARY_MAX }),
+    )
+  }
+  if (CONTROL_CHAR_RE.test(clean) || clean.includes('{{cred:')) {
+    throw new UsageError(tr('commands.memory.edit.invalidChangeSummary'))
+  }
+  return clean
+}
+
+function parseDeviceKeyValue(raw: string, locale: Locale): string {
+  const tr = tFor(locale)
+  const clean = raw.trim()
+  if (!clean) throw new UsageError(tr('commands.memory.boot.missingDeviceKey'))
+  if (clean.length > BOOT_DEVICE_KEY_MAX || CONTROL_CHAR_RE.test(clean)) {
+    throw new UsageError(tr('commands.memory.boot.invalidDeviceKey'))
+  }
+  return clean
+}
+
+function parseBoundedInt(raw: string, min: number, max: number, errorMessage: string): number {
+  if (!/^\d+$/.test(raw)) throw new UsageError(errorMessage)
+  const num = Number(raw)
+  if (!Number.isInteger(num) || num < min || num > max) throw new UsageError(errorMessage)
+  return num
 }
 
 function formatSceneInline(
@@ -564,7 +710,9 @@ async function memoryRequest(
     const probe = await probeServer(config.url, locale)
     const problem = generationProblem(probe, locale)
     if (problem) throw new ServerMismatch(problem, probe)
-    if (probe.state === 'unavailable') throw new ServerMismatch(unavailableText(locale), probe)
+    if (probe.state === 'unavailable') {
+      throw new ServerMismatch(unavailableText(locale, probe.database), probe)
+    }
   }
   if (res.status === 503 && errorCodeOf(data) === DATABASE_UNAVAILABLE_CODE) {
     throw new ServerMismatch(unavailableText(locale), {
@@ -601,7 +749,7 @@ function renderEntryCard(
   const sep = tr('common.listSeparator')
   const width = boxWidthFor(out)
   const view = detail.entry
-  const pinnedPart = view.isPinned ? tr('commands.memory.card.pinnedPart') : ''
+  const pinnedPart = cardBootModePart(view, locale)
   const meta: string[] = [
     tr('commands.memory.card.metaLine', {
       shortId: plain(view.shortId),
@@ -655,9 +803,26 @@ function renderEntryCard(
 
   const outbound = Array.isArray(detail.outboundLinks) ? detail.outboundLinks : []
   const backlinks = Array.isArray(detail.backlinks) ? detail.backlinks : []
+  const unresolved = Array.isArray(detail.unresolvedLinks)
+    ? detail.unresolvedLinks.filter(
+        (id): id is string => typeof id === 'string' && Boolean(id.trim()),
+      )
+    : []
   const allLinks = [
-    ...outbound.map((link) => `→ ${plain(link.shortId)}  ${plain(link.title)}`),
-    ...backlinks.map((link) => `← ${plain(link.shortId)}  ${plain(link.title)}`),
+    ...outbound.map((link) => {
+      const rel = formatDistinctLinkRelation(link.relation, link.title)
+      const relSuffix = rel ? tr('commands.memory.card.linkRelation', { relation: rel }) : ''
+      return `→ ${plain(link.shortId)}  ${plain(link.title)}${relSuffix}`
+    }),
+    ...backlinks.map((link) => {
+      const rel = formatDistinctLinkRelation(link.relation, view.title)
+      const relSuffix = rel ? tr('commands.memory.card.linkRelation', { relation: rel }) : ''
+      return `← ${plain(link.shortId)}  ${plain(link.title)}${relSuffix}`
+    }),
+    ...unresolved.map(
+      (shortId) =>
+        `${theme.warn('!')} ${tr('commands.memory.card.unresolvedLink', { shortId: plain(shortId) })}`,
+    ),
   ]
   if (allLinks.length) {
     sections.push({ title: tr('commands.memory.card.sectionLinks'), lines: allLinks })
@@ -697,6 +862,8 @@ export function parseSearchArgs(
   locale: Locale = getLocale(),
 ): {
   query?: string
+  mode?: RecallMode
+  offset?: number
   env?: string
   realm?: string
   project?: string
@@ -707,6 +874,9 @@ export function parseSearchArgs(
 } {
   const tr = tFor(locale)
   const queryParts: string[] = []
+  let exactFlag = false
+  let explicitMode: RecallMode | undefined
+  let offset: number | undefined
   let envTag: string | undefined
   let realm: string | undefined
   let project: string | undefined
@@ -722,43 +892,75 @@ export function parseSearchArgs(
       continue
     }
     if (!endOfFlags && arg === '--json') json = true
-    else if (!endOfFlags && arg === '--env') {
-      const val = argv[++i]
+    else if (!endOfFlags && arg === '--exact') {
+      if (explicitMode === 'hybrid') {
+        throw new UsageError(tr('commands.memory.search.exactModeConflict'))
+      }
+      exactFlag = true
+    } else if (!endOfFlags && (arg === '--mode' || arg.startsWith('--mode='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--mode')
+      i = next
+      if (!val) throw new UsageError(tr('commands.memory.search.missingMode'))
+      const clean = val.trim().toLowerCase()
+      if (clean !== 'hybrid' && clean !== 'exact') {
+        throw new UsageError(tr('commands.memory.search.invalidMode'))
+      }
+      if (clean === 'hybrid' && exactFlag) {
+        throw new UsageError(tr('commands.memory.search.exactModeConflict'))
+      }
+      explicitMode = clean
+    } else if (!endOfFlags && (arg === '--offset' || arg.startsWith('--offset='))) {
+      const [raw, next] = readInlineOrNextValue(argv, i, '--offset')
+      i = next
+      if (!raw) throw new UsageError(tr('commands.memory.search.missingOffset'))
+      offset = parseBoundedInt(
+        raw,
+        0,
+        RECALL_EXACT_OFFSET_MAX,
+        tr('commands.memory.search.invalidOffset', { max: RECALL_EXACT_OFFSET_MAX }),
+      )
+    } else if (!endOfFlags && (arg === '--env' || arg.startsWith('--env='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--env')
+      i = next
       if (!val) throw new UsageError(tr('commands.memory.search.missingEnv'))
       envTag = validateSceneTag(val, '--env', locale)
-    } else if (!endOfFlags && arg === '--realm') {
-      const val = argv[++i]
+    } else if (!endOfFlags && (arg === '--realm' || arg.startsWith('--realm='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--realm')
+      i = next
       if (!val) throw new UsageError(tr('commands.memory.search.missingRealm'))
       realm = validateSceneTag(val, '--realm', locale)
-    } else if (!endOfFlags && arg === '--project') {
-      const val = argv[++i]
+    } else if (!endOfFlags && (arg === '--project' || arg.startsWith('--project='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--project')
+      i = next
       if (!val) throw new UsageError(tr('commands.memory.search.missingProject'))
       project = validateSceneTag(val, '--project', locale)
-    } else if (!endOfFlags && arg === '--runtime') {
-      const val = argv[++i]
+    } else if (!endOfFlags && (arg === '--runtime' || arg.startsWith('--runtime='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--runtime')
+      i = next
       if (!val) throw new UsageError(tr('commands.memory.search.missingRuntime'))
       runtime = validateSceneTag(val, '--runtime', locale)
-    } else if (!endOfFlags && arg === '--limit') {
-      const raw = argv[++i]
+    } else if (!endOfFlags && (arg === '--limit' || arg.startsWith('--limit='))) {
+      const [raw, next] = readInlineOrNextValue(argv, i, '--limit')
+      i = next
       if (!raw) throw new UsageError(tr('commands.memory.search.missingLimit'))
-      if (!/^\d+$/.test(raw)) throw new UsageError(tr('commands.memory.search.invalidLimit'))
-      const num = Number(raw)
-      if (!Number.isInteger(num) || num < 1 || num > 50) {
-        throw new UsageError(tr('commands.memory.search.invalidLimit'))
-      }
-      limit = num
-    } else if (!endOfFlags && arg === '--platform') {
-      const val = argv[++i]
+      limit = parseBoundedInt(raw, 1, 50, tr('commands.memory.search.invalidLimit'))
+    } else if (!endOfFlags && (arg === '--platform' || arg.startsWith('--platform='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--platform')
+      i = next
       if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(tr('commands.common.unknownOption', { arg }))
+      throw unknownFlagError(arg, locale)
     } else {
       queryParts.push(arg)
     }
   }
+  const mode = exactFlag ? 'exact' : explicitMode
+  if (offset !== undefined && mode !== 'exact') {
+    throw new UsageError(tr('commands.memory.search.offsetRequiresExact'))
+  }
   const query = queryParts.join(' ').trim() || undefined
-  return { query, env: envTag, realm, project, runtime, limit, platform, json }
+  return { query, mode, offset, env: envTag, realm, project, runtime, limit, platform, json }
 }
 
 export async function searchCommand(
@@ -792,13 +994,17 @@ export async function searchCommand(
 
   const body: {
     query: string
+    mode?: RecallMode
     limit?: number
+    offset?: number
     env?: string
     realm?: string
     project?: string
     runtime?: string
   } = { query }
+  if (options.mode !== undefined) body.mode = options.mode
   if (options.limit !== undefined) body.limit = options.limit
+  if (options.offset !== undefined) body.offset = options.offset
   if (options.env) body.env = options.env
   if (options.realm) body.realm = options.realm
   if (options.project) body.project = options.project
@@ -814,15 +1020,29 @@ export async function searchCommand(
 
   const recall = (data ?? {}) as Partial<RecallResponseData>
   const candidates = Array.isArray(recall.candidates) ? recall.candidates : []
+  const isExact = (recall.mode ?? options.mode) === 'exact'
+  const total =
+    typeof recall.total === 'number' && Number.isFinite(recall.total) ? recall.total : undefined
+  const offset =
+    typeof recall.offset === 'number' && Number.isFinite(recall.offset)
+      ? recall.offset
+      : (options.offset ?? 0)
   const theme = createTheme({ stream: out, env })
   const width = boxWidthFor(out)
+  const snippetWrapWidth = Math.max(20, width - 7)
 
   if (!candidates.length) {
+    const emptyLine =
+      isExact && total !== undefined && total > 0 && offset > 0
+        ? tr('commands.memory.search.exactOutOfRange', { total, offset })
+        : tr('commands.memory.search.noMatches')
     const emptyBox = renderBox({
-      title: tr('commands.memory.search.emptyBoxTitle', { query: plain(query) }),
+      title: isExact
+        ? tr('commands.memory.search.exactEmptyBoxTitle', { query: plain(query) })
+        : tr('commands.memory.search.emptyBoxTitle', { query: plain(query) }),
       width,
       theme,
-      sections: [{ lines: [theme.muted(tr('commands.memory.search.noMatches'))] }],
+      sections: [{ lines: [theme.muted(emptyLine)] }],
     })
     out.write(`${emptyBox}\n`)
     return 0
@@ -830,17 +1050,39 @@ export async function searchCommand(
 
   const lines: string[] = []
   candidates.forEach((c, idx) => {
-    const scoreText = typeof c.score === 'number' ? c.score.toFixed(2) : '-'
-    const pinnedPart = c.isPinned ? tr('commands.memory.card.pinnedPart') : ''
-    lines.push(
-      `${theme.bold(`${idx + 1}.`)} ${theme.bold(plain(c.title))}  ${theme.muted(
-        tr('commands.memory.search.metaScore', {
-          kind: kindLabel(c.kind, locale),
-          pinnedPart,
-          score: scoreText,
-        }),
-      )}`,
-    )
+    const pinnedPart = searchBootModePart(c, locale)
+    if (isExact) {
+      lines.push(
+        `${theme.bold(`${offset + idx + 1}.`)} ${theme.bold(plain(c.title))}  ${theme.muted(
+          tr('commands.memory.search.metaExact', {
+            kind: kindLabel(c.kind, locale),
+            pinnedPart,
+          }),
+        )}`,
+      )
+    } else {
+      const scoreText = typeof c.score === 'number' ? c.score.toFixed(2) : '-'
+      lines.push(
+        `${theme.bold(`${idx + 1}.`)} ${theme.bold(plain(c.title))}  ${theme.muted(
+          tr('commands.memory.search.metaScore', {
+            kind: kindLabel(c.kind, locale),
+            pinnedPart,
+            score: scoreText,
+          }),
+        )}`,
+      )
+    }
+    if (c.snippet) {
+      const cleanSnippet = plain(stripAnsi(c.snippet))
+      if (cleanSnippet) {
+        for (const wrapped of wrapWidth(
+          tr('commands.memory.search.snippetLine', { snippet: cleanSnippet }),
+          snippetWrapWidth,
+        )) {
+          lines.push(`   ${wrapped}`)
+        }
+      }
+    }
     if (c.disclosure) {
       lines.push(
         `   ${theme.muted(tr('commands.memory.search.disclosureLine', { value: plain(c.disclosure) }))}`,
@@ -866,16 +1108,37 @@ export async function searchCommand(
     }
   })
 
+  const start = offset + 1
+  const end = offset + candidates.length
+  const sections: Array<{ title?: string; lines: string[] }> = [
+    {
+      title: tr('commands.memory.search.sectionCandidates', { count: candidates.length }),
+      lines,
+    },
+  ]
+
+  if (isExact && total !== undefined && end < total) {
+    const remaining = total - end
+    const hintText =
+      end <= RECALL_EXACT_OFFSET_MAX
+        ? tr('commands.memory.search.exactMoreHint', { remaining, nextOffset: end })
+        : tr('commands.memory.search.exactOffsetCapHint', {
+            remaining,
+            max: RECALL_EXACT_OFFSET_MAX,
+          })
+    sections.push({
+      lines: wrapWidth(hintText, Math.max(20, width - 4)).map((l) => theme.muted(l)),
+    })
+  }
+
   const box = renderBox({
-    title: tr('commands.memory.search.boxTitle', { query: plain(query), count: candidates.length }),
+    title:
+      isExact && total !== undefined
+        ? tr('commands.memory.search.exactBoxTitle', { query: plain(query), start, end, total })
+        : tr('commands.memory.search.boxTitle', { query: plain(query), count: candidates.length }),
     width,
     theme,
-    sections: [
-      {
-        title: tr('commands.memory.search.sectionCandidates', { count: candidates.length }),
-        lines,
-      },
-    ],
+    sections,
   })
   out.write(`${box}\n`)
 
@@ -938,7 +1201,7 @@ export function parseGetArgs(
       if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(tr('commands.common.unknownOption', { arg }))
+      throw unknownFlagError(arg, locale)
     } else if (id !== undefined) {
       throw new UsageError(tr('commands.memory.tooManyIds'))
     } else {
@@ -1094,7 +1357,7 @@ export function parseLsArgs(
       if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(tr('commands.common.unknownOption', { arg }))
+      throw unknownFlagError(arg, locale)
     } else if (groupBy !== undefined) {
       throw new UsageError(tr('commands.memory.ls.tooManyGroupBy'))
     } else {
@@ -1126,7 +1389,11 @@ function formatBrowseItems(
   if (!items.length) return [theme.muted(tr('commands.memory.ls.noMemories'))]
   return items.map((item) => {
     const tags = [theme.muted(kindLabel(item.kind, locale))]
-    if (item.isPinned) tags.push(theme.bold(tr('commands.memory.pinned')))
+    if (item.bootMode === 'full') tags.push(theme.bold(tr('commands.memory.bootMode.full')))
+    else if (item.bootMode === 'index') tags.push(theme.bold(tr('commands.memory.bootMode.index')))
+    else if (item.bootMode === undefined && item.isPinned) {
+      tags.push(theme.bold(tr('commands.memory.pinned')))
+    }
     const sceneText = formatSceneInline(item, locale)
     if (sceneText) tags.push(theme.muted(sceneText))
     return `${theme.bold(plain(item.title))}  ${tags.join(' · ')}  ${theme.muted(plain(item.shortId))}`
@@ -1305,7 +1572,7 @@ export function parseAddArgs(
       else if (arg === '--valid-to') validTo = parseValidTo(val, false, locale)
       else platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(tr('commands.common.unknownOption', { arg }))
+      throw unknownFlagError(arg, locale)
     } else if (positionalTitle !== undefined) {
       throw new UsageError(tr('commands.memory.add.tooManyTitles'))
     } else {
@@ -1518,12 +1785,15 @@ export function parseEditArgs(
   title?: string
   content?: string
   fromStdin: boolean
+  patches: EditPatchSpec[]
+  changeSummary?: string
   topics?: string[]
   envs?: string[]
   realms?: string[]
   projects?: string[]
   runtimes?: string[]
   isPinned?: boolean
+  bootMode?: BootMode
   disclosure?: string | null
   validTo?: string | null
   expectedVersion?: number
@@ -1535,12 +1805,15 @@ export function parseEditArgs(
   let title: string | undefined
   let content: string | undefined
   let fromStdin = false
+  const patches: EditPatchSpec[] = []
+  let changeSummary: string | undefined
   let topics: string[] | undefined
   let envs: string[] | undefined
   let realms: string[] | undefined
   let projects: string[] | undefined
   let runtimes: string[] | undefined
   let isPinned: boolean | undefined
+  let bootMode: BootMode | undefined
   let disclosure: string | null | undefined
   let validTo: string | null | undefined
   let expectedVersion: number | undefined
@@ -1556,12 +1829,76 @@ export function parseEditArgs(
     }
     if (!endOfFlags && arg === '--json') json = true
     else if (!endOfFlags && arg === '--stdin') fromStdin = true
-    else if (!endOfFlags && arg === '--pinned') {
+    else if (!endOfFlags && (arg === '--pinned' || arg === '--pin')) {
       if (isPinned === false) throw new UsageError(tr('commands.memory.edit.pinnedConflict'))
+      if (bootMode !== undefined) {
+        throw new UsageError(tr('commands.memory.edit.bootModePinnedConflict'))
+      }
       isPinned = true
-    } else if (!endOfFlags && arg === '--unpinned') {
+    } else if (!endOfFlags && (arg === '--unpinned' || arg === '--unpin')) {
       if (isPinned === true) throw new UsageError(tr('commands.memory.edit.pinnedConflict'))
+      if (bootMode !== undefined) {
+        throw new UsageError(tr('commands.memory.edit.bootModePinnedConflict'))
+      }
       isPinned = false
+    } else if (!endOfFlags && (arg === '--boot-mode' || arg.startsWith('--boot-mode='))) {
+      if (isPinned !== undefined) {
+        throw new UsageError(tr('commands.memory.edit.bootModePinnedConflict'))
+      }
+      const [val, next] = readInlineOrNextValue(argv, i, '--boot-mode')
+      i = next
+      if (val === undefined || !val.trim()) {
+        throw new UsageError(tr('commands.memory.missingFlagValue', { flag: '--boot-mode' }))
+      }
+      bootMode = parseBootModeValue(val, locale)
+    } else if (!endOfFlags && arg.startsWith('--replace=')) {
+      throw new UsageError(tr('commands.memory.edit.missingReplaceArgs'))
+    } else if (!endOfFlags && arg === '--replace') {
+      const oldText = argv[i + 1]
+      const newText = argv[i + 2]
+      if (oldText === undefined || newText === undefined) {
+        throw new UsageError(tr('commands.memory.edit.missingReplaceArgs'))
+      }
+      i += 2
+      if (!oldText.trim()) throw new UsageError(tr('commands.memory.edit.emptyReplaceOld'))
+      if (newText !== '' && !newText.trim()) {
+        throw new UsageError(tr('commands.memory.edit.whitespaceReplaceNew'))
+      }
+      patches.push({ kind: 'replace', old_text: oldText, new_text: newText })
+    } else if (!endOfFlags && (arg === '--delete-text' || arg.startsWith('--delete-text='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--delete-text')
+      i = next
+      if (val === undefined) throw new UsageError(tr('commands.memory.edit.missingDeleteText'))
+      if (!val.trim()) throw new UsageError(tr('commands.memory.edit.emptyDeleteText'))
+      patches.push({ kind: 'replace', old_text: val, new_text: '' })
+    } else if (!endOfFlags && arg.startsWith('--insert-under=')) {
+      throw new UsageError(tr('commands.memory.edit.missingInsertUnderArgs'))
+    } else if (!endOfFlags && arg === '--insert-under') {
+      const heading = argv[i + 1]
+      const text = argv[i + 2]
+      if (heading === undefined || text === undefined) {
+        throw new UsageError(tr('commands.memory.edit.missingInsertUnderArgs'))
+      }
+      i += 2
+      const cleanHeading = heading.trim()
+      if (!cleanHeading || cleanHeading.length > HEADING_MAX) {
+        throw new UsageError(tr('commands.memory.edit.emptyInsertUnderHeading'))
+      }
+      if (!text.trim()) throw new UsageError(tr('commands.memory.edit.emptyInsertUnderText'))
+      patches.push({ kind: 'insert_under_heading', heading: cleanHeading, text })
+    } else if (!endOfFlags && (arg === '--append' || arg.startsWith('--append='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--append')
+      i = next
+      if (val === undefined) throw new UsageError(tr('commands.memory.edit.missingAppendText'))
+      if (!val.trim()) throw new UsageError(tr('commands.memory.edit.emptyAppendText'))
+      patches.push({ kind: 'append', text: val })
+    } else if (!endOfFlags && (arg === '--change-summary' || arg.startsWith('--change-summary='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--change-summary')
+      i = next
+      if (val === undefined) {
+        throw new UsageError(tr('commands.memory.missingFlagValue', { flag: '--change-summary' }))
+      }
+      changeSummary = parseChangeSummaryValue(val, locale)
     } else if (
       !endOfFlags &&
       (arg === '--title' ||
@@ -1603,7 +1940,7 @@ export function parseEditArgs(
       else if (arg === '--expected-version') expectedVersion = parseVersion(val, locale)
       else platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(tr('commands.common.unknownOption', { arg }))
+      throw unknownFlagError(arg, locale)
     } else if (id !== undefined) {
       throw new UsageError(tr('commands.memory.tooManyIds'))
     } else {
@@ -1615,17 +1952,26 @@ export function parseEditArgs(
   if (content !== undefined && fromStdin) {
     throw new UsageError(tr('commands.memory.edit.contentStdinConflict'))
   }
+  if (patches.length > 0 && (content !== undefined || fromStdin)) {
+    throw new UsageError(tr('commands.memory.edit.contentPatchConflict'))
+  }
+  if (patches.length > EDIT_PATCHES_MAX) {
+    throw new UsageError(tr('commands.memory.edit.tooManyPatches', { max: EDIT_PATCHES_MAX }))
+  }
   return {
     id,
     title,
     content,
     fromStdin,
+    patches,
+    changeSummary,
     topics,
     envs,
     realms,
     projects,
     runtimes,
     isPinned,
+    bootMode,
     disclosure,
     validTo,
     expectedVersion,
@@ -1657,12 +2003,14 @@ export async function editCommand(
   const hasFields =
     options.title !== undefined ||
     content !== undefined ||
+    options.patches.length > 0 ||
     options.topics !== undefined ||
     options.envs !== undefined ||
     options.realms !== undefined ||
     options.projects !== undefined ||
     options.runtimes !== undefined ||
     options.isPinned !== undefined ||
+    options.bootMode !== undefined ||
     options.disclosure !== undefined ||
     options.validTo !== undefined
 
@@ -1682,11 +2030,15 @@ export async function editCommand(
     ...(options.expectedVersion !== undefined ? { expected_version: options.expectedVersion } : {}),
     ...(options.title !== undefined ? { title: options.title } : {}),
     ...(content !== undefined ? { content } : {}),
+    ...(options.patches.length === 1 ? { patch: options.patches[0] } : {}),
+    ...(options.patches.length > 1 ? { patches: options.patches } : {}),
+    ...(options.changeSummary !== undefined ? { change_summary: options.changeSummary } : {}),
     ...(options.topics !== undefined ? { topics: options.topics } : {}),
     ...(options.envs !== undefined ? { envs: options.envs } : {}),
     ...(options.realms !== undefined ? { realms: options.realms } : {}),
     ...(options.projects !== undefined ? { projects: options.projects } : {}),
     ...(options.runtimes !== undefined ? { runtimes: options.runtimes } : {}),
+    ...(options.bootMode !== undefined ? { boot_mode: options.bootMode } : {}),
     ...(options.isPinned !== undefined ? { is_pinned: options.isPinned } : {}),
     ...(options.disclosure !== undefined ? { disclosure: options.disclosure } : {}),
     ...(options.validTo !== undefined ? { valid_to: options.validTo } : {}),
@@ -1695,11 +2047,14 @@ export async function editCommand(
   if (
     toolArgs.title === undefined &&
     toolArgs.content === undefined &&
+    toolArgs.patch === undefined &&
+    toolArgs.patches === undefined &&
     toolArgs.topics === undefined &&
     toolArgs.envs === undefined &&
     toolArgs.realms === undefined &&
     toolArgs.projects === undefined &&
     toolArgs.runtimes === undefined &&
+    toolArgs.boot_mode === undefined &&
     toolArgs.is_pinned === undefined &&
     toolArgs.disclosure === undefined &&
     toolArgs.valid_to === undefined
@@ -1775,7 +2130,7 @@ export function parseDeleteArgs(
       if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(tr('commands.common.unknownOption', { arg }))
+      throw unknownFlagError(arg, locale)
     } else if (id !== undefined) {
       throw new UsageError(tr('commands.memory.tooManyIds'))
     } else {
@@ -1820,7 +2175,7 @@ export async function deleteCommand(
     id: options.id,
     ...(options.expectedVersion !== undefined ? { expected_version: options.expectedVersion } : {}),
   }
-  const { structured } = await requireMemoryTool<{ deleted: boolean; id: string }>(
+  const { structured } = await requireMemoryTool<DeleteResultData>(
     config,
     'kioku_delete',
     toolArgs,
@@ -1834,6 +2189,27 @@ export async function deleteCommand(
 
   const theme = createTheme({ stream: out, env })
   out.write(`${theme.ok('✓')} ${tr('commands.memory.delete.deleted', { id: plain(options.id) })}\n`)
+  const affected = Array.isArray(structured?.affectedBacklinks)
+    ? structured.affectedBacklinks.filter((item): item is AffectedBacklinkData =>
+        Boolean(item && typeof item === 'object' && typeof item.shortId === 'string'),
+      )
+    : []
+  if (affected.length) {
+    out.write(
+      `${theme.warn('!')} ${tr('commands.memory.delete.affectedBacklinksHeader', { count: affected.length })}\n`,
+    )
+    for (const item of affected.slice(0, MAX_DELETE_BACKLINKS_LISTED)) {
+      const title = typeof item.title === 'string' ? plain(item.title) : ''
+      const suffix = title ? `  ${title}` : ''
+      out.write(`  - ${plain(item.shortId)}${suffix}\n`)
+    }
+    const hidden = affected.length - MAX_DELETE_BACKLINKS_LISTED
+    if (hidden > 0) {
+      out.write(
+        `  ${theme.muted(tr('commands.memory.delete.affectedBacklinksMore', { count: hidden }))}\n`,
+      )
+    }
+  }
   return 0
 }
 
@@ -1848,11 +2224,23 @@ export function parseBootArgs(
   locale: Locale = getLocale(),
 ): {
   project?: string
+  env?: string
+  realm?: string
+  runtime?: string
+  deviceKey?: string
+  budget?: number
+  episodeLimit?: number
   platform?: string
   json: boolean
 } {
   const tr = tFor(locale)
   let project: string | undefined
+  let envTag: string | undefined
+  let realm: string | undefined
+  let runtime: string | undefined
+  let deviceKey: string | undefined
+  let budget: number | undefined
+  let episodeLimit: number | undefined
   let platform: string | undefined
   let json = false
   let endOfFlags = false
@@ -1863,21 +2251,79 @@ export function parseBootArgs(
       continue
     }
     if (!endOfFlags && arg === '--json') json = true
-    else if (!endOfFlags && arg === '--project') {
-      const val = argv[++i]
+    else if (!endOfFlags && (arg === '--project' || arg.startsWith('--project='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--project')
+      i = next
       if (!val) throw new UsageError(tr('commands.memory.search.missingProject'))
       project = validateSceneTag(val, '--project', locale)
-    } else if (!endOfFlags && arg === '--platform') {
-      const val = argv[++i]
+    } else if (!endOfFlags && (arg === '--env' || arg.startsWith('--env='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--env')
+      i = next
+      if (!val) throw new UsageError(tr('commands.memory.search.missingEnv'))
+      envTag = validateSceneTag(val, '--env', locale)
+    } else if (!endOfFlags && (arg === '--realm' || arg.startsWith('--realm='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--realm')
+      i = next
+      if (!val) throw new UsageError(tr('commands.memory.search.missingRealm'))
+      realm = validateSceneTag(val, '--realm', locale)
+    } else if (!endOfFlags && (arg === '--runtime' || arg.startsWith('--runtime='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--runtime')
+      i = next
+      if (!val) throw new UsageError(tr('commands.memory.search.missingRuntime'))
+      runtime = validateSceneTag(val, '--runtime', locale)
+    } else if (!endOfFlags && (arg === '--device-key' || arg.startsWith('--device-key='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--device-key')
+      i = next
+      if (val === undefined) throw new UsageError(tr('commands.memory.boot.missingDeviceKey'))
+      deviceKey = parseDeviceKeyValue(val, locale)
+    } else if (!endOfFlags && (arg === '--budget' || arg.startsWith('--budget='))) {
+      const [raw, next] = readInlineOrNextValue(argv, i, '--budget')
+      i = next
+      if (!raw) throw new UsageError(tr('commands.memory.boot.missingBudget'))
+      budget = parseBoundedInt(
+        raw,
+        BOOT_BUDGET_MIN,
+        BOOT_BUDGET_MAX,
+        tr('commands.memory.boot.invalidBudget', {
+          min: BOOT_BUDGET_MIN,
+          max: BOOT_BUDGET_MAX,
+        }),
+      )
+    } else if (!endOfFlags && (arg === '--episode-limit' || arg.startsWith('--episode-limit='))) {
+      const [raw, next] = readInlineOrNextValue(argv, i, '--episode-limit')
+      i = next
+      if (!raw) throw new UsageError(tr('commands.memory.boot.missingEpisodeLimit'))
+      episodeLimit = parseBoundedInt(
+        raw,
+        BOOT_EPISODE_LIMIT_MIN,
+        BOOT_EPISODE_LIMIT_MAX,
+        tr('commands.memory.boot.invalidEpisodeLimit', {
+          min: BOOT_EPISODE_LIMIT_MIN,
+          max: BOOT_EPISODE_LIMIT_MAX,
+        }),
+      )
+    } else if (!endOfFlags && (arg === '--platform' || arg.startsWith('--platform='))) {
+      const [val, next] = readInlineOrNextValue(argv, i, '--platform')
+      i = next
       if (!val) throw new UsageError(tr('commands.common.missingPlatformFlag'))
       platform = val
     } else if (!endOfFlags && arg.startsWith('-')) {
-      throw new UsageError(tr('commands.common.unknownOption', { arg }))
+      throw unknownFlagError(arg, locale)
     } else {
-      throw new UsageError(tr('commands.memory.boot.extraArg', { arg }))
+      throw new UsageError(tr('commands.memory.boot.extraArg', { arg: redactArgToken(arg) }))
     }
   }
-  return { project, platform, json }
+  return {
+    project,
+    env: envTag,
+    realm,
+    runtime,
+    deviceKey,
+    budget,
+    episodeLimit,
+    platform,
+    json,
+  }
 }
 
 export async function bootCommand(
@@ -1894,7 +2340,16 @@ export async function bootCommand(
   const options = parseBootArgs(argv, locale)
   const { config } = await resolveIdentity({ platform: options.platform, env, stdin, out })
 
-  const query = options.project ? `?project=${encodeURIComponent(options.project)}` : ''
+  const params = new URLSearchParams()
+  if (options.project) params.set('project', options.project)
+  if (options.env) params.set('env', options.env)
+  if (options.realm) params.set('realm', options.realm)
+  if (options.runtime) params.set('runtime', options.runtime)
+  if (options.deviceKey) params.set('deviceKey', options.deviceKey)
+  if (options.budget !== undefined) params.set('budget', String(options.budget))
+  if (options.episodeLimit !== undefined) params.set('episodeLimit', String(options.episodeLimit))
+  const qs = params.toString()
+  const query = qs ? `?${qs}` : ''
   const { status, data } = await memoryRequest(config, 'GET', `/v1/boot${query}`, undefined, locale)
   if (status !== 200 || !data) throwForStatus(status, data, config.key, locale)
 
@@ -1908,6 +2363,16 @@ export async function bootCommand(
   const episodes = Array.isArray(boot.episodes) ? boot.episodes : []
   const omitted = Array.isArray(boot.omitted) ? boot.omitted : []
   const omittedItems = Array.isArray(boot.omittedItems) ? boot.omittedItems : []
+  const linkedTitles =
+    boot.linkedTitles && typeof boot.linkedTitles === 'object' && !Array.isArray(boot.linkedTitles)
+      ? Object.entries(boot.linkedTitles).filter(
+          (pair): pair is [string, string] =>
+            typeof pair[0] === 'string' &&
+            Boolean(pair[0].trim()) &&
+            typeof pair[1] === 'string' &&
+            Boolean(pair[1].trim()),
+        )
+      : []
   const isCatalogItem = (item: BootOmittedItemData) =>
     item.reason === 'index' || (!item.reason && item.bootMode === 'index')
   const catalogItems = omittedItems.filter(isCatalogItem)
@@ -1917,7 +2382,13 @@ export async function bootCommand(
   const width = boxWidthFor(out)
   const indentWrapWidth = Math.max(20, width - 6)
 
-  if (!entries.length && !episodes.length && !omittedItems.length && !omitted.length) {
+  if (
+    !entries.length &&
+    !episodes.length &&
+    !omittedItems.length &&
+    !omitted.length &&
+    !linkedTitles.length
+  ) {
     const emptyBox = renderBox({
       title: tr('commands.memory.boot.emptyBoxTitle'),
       width,
@@ -2022,6 +2493,16 @@ export async function bootCommand(
     })
   }
 
+  if (linkedTitles.length) {
+    const linkedLines = linkedTitles.map(
+      ([shortId, title]) => `${theme.muted(plain(shortId))}  ${plain(title)}`,
+    )
+    sections.push({
+      title: tr('commands.memory.boot.sectionLinkedTitles', { count: linkedTitles.length }),
+      lines: linkedLines,
+    })
+  }
+
   const boxTitle = entries.length
     ? tr('commands.memory.boot.titlePinned', { count: entries.length })
     : catalogItems.length
@@ -2030,7 +2511,9 @@ export async function bootCommand(
         ? tr('commands.memory.boot.titleEpisodes', { count: episodes.length })
         : overflowCount
           ? tr('commands.memory.boot.titleOverflow', { count: overflowCount })
-          : tr('commands.memory.boot.titleDefault')
+          : linkedTitles.length
+            ? tr('commands.memory.boot.titleLinkedTitles', { count: linkedTitles.length })
+            : tr('commands.memory.boot.titleDefault')
 
   const box = renderBox({
     title: boxTitle,

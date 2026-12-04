@@ -1,6 +1,6 @@
 # Kioku Plugin for ZCode
 
-Connects ZCode to Kioku long-term memory: injects startup boot context on session start, injects recall candidates on each prompt, submits completed turns to Kioku for session summaries, and provides all 9 `kioku_*` MCP tools (reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs) via a built-in stdio MCP bridge.
+Connects ZCode to Kioku long-term memory: injects startup boot context on session start, injects recall candidates on each prompt, submits completed turns to Kioku for session summaries, and provides `kioku_*` MCP tools according to access key permissions (up to 9 with full permissions: reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs) via a built-in stdio MCP bridge.
 
 ## Setup
 
@@ -45,5 +45,5 @@ npx @kioku-memory/cli doctor zcode
   - `UserPromptSubmit`: runs hybrid recall for the current prompt and caches the user prompt for turn reporting.
   - `Stop`: submits the turn's prompt and assistant reply to `turn.end` for session summary extraction (uses `last_assistant_message` first, falling back to the trailing JSONL entry in `transcript_path`).
   - Any network or parse failure fails silently (exit code `0`, empty stdout) without interrupting normal chat.
-- **MCP memory tools (`.mcp.json`)**: Declares the `kioku` stdio server, with `hooks/mcp-stdio.mjs` forwarding JSON-RPC 2.0 requests to Kioku's `/v1/mcp` Streamable HTTP endpoint (exposing all 9 `kioku_*` tools).
+- **MCP memory tools (`.mcp.json`)**: Declares the `kioku` stdio server, with `hooks/mcp-stdio.mjs` forwarding JSON-RPC 2.0 requests to Kioku's `/v1/mcp` Streamable HTTP endpoint (exposing `kioku_*` tools according to access key permissions; up to 9 with full permissions).
 - **Internationalization**: Both lifecycle hooks and `hooks/mcp-stdio.mjs` honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.

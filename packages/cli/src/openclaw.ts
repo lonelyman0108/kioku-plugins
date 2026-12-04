@@ -291,16 +291,21 @@ export async function setupOpenclaw(options: SetupOptions, io: SetupIo): Promise
     return 0
   }
   if (!same) await writeProfile('openclaw', { url, key }, env)
-  // 工具清单先取一份留在本机：插件第一次登记工具时就有得用。取不到不算失败，插件自己会再取
+  // 工具清单先取一份留在本机：插件第一次登记工具时就有得用。取不到不算失败，插件自己会再取；
+  // 地址或访问密钥变了却没写下新清单时，删掉旧缓存避免暴露上一密钥权限的工具
+  let cacheUpdated = false
   if (options.check) {
     try {
       const tools = await listTools({ url, key, locale })
       // 一个工具都没有的回答不留：留下的话插件会当成新取到的清单用上一小时
-      if (tools.length) await writeToolCache('openclaw', { url, tools }, env)
+      if (tools.length) {
+        cacheUpdated = await writeToolCache('openclaw', { url, key, tools }, env)
+      }
     } catch {
       // 留给插件
     }
   }
+  if (!same && !cacheUpdated) await removeToolCache('openclaw', env)
   // 访问密钥这时已经写下了：后面改 OpenClaw 的配置不成也不算失败，把要做的列出来
   const todo: [string, string][] = []
   let result = await applySetting(env, ACCESS, 'true')

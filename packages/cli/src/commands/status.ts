@@ -24,6 +24,11 @@ export function getStatusUsage(locale: Locale = getLocale()): string {
 
 export const STATUS_USAGE = getStatusUsage('zh-CN')
 
+function unknownFlagError(arg: string, locale: Locale): UsageError {
+  const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
+  return new UsageError(tFor(locale)('commands.common.unknownOption', { arg: plain(flagName) }))
+}
+
 export function parseStatusArgs(
   argv: string[],
   locale: Locale = getLocale(),
@@ -37,7 +42,7 @@ export function parseStatusArgs(
       const val = argv[++i]
       if (!val) throw new UsageError(tr('commands.common.missingServerUrl'))
       options.serverUrl = val
-    } else throw new UsageError(tr('commands.common.unknownOption', { arg }))
+    } else throw unknownFlagError(arg, locale)
   }
   return options
 }
@@ -147,7 +152,12 @@ function platformSummaryLines(
                 })
               : tr('commands.status.generalOnly')
         parts.push(realmText)
-        lines.push(`  ${theme.muted(parts.join(' · '))}`)
+        const pendingCount = row.who.pendingDreamCount
+        const pendingSuffix =
+          typeof pendingCount === 'number' && pendingCount > 0
+            ? ` · ${theme.warn(tr('commands.status.pendingDreamCount', { count: pendingCount }))}`
+            : ''
+        lines.push(`  ${theme.muted(parts.join(' · '))}${pendingSuffix}`)
       }
     }
   }

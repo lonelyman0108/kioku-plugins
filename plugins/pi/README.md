@@ -1,6 +1,6 @@
 # Kioku Extension for pi
 
-Injects Kioku boot context before the first prompt of a session: pinned memories for the active client lens, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates before every prompt, reports completed turns to Kioku for batched session summaries, and registers the Kioku MCP server providing all 9 `kioku_*` tools for reading/writing memories, inspecting version history (`kioku_history`), and listing available credential slugs.
+Injects Kioku boot context before the first prompt of a session: pinned memories for the active scope, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates before every prompt, reports completed turns to Kioku for batched session summaries, and registers the Kioku MCP server providing `kioku_*` tools according to access key permissions (up to 9 with full permissions for reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs).
 
 The extension is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect without reinstalling.
 

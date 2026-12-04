@@ -320,8 +320,12 @@ async function main(platform) {
   const tools = join(root, 'tools')
   for (const dir of [home, work, tools]) mkdirSync(dir, { recursive: true })
   const runtimeFamily = platform === 'claude-code' ? 'claudecode' : platform
-  const kioku = await startFakeKioku(runtimeFamily)
-  const model = await startFakeModel()
+  // 默认 E2E 使用全权密钥，与下方核对读写及凭据工具清单一致
+  const kioku = await startFakeKioku(runtimeFamily, {
+    canWrite: true,
+    canResolveCredentials: true,
+  })
+  const model = await startFakeModel({ expectWrite: true, expectCredentials: true })
   // 主目录与配置目录都换掉；PATH 前面加上装平台的那个目录
   const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
   const env = {
@@ -404,7 +408,7 @@ async function main(platform) {
     if (spec.tools === 'search') {
       check(
         saw('found'),
-        '模型搜工具的结果里有 Kioku 的工具（含 kioku_get、kioku_history 与 kioku_list_credentials）',
+        '模型搜工具的结果里有 Kioku 的工具（含 kioku_get、kioku_history、kioku_update 与 kioku_list_credentials）',
       )
       check(!saw('legacyFound'), '模型搜工具的结果里不含已移除的旧工具（kioku_transfer）')
     } else if (spec.tools === 'mcp') {
@@ -412,7 +416,7 @@ async function main(platform) {
     } else {
       check(
         saw('tools'),
-        '模型的请求的工具清单里有 Kioku 的工具（含 kioku_get、kioku_history 与 kioku_list_credentials）',
+        '模型的请求的工具清单里有 Kioku 的工具（含 kioku_get、kioku_history、kioku_update 与 kioku_list_credentials）',
       )
       check(!saw('legacyTools'), '模型的请求的工具清单里不含已移除的旧工具（kioku_transfer）')
     }

@@ -10,26 +10,51 @@ export const MODEL = 'e2e-model'
 export const BOOT_MARK = 'KIOKU-E2E-BOOT'
 export const RECALL_MARK = 'KIOKU-E2E-RECALL'
 
+const PATCH_SCHEMA = {
+  type: 'object',
+  properties: {
+    kind: {
+      type: 'string',
+      enum: ['replace', 'insert_under_heading', 'append'],
+      description: '补丁类型',
+    },
+    old_text: { type: 'string', description: '待替换的原文片段（replace 必填）' },
+    new_text: { type: 'string', description: '替换后的文本（传空字符串删除原文）' },
+    heading: { type: 'string', description: '目标标题行（insert_under_heading 必填）' },
+    text: { type: 'string', description: '插入或追加的文本' },
+  },
+  required: ['kind'],
+}
+
 const TOOLS = [
   {
     name: 'kioku_boot',
-    description: '加载当前终端透镜对应的常驻记忆与近期会话摘要',
+    description: '加载当前场景对应的常驻记忆与近期会话摘要',
     inputSchema: {
       type: 'object',
       properties: {
         project: { type: 'string', description: '当前项目标识' },
         device_key: { type: 'string', description: '当前设备标识' },
+        env: { type: 'string', description: '临时环境焦点覆盖' },
+        realm: { type: 'string', description: '临时场域焦点覆盖' },
+        runtime: { type: 'string', description: '临时客户端焦点覆盖' },
       },
     },
   },
   {
     name: 'kioku_search',
-    description: '按混合检索（向量 + 中文全文 + 场景亲和 + 一跳双链）召回记忆线索',
+    description: '按混合检索或精确子串检索召回记忆线索',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: '查询语句或关键词' },
+        mode: {
+          type: 'string',
+          enum: ['hybrid', 'exact'],
+          description: '检索模式：hybrid（默认）或 exact（精确子串检索）',
+        },
         limit: { type: 'integer', description: '返回条数，默认 10' },
+        offset: { type: 'integer', description: '精确检索分页偏移量（0–5000）' },
         env: { type: 'string', description: '临时环境焦点覆盖' },
         realm: { type: 'string', description: '临时场域焦点覆盖' },
         project: { type: 'string', description: '临时项目焦点覆盖' },
@@ -43,7 +68,15 @@ const TOOLS = [
     description: '按短 ID（m-xxxxxx）或精确标题读取记忆正文、元数据、双链邻居与凭据引用状态',
     inputSchema: {
       type: 'object',
-      properties: { id: { type: 'string', description: '记忆短 ID（如 m-234abc）或精确标题' } },
+      properties: {
+        id: { type: 'string', description: '记忆短 ID（如 m-234abc）或精确标题' },
+        view: {
+          type: 'string',
+          enum: ['full', 'outline'],
+          description: '读取模式：full（默认）或 outline（仅纲要）',
+        },
+        section: { type: 'string', description: '按章节标题读取对应片段' },
+      },
       required: ['id'],
     },
   },
@@ -97,12 +130,19 @@ const TOOLS = [
       type: 'object',
       properties: {
         title: { type: 'string', description: '标题' },
+        summary: { type: 'string', description: '一句话摘要' },
         content: { type: 'string', description: 'Markdown 正文' },
+        change_summary: { type: 'string', description: '变更说明' },
         topics: { type: 'array', items: { type: 'string' }, description: '主题标签列表' },
         envs: { type: 'array', items: { type: 'string' }, description: '适用环境列表' },
         realms: { type: 'array', items: { type: 'string' }, description: '适用场域列表' },
         projects: { type: 'array', items: { type: 'string' }, description: '适用项目标识列表' },
         runtimes: { type: 'array', items: { type: 'string' }, description: '适用客户端标识列表' },
+        boot_mode: {
+          type: 'string',
+          enum: ['none', 'index', 'full'],
+          description: '启动加载模式',
+        },
         is_pinned: { type: 'boolean', description: '是否作为常驻记忆在会话启动时自动注入' },
         disclosure: { type: 'string', description: '何时需要想起此条的简短说明' },
         valid_to: { type: 'string', description: '过期时间（ISO 8601 带时区）' },
@@ -112,19 +152,29 @@ const TOOLS = [
   },
   {
     name: 'kioku_update',
-    description: '修改已有记忆的标题、正文、场景标签、常驻状态或有效期',
+    description: '修改已有记忆的标题、正文、局部补丁、场景标签、常驻状态或有效期',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', description: '记忆短 ID 或精确标题' },
         expected_version: { type: 'integer', description: '期望版本号（乐观锁）' },
         title: { type: 'string' },
+        summary: { type: 'string' },
         content: { type: 'string' },
+        patch: PATCH_SCHEMA,
+        patches: {
+          type: 'array',
+          items: PATCH_SCHEMA,
+          description: '多块原子局部补丁列表（最多 10 块）',
+        },
+        change_summary: { type: 'string' },
+        verified: { type: 'boolean' },
         topics: { type: 'array', items: { type: 'string' } },
         envs: { type: 'array', items: { type: 'string' } },
         realms: { type: 'array', items: { type: 'string' } },
         projects: { type: 'array', items: { type: 'string' } },
         runtimes: { type: 'array', items: { type: 'string' } },
+        boot_mode: { type: 'string', enum: ['none', 'index', 'full'] },
         is_pinned: { type: 'boolean' },
         disclosure: { type: 'string' },
         valid_to: { type: 'string' },
@@ -140,11 +190,24 @@ const TOOLS = [
       properties: {
         id: { type: 'string', description: '记忆短 ID 或精确标题' },
         expected_version: { type: 'integer', description: '期望版本号' },
+        change_summary: { type: 'string', description: '删除原因说明' },
       },
       required: ['id'],
     },
   },
 ]
+
+const WRITE_TOOLS = new Set(['kioku_create', 'kioku_update', 'kioku_delete'])
+const CREDENTIAL_TOOLS = new Set(['kioku_list_credentials'])
+
+// 与服务端 MCP 工具权限裁剪契约一致：按访问密钥的写入与凭据解析权限返回可见工具子集
+export function visibleTools({ canWrite = true, canResolveCredentials = true } = {}) {
+  return TOOLS.filter((tool) => {
+    if (WRITE_TOOLS.has(tool.name) && !canWrite) return false
+    if (CREDENTIAL_TOOLS.has(tool.name) && !canResolveCredentials) return false
+    return true
+  })
+}
 
 function listen(handler) {
   const server = createServer((req, res) => {
@@ -217,9 +280,11 @@ function eventProblem(body) {
 // 假的 Kioku。runtimeFamily 决定生命周期输出的格式，和服务端的 hostOutput 一样
 export async function startFakeKioku(
   runtimeFamily,
-  { apiGeneration = 3, databaseState = 'ok' } = {},
+  { apiGeneration = 3, databaseState = 'ok', canWrite = true, canResolveCredentials = true } = {},
 ) {
   const requests = []
+  const allowedTools = visibleTools({ canWrite, canResolveCredentials })
+  const allowedToolNames = new Set(allowedTools.map((tool) => tool.name))
   const hostOutput = (event, context) => {
     if (!context) return { mode: 'none', value: null }
     const hookEventName = event === 'session.start' ? 'SessionStart' : 'UserPromptSubmit'
@@ -266,12 +331,12 @@ export async function startFakeKioku(
     }
     requests.push({ method: req.method, path: req.url, authorized, body })
     if (req.url === '/v1/health') {
-      if (databaseState === 'unavailable') {
+      if (databaseState === 'unavailable' || databaseState === 'failed') {
         return json(res, 503, {
           status: 'unavailable',
           version: 'e2e',
           api: apiGeneration,
-          database: 'unavailable',
+          database: databaseState,
         })
       }
       return json(
@@ -282,7 +347,7 @@ export async function startFakeKioku(
           : { status: 'ok', version: 'e2e', api: apiGeneration },
       )
     }
-    if (databaseState === 'unavailable') {
+    if (databaseState === 'unavailable' || databaseState === 'failed') {
       return json(res, 503, { error: '数据库暂时无法连接', code: 'database_unavailable' })
     }
     if (!authorized) {
@@ -298,14 +363,17 @@ export async function startFakeKioku(
           runtimeFamily,
           envs: [],
           allowedRealms: null,
-          canWrite: true,
-          canResolveCredentials: false,
+          focusRealms: null,
+          canWrite,
+          canResolveCredentials,
         },
         client: {
           slug: runtimeFamily,
           name: `e2e ${runtimeFamily}`,
           runtimeFamily,
         },
+        locale: 'zh-CN',
+        pendingDreamCount: 0,
         primaryCircle: {
           slug: 'default',
           name: 'Kioku',
@@ -370,48 +438,58 @@ export async function startFakeKioku(
           instructions: 'Kioku 长期记忆服务',
         })
       }
-      if (body.method === 'tools/list') return reply({ tools: TOOLS })
+      if (body.method === 'tools/list') return reply({ tools: allowedTools })
       if (body.method === 'tools/call') {
         const name = String(body.params?.name ?? '')
+        if (!allowedToolNames.has(name)) {
+          return json(res, 200, {
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32602, message: `Tool ${name} not found` },
+          })
+        }
         const args =
           body.params?.arguments && typeof body.params.arguments === 'object'
             ? body.params.arguments
             : {}
         const structuredContent =
-          name === 'kioku_list_credentials' || name === 'kioku_history'
-            ? { items: [] }
-            : name === 'kioku_delete'
-              ? { deleted: true, id: String(args.id ?? 'm-222222') }
-              : name === 'kioku_browse'
-                ? { groupBy: String(args.group_by ?? 'project'), groups: [], truncated: false }
-                : ['kioku_get', 'kioku_create', 'kioku_update'].includes(name)
-                  ? {
-                      entry: {
-                        id: '11111111-1111-4111-8111-111111111111',
-                        shortId: 'm-222222',
-                        kind: 'entry',
-                        title: String(args.title ?? 'e2e'),
-                        content: String(args.content ?? 'e2e'),
-                        disclosure: null,
-                        isPinned: false,
-                        envs: [],
-                        realms: [],
-                        projects: [],
-                        runtimes: [],
-                        topics: [],
-                        deviceKey: null,
-                        projectSlug: null,
-                        validTo: null,
-                        version: 1,
-                        createdAt: '2026-01-01T00:00:00.000Z',
-                        updatedAt: '2026-01-01T00:00:00.000Z',
-                        deletedAt: null,
-                      },
-                      outboundLinks: [],
-                      backlinks: [],
-                      credentialRefs: [],
-                    }
-                  : undefined
+          name === 'kioku_search' && args.mode === 'exact'
+            ? { mode: 'exact', total: 0, offset: Number(args.offset ?? 0), candidates: [] }
+            : name === 'kioku_list_credentials' || name === 'kioku_history'
+              ? { items: [] }
+              : name === 'kioku_delete'
+                ? { deleted: true, id: String(args.id ?? 'm-222222') }
+                : name === 'kioku_browse'
+                  ? { groupBy: String(args.group_by ?? 'project'), groups: [], truncated: false }
+                  : ['kioku_get', 'kioku_create', 'kioku_update'].includes(name)
+                    ? {
+                        entry: {
+                          id: '11111111-1111-4111-8111-111111111111',
+                          shortId: 'm-222222',
+                          kind: 'entry',
+                          title: String(args.title ?? 'e2e'),
+                          content: String(args.content ?? 'e2e'),
+                          disclosure: null,
+                          bootMode: 'none',
+                          isPinned: false,
+                          envs: [],
+                          realms: [],
+                          projects: [],
+                          runtimes: [],
+                          topics: [],
+                          deviceKey: null,
+                          projectSlug: null,
+                          validTo: null,
+                          version: 1,
+                          createdAt: '2026-01-01T00:00:00.000Z',
+                          updatedAt: '2026-01-01T00:00:00.000Z',
+                          deletedAt: null,
+                        },
+                        outboundLinks: [],
+                        backlinks: [],
+                        credentialRefs: [],
+                      }
+                    : undefined
         return reply({
           content: [{ type: 'text', text: `e2e ${name}` }],
           ...(structuredContent ? { structuredContent } : {}),
@@ -438,31 +516,33 @@ export async function startFakeKioku(
       .slice(from)
       .filter((r) => r.path === '/v1/mcp' && r.authorized)
       .map((r) => r.body?.method)
-  return { ...server, requests, events, rejected, mcp }
+  return { ...server, requests, events, rejected, mcp, allowedTools }
 }
 
-// 这次请求里模型看到了什么：注入的两个标记，以及工具清单里有没有 Kioku 的工具
+// 这次请求里模型看到了什么：注入的两个标记，以及工具清单里有没有按当前权限可见的 Kioku 工具
 // （只看 tools 字段：正文里提到工具名不算）
-function seen(raw, body) {
+function seen(raw, body, { expectWrite = true, expectCredentials = true } = {}) {
   const toolsJson = JSON.stringify(body?.tools ?? [])
   const convoJson = JSON.stringify(body?.messages ?? body?.input ?? [])
+  const matchesPermissions = (haystack) => {
+    const hasRead = haystack.includes('kioku_get') && haystack.includes('kioku_history')
+    const hasWrite = haystack.includes('kioku_update')
+    const hasCred = haystack.includes('kioku_list_credentials')
+    return (
+      hasRead && (expectWrite ? hasWrite : !hasWrite) && (expectCredentials ? hasCred : !hasCred)
+    )
+  }
   return {
     boot: raw.includes(BOOT_MARK),
     recall: raw.includes(RECALL_MARK),
-    tools:
-      toolsJson.includes('kioku_get') &&
-      toolsJson.includes('kioku_history') &&
-      toolsJson.includes('kioku_list_credentials'),
+    tools: matchesPermissions(toolsJson),
     legacyTools: toolsJson.includes('kioku_transfer'),
     // 工具的名字，出问题时看得到模型手上到底有什么
     toolNames: (Array.isArray(body?.tools) ? body.tools : [])
       .map((tool) => tool?.function?.name ?? tool?.name ?? tool?.type)
       .slice(0, 60),
     // 对话里（工具的结果）有没有出现 Kioku 的工具：按需搜索工具的平台靠它核对
-    found:
-      convoJson.includes('kioku_get') &&
-      convoJson.includes('kioku_history') &&
-      convoJson.includes('kioku_list_credentials'),
+    found: matchesPermissions(convoJson),
     legacyFound: convoJson.includes('kioku_transfer'),
   }
 }
@@ -482,7 +562,7 @@ const sse = (res) => {
 }
 
 // 假的模型服务：Chat Completions 与 Responses 两种接口，流式与非流式都回同一句
-export async function startFakeModel() {
+export async function startFakeModel({ expectWrite = true, expectCredentials = true } = {}) {
   const requests = []
   let n = 0
   const server = await listen((req, res, raw) => {
@@ -496,7 +576,7 @@ export async function startFakeModel() {
     } catch {
       body = {}
     }
-    const flags = seen(raw, body)
+    const flags = seen(raw, body, { expectWrite, expectCredentials })
     const text = replyText(flags)
     const id = `e2e-${++n}`
     const created = Math.floor(Date.now() / 1000)

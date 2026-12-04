@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { DatabaseUnavailable, KiokuFailure } from '../http.mjs'
 import {
   callTool,
+  keyHashOf,
   listTools,
   mcpCall,
   readToolCacheSync,
@@ -207,5 +208,40 @@ describe('本机留的工具清单', () => {
   it('写不进去时返回假，不抛错', async () => {
     writeFileSync(join(dir, 'kioku'), '占着目录的位置')
     expect(await writeToolCache('openclaw', { url: base, tools: [] }, env)).toBe(false)
+  })
+
+  it('keyHashOf 返回稳定 12 位十六进制指纹，writeToolCache 传入 key 时自动写入 keyHash 且不落盘明文', async () => {
+    const hashA = keyHashOf('kioku_alpha_key')
+    const hashB = keyHashOf('kioku_beta_key')
+    expect(hashA).toMatch(/^[a-f0-9]{12}$/)
+    expect(hashA).toBe(keyHashOf('kioku_alpha_key'))
+    expect(hashA).not.toBe(hashB)
+
+    const tools = [{ name: 'kioku_get', description: '读记忆', inputSchema: { type: 'object' } }]
+    expect(
+      await writeToolCache('openclaw', { url: base, key: 'kioku_alpha_key', tools, at: 456 }, env),
+    ).toBe(true)
+    const raw = readFileSync(toolCacheFile('openclaw', env), 'utf8')
+    expect(raw).not.toContain('kioku_alpha_key')
+    expect(readToolCacheSync('openclaw', env)).toEqual({
+      url: base,
+      keyHash: hashA,
+      at: 456,
+      tools,
+    })
+
+    expect(
+      await writeToolCache(
+        'openclaw',
+        { url: base, key: 'kioku_alpha_key', keyHash: hashB, tools, at: 789 },
+        env,
+      ),
+    ).toBe(true)
+    expect(readToolCacheSync('openclaw', env)).toEqual({
+      url: base,
+      keyHash: hashB,
+      at: 789,
+      tools,
+    })
   })
 })

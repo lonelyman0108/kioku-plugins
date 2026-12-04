@@ -13,8 +13,11 @@ import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
+import { upgradeCommand } from '../commands/manage.ts'
 import { doctor } from '../doctor.ts'
 import { fakeCommand, mode } from '../../../core/lib/__tests__/fakeCommand.mjs'
+import { keyHashOf } from '../../../core/lib/mcp.mjs'
+import { verifyConnectionHandshake } from '../installer.ts'
 import { statusOpenclaw } from '../openclaw.ts'
 import { setup } from '../setup.ts'
 
@@ -141,7 +144,13 @@ describe('kioku setup openclaw', () => {
     expect(requests).toEqual(['/v1/whoami', '/v1/mcp'])
     expect(JSON.parse(readFileSync(profile, 'utf8'))).toEqual({ serverUrl: base, apiKey: KEY })
     expect(statSync(profile).mode & 0o777).toBe(mode(0o600))
-    expect(JSON.parse(readFileSync(cache(), 'utf8'))).toMatchObject({ url: base, tools: TOOLS })
+    const cachedText = readFileSync(cache(), 'utf8')
+    expect(cachedText).not.toContain(KEY)
+    expect(JSON.parse(cachedText)).toMatchObject({
+      url: base,
+      keyHash: keyHashOf(KEY),
+      tools: TOOLS,
+    })
     expect(settings()).toEqual({ [ACCESS]: true, [SLOT]: 'kioku' })
     expect(result.text).toContain('OpenClaw 已配好，重启网关')
     expect(result.text).not.toContain('接下来装上插件')
@@ -235,6 +244,79 @@ describe('kioku setup openclaw', () => {
     const result = await run(setup, ['openclaw', '--server-url', base])
     expect(result.code).toBe(0)
     expect(existsSync(cache())).toBe(false)
+  })
+
+  it('更换访问密钥或地址时，--no-check、拉取失败或返回空清单都会清除旧缓存', async () => {
+    // 先写入首个密钥的缓存
+    await run(setup, ['openclaw', '--server-url', base], { key: 'kioku_old_key' })
+    expect(JSON.parse(readFileSync(cache(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf('kioku_old_key'),
+    })
+
+    // 换密钥并带 --no-check：清掉旧缓存
+    const noCheck = await run(setup, ['openclaw', '--server-url', base, '--no-check'], {
+      key: 'kioku_readonly_key',
+    })
+    expect(noCheck.code).toBe(0)
+    expect(existsSync(cache())).toBe(false)
+
+    // 写一份缓存后再换密钥，但 tools/list 返回 500：清掉旧缓存
+    await run(setup, ['openclaw', '--server-url', base], { key: 'kioku_key_a' })
+    expect(existsSync(cache())).toBe(true)
+    toolsStatus = 500
+    const failedList = await run(setup, ['openclaw', '--server-url', base], { key: 'kioku_key_b' })
+    expect(failedList.code).toBe(0)
+    expect(existsSync(cache())).toBe(false)
+
+    // 写一份缓存后再换密钥，但 tools/list 返回空：清掉旧缓存
+    toolsStatus = 200
+    await run(setup, ['openclaw', '--server-url', base], { key: 'kioku_key_c' })
+    expect(existsSync(cache())).toBe(true)
+    emptyTools = true
+    const emptyList = await run(setup, ['openclaw', '--server-url', base], { key: 'kioku_key_d' })
+    expect(emptyList.code).toBe(0)
+    expect(existsSync(cache())).toBe(false)
+
+    // 相同地址与相同密钥带 --no-check：保留已有缓存
+    emptyTools = false
+    await run(setup, ['openclaw', '--server-url', base], { key: 'kioku_key_same' })
+    const sameNoCheck = await run(setup, ['openclaw', '--server-url', base, '--no-check'], {
+      key: 'kioku_key_same',
+    })
+    expect(sameNoCheck.code).toBe(0)
+    expect(JSON.parse(readFileSync(cache(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf('kioku_key_same'),
+    })
+  })
+
+  it('verifyConnectionHandshake 与 upgradeCommand 刷新 OpenClaw 缓存时写入 keyHash', async () => {
+    const report = await verifyConnectionHandshake('openclaw', { url: base, key: KEY }, { env })
+    expect(report.ok).toBe(true)
+    expect(JSON.parse(readFileSync(cache(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf(KEY),
+      tools: TOOLS,
+    })
+
+    const nextKey = 'kioku_upgraded_key'
+    await run(setup, ['openclaw', '--server-url', base, '--no-check'], { key: nextKey })
+    expect(existsSync(cache())).toBe(false)
+    let outText = ''
+    const code = await upgradeCommand(['openclaw'], {
+      env,
+      cwd: dir,
+      out: { write: (chunk) => (outText += chunk) },
+      installFn: async () => ({ id: 'openclaw', status: 'installed', message: '已更新' }),
+    })
+    expect(code).toBe(0)
+    expect(outText).toContain('OpenClaw')
+    expect(JSON.parse(readFileSync(cache(), 'utf8'))).toMatchObject({
+      url: base,
+      keyHash: keyHashOf(nextKey),
+      tools: TOOLS,
+    })
   })
 
   it('--undo：删掉文件与工具清单，槽位选的是 kioku 时改回自带的；换成了别的就不动', async () => {
