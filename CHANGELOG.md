@@ -2,6 +2,34 @@
 
 ## [未发布]
 
+## [1.1.0] - 2026-12-04
+
+Aligned with Kioku server `v1.1.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.1.0`; all repository-installed plugins are synced on `main`.
+
+### Features
+
+- **Exact Search, Atomic Multi-Block Patches & Wikilink Visibility**: Upgraded `kioku search` with `--exact` / `--mode <hybrid|exact>` and `--offset` pagination; upgraded `kioku edit` with single/multi-block partial patches (`--replace`, `--delete-text`, `--insert-under`, `--append`), `--change-summary`, and three-state `--boot-mode`; added unresolved wikilink rendering in `kioku get`, affected backlink warnings in `kioku delete`, and budget/scene/linked-title support in `kioku boot` (#62).
+- **Status Insights, Credential Tags & Health Diagnostics**: Surfaced pending organize counts in `kioku status`, added `tags` filtering/updates (`--tag`, `--clear-tags`) and `lastUsedAt` display in `kioku cred`, and distinguished `database: failed` diagnostics from transient unavailability across CLI flows (#62).
+
+### Bug Fixes
+
+- **OpenClaw Key-Bound Tool Cache & Hermes Timeout**: Bound OpenClaw cached tool manifests to API key hashes (`keyHash`), cleared stale caches on key rotation or switch, fixed `refreshTools()` hot-switch races, and aligned the Hermes `prompt.submit` timeout to 5.0s (#62).
+- **Localized Read-Only Key Write Errors**: Localized write-tool errors when a read-only API key invokes `kioku add`, `edit`, or `delete` by verifying `canWrite` via `/v1/whoami` on missing/disabled write tools (#61).
+
+---
+
+与 Kioku 服务端 `v1.1.0`（`api: 3`）同步对齐。`@kioku-memory/cli`、`@kioku-memory/openclaw` 与 `@kioku-memory/plugin-opencode` 一并发布至 `1.1.0`，其余按仓库安装的插件已随主干同步更新。
+
+### 新功能
+
+- **精确检索、原子多块补丁与双链可见性**：`kioku search` 新增 `--exact` / `--mode <hybrid|exact>` 精确字面匹配与 `--offset` 分页；`kioku edit` 支持局部单块与原子多块补丁（`--replace`、`--delete-text`、`--insert-under`、`--append`）、`--change-summary` 及三态 `--boot-mode`；`kioku get` 展示断链与关系说明，`kioku delete` 提示受影响反链，`kioku boot` 支持预算、场景覆盖与外链标题展示（#62）。
+- **状态待整理计数、凭据标签与故障诊断区分**：`kioku status` 展示待整理建议数；`kioku cred` 支持 `tags` 与 `lastUsedAt` 展示及 `--tag` / `--clear-tags` 更新；命令行与控制台区分数据库只读诊断态 `failed` 与瞬时不可用提示（#62）。
+
+### 问题修复
+
+- **修复 OpenClaw 工具缓存键绑定与 Hermes 超时对齐**：为 OpenClaw 工具缓存补充访问密钥哈希（`keyHash`）校验，切换或轮换密钥时自动清理旧缓存并修复 `refreshTools()` 热切换竞态；将 Hermes `prompt.submit` 超时调整至 5.0 秒以对齐服务端（#62）。
+- **修复只读密钥写入报错未本地化**：只读访问密钥执行 `kioku add` / `edit` / `delete` 遇写工具未注册时复核 `/v1/whoami`，返回三语本地化只读提示（#61）。
+
 ## [1.0.0] - 2026-12-03
 
 First `v1.0.0` release, aligned with Kioku server `v1.0.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.0.0`; all repository-installed plugins are synced on `main`.
