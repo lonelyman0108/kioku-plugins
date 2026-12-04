@@ -470,7 +470,11 @@ const WRITE_MEMORY_TOOLS = new Set(['kioku_create', 'kioku_update', 'kioku_delet
 
 function isMissingToolMessage(name: string, message: string | undefined): boolean {
   if (!message) return false
-  return message.toLowerCase().includes(`tool ${name.toLowerCase()} not found`)
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(
+    `\\btool\\s+['"\`]?${escaped}['"\`]?\\s+(?:not\\s+found|disabled)\\b`,
+    'i',
+  ).test(message)
 }
 
 // 服务端对只读访问密钥不再注册写工具；收到工具未注册错误时复查权限，给出明确的只读提示
@@ -486,7 +490,8 @@ async function throwIfReadOnlyWriteError(
     who = await whoami(config, locale)
   } catch (err) {
     if (err instanceof KeyRejected || err instanceof ServerMismatch) throw err
-    return
+    if (err instanceof KiokuFailure) return
+    throw err
   }
   if (!who.key.canWrite) {
     throw new KiokuFailure(tFor(locale)('commands.memory.errReadOnly'))
@@ -514,7 +519,7 @@ async function requireMemoryTool<T = Record<string, unknown>>(
   }
   if (outcome.isError) {
     if (outcome.errorStatus === undefined) {
-      await throwIfReadOnlyWriteError(config, name, outcome.errorMessage, locale)
+      await throwIfReadOnlyWriteError(config, name, outcome.text || outcome.errorMessage, locale)
     }
     throwForToolError(outcome, locale)
   }
