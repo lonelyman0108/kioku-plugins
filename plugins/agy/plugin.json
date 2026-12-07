@@ -1,6 +1,6 @@
 {
   "name": "kioku",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Kioku long-term memory: injects boot context on session start, recalls relevant memories on each prompt, and records session summaries after each turn",
   "homepage": "https://github.com/lonelyman0108/kioku",
   "repository": "https://github.com/lonelyman0108/kioku-plugins"
