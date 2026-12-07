@@ -25,7 +25,8 @@ import { hermesHome, withEnv } from './hermes.ts'
 import { getLocale, resolveCliLocale, t, tFor, type Locale } from './i18n/index.ts'
 import { confirm } from './import.ts'
 import { openclawHome } from './openclaw.ts'
-import { opencodeHome } from './opencode.ts'
+import { opencodeHome, stripJsonc } from './opencode.ts'
+export { stripJsonc }
 import { piHome } from './pi.ts'
 import type { Env, Reader, Writer } from './types.ts'
 import { zcodeConfigFile, zcodeHome } from './zcode.ts'
@@ -38,6 +39,7 @@ export const CONFLICT_TOOLS: Record<string, string> = {
   cipher: 'Cipher',
   'claude-mem': 'Claude-Mem',
   hindsight: 'Hindsight',
+  kioku: 'Kioku',
   'unknown-memory': t('common.conflicts.unknownMemoryTool', undefined, 'zh-CN'),
 }
 
@@ -140,6 +142,177 @@ function captureInDir(
       timer.unref?.()
     }
   })
+}
+
+export interface CliUninstallResult {
+  found: boolean
+  ok: boolean
+  marketplaceRemoved?: boolean
+  restarted?: boolean
+}
+
+export async function uninstallClaudePluginCli(
+  pluginId: string,
+  env: Env,
+  marketplace?: string | null,
+): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('claude-code', env)
+  if (!bin) return { found: false, ok: false }
+  const res = await capture(bin, ['plugin', 'uninstall', pluginId], env, { timeout: 20_000 })
+  if (!res.found) return { found: false, ok: false }
+  let marketplaceRemoved = false
+  if (res.ok && marketplace) {
+    const mpRes = await capture(bin, ['plugin', 'marketplace', 'remove', marketplace], env, {
+      timeout: 20_000,
+    })
+    marketplaceRemoved = mpRes.ok
+  }
+  return { found: true, ok: res.ok, marketplaceRemoved }
+}
+
+export async function uninstallCodexPluginCli(
+  pluginName: string,
+  env: Env,
+  marketplace?: string | null,
+): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('codex', env)
+  if (!bin) return { found: false, ok: false }
+  const res = await capture(bin, ['plugin', 'remove', pluginName], env, { timeout: 20_000 })
+  if (!res.found) return { found: false, ok: false }
+  let marketplaceRemoved = false
+  if (res.ok && marketplace) {
+    const mpRes = await capture(bin, ['plugin', 'marketplace', 'remove', marketplace], env, {
+      timeout: 15_000,
+    })
+    marketplaceRemoved = mpRes.ok
+  }
+  return { found: true, ok: res.ok, marketplaceRemoved }
+}
+
+export async function uninstallGeminiExtensionCli(
+  name: string,
+  env: Env,
+): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('gemini', env)
+  if (!bin) return { found: false, ok: false }
+  const res = await capture(bin, ['extensions', 'uninstall', name], env, { timeout: 20_000 })
+  return { found: res.found, ok: res.ok }
+}
+
+export async function uninstallOpenclawPluginCli(
+  pluginId: string,
+  env: Env,
+  { restartGateway = false }: { restartGateway?: boolean } = {},
+): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('openclaw', env)
+  if (!bin) return { found: false, ok: false }
+  const disRes = await capture(bin, ['plugins', 'disable', pluginId], env, { timeout: 30_000 })
+  const unRes = await capture(bin, ['plugins', 'uninstall', pluginId], env, { timeout: 30_000 })
+  if (!disRes.found && !unRes.found) return { found: false, ok: false }
+  const ok = disRes.ok || unRes.ok
+  let restarted = false
+  if (restartGateway && ok) {
+    const restart = await capture(bin, ['gateway', 'restart'], env, { timeout: 30_000 })
+    restarted = restart.ok
+  }
+  return { found: true, ok, ...(restartGateway ? { restarted } : {}) }
+}
+
+export async function uninstallPiPackageCli(source: string, env: Env): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('pi', env)
+  if (!bin) return { found: false, ok: false }
+  const res = await capture(bin, ['remove', source], env, { timeout: 20_000 })
+  return { found: res.found, ok: res.ok }
+}
+
+export async function uninstallDshPluginCli(
+  profileName: string,
+  pkgName: string,
+  env: Env,
+): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('dsh', env)
+  if (!bin) return { found: false, ok: false }
+  const res = await capture(bin, ['plugin', '--profile', profileName, 'remove', pkgName], env, {
+    timeout: 60_000,
+  })
+  return { found: res.found, ok: res.ok }
+}
+
+export async function uninstallZcodePluginCli(
+  pluginId: string,
+  env: Env,
+  marketplace?: string | null,
+): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('zcode', env)
+  if (!bin) return { found: false, ok: false }
+  const res = await capture(bin, ['plugins', 'uninstall', pluginId], env, { timeout: 20_000 })
+  if (!res.found) return { found: false, ok: false }
+  let marketplaceRemoved = false
+  if (marketplace) {
+    const mpRes = await capture(bin, ['plugins', 'marketplace', 'remove', marketplace], env, {
+      timeout: 20_000,
+    })
+    marketplaceRemoved = mpRes.ok
+  }
+  return { found: true, ok: res.ok, marketplaceRemoved }
+}
+
+export async function uninstallHermesPluginCli(
+  name: string,
+  env: Env,
+): Promise<CliUninstallResult> {
+  const bin = resolvePlatformCommand('hermes', env)
+  if (!bin) return { found: false, ok: false }
+  const res = await capture(bin, ['plugins', 'remove', name], env, { timeout: 30_000 })
+  return { found: res.found, ok: res.ok }
+}
+
+export async function removeOpenclawPluginFromJson(
+  cfgPath: string,
+  pluginId: string,
+  {
+    restoreSlot = 'memory-core',
+    noBackupFiles,
+    locale = getLocale(),
+  }: { restoreSlot?: string; noBackupFiles?: Set<string>; locale?: Locale } = {},
+): Promise<boolean> {
+  const latest = await readSettings(cfgPath, locale)
+  if (latest.text === null) return false
+  let changed = false
+  const next = { ...latest.settings }
+  const curPlugins = (isPlainObject(next.plugins) ? { ...next.plugins } : null) as Record<
+    string,
+    unknown
+  > | null
+  if (!curPlugins) return false
+  if (isPlainObject(curPlugins.entries) && Object.hasOwn(curPlugins.entries, pluginId)) {
+    const nextEntries = { ...curPlugins.entries }
+    delete nextEntries[pluginId]
+    curPlugins.entries = nextEntries
+    changed = true
+  }
+  if (isPlainObject(curPlugins.installs) && Object.hasOwn(curPlugins.installs, pluginId)) {
+    const nextInstalls = { ...curPlugins.installs }
+    delete nextInstalls[pluginId]
+    if (Object.keys(nextInstalls).length) curPlugins.installs = nextInstalls
+    else delete curPlugins.installs
+    changed = true
+  }
+  if (isPlainObject(curPlugins.slots) && curPlugins.slots.memory === pluginId) {
+    curPlugins.slots = { ...curPlugins.slots, memory: restoreSlot }
+    changed = true
+  }
+  if (!changed) return false
+  next.plugins = curPlugins
+  await safeWrite(cfgPath, serialize(next, latest.text), latest.text, {
+    backup: backupAllowed(
+      cfgPath,
+      hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+      noBackupFiles,
+    ),
+    locale,
+  })
+  return true
 }
 
 // 文本或 JSON 设置里有没有带密钥：有的话修改文件时不留明文备份
@@ -382,94 +555,6 @@ function matchConflictSpec(rawText: string): MatchedConflictTool | null {
   return null
 }
 
-// 去掉 JSONC 的注释与尾随逗号（仅保留字符串内的原始内容）
-function stripJsonc(raw: string): string {
-  const body = raw.replace(/^\uFEFF/, '')
-  let noComments = ''
-  let i = 0
-  let inString = false
-  let inLineComment = false
-  let inBlockComment = false
-  while (i < body.length) {
-    const ch = body[i]
-    const next = body[i + 1]
-    if (inLineComment) {
-      if (ch === '\n' || ch === '\r') {
-        inLineComment = false
-        noComments += ch
-      }
-      i++
-      continue
-    }
-    if (inBlockComment) {
-      if (ch === '*' && next === '/') {
-        inBlockComment = false
-        i += 2
-        continue
-      }
-      if (ch === '\n' || ch === '\r') noComments += ch
-      i++
-      continue
-    }
-    if (inString) {
-      noComments += ch
-      if (ch === '\\' && i + 1 < body.length) {
-        noComments += body[i + 1]
-        i += 2
-        continue
-      }
-      if (ch === '"') inString = false
-      i++
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-      noComments += ch
-      i++
-      continue
-    }
-    if (ch === '/' && next === '/') {
-      inLineComment = true
-      i += 2
-      continue
-    }
-    if (ch === '/' && next === '*') {
-      inBlockComment = true
-      i += 2
-      continue
-    }
-    noComments += ch
-    i++
-  }
-
-  let out = ''
-  inString = false
-  for (let j = 0; j < noComments.length; j++) {
-    const ch = noComments[j]
-    if (inString) {
-      out += ch
-      if (ch === '\\' && j + 1 < noComments.length) {
-        out += noComments[++j]
-      } else if (ch === '"') {
-        inString = false
-      }
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-      out += ch
-      continue
-    }
-    if (ch === ',') {
-      let k = j + 1
-      while (k < noComments.length && /\s/.test(noComments[k])) k++
-      if (noComments[k] === '}' || noComments[k] === ']') continue
-    }
-    out += ch
-  }
-  return out
-}
-
 async function readConfigJson(
   file: string,
   jsonc = false,
@@ -662,6 +747,84 @@ async function scanJsonMcp(
         : {}),
     })
   }
+}
+
+async function pushSelfShadowMcpItem(
+  items: ConflictItem[],
+  {
+    platform,
+    file,
+    path,
+    name = 'kioku',
+    summary,
+    pruneEmptyParents = true,
+    jsonc = false,
+    onRemove,
+    locale = getLocale(),
+  }: {
+    platform: string
+    file: string
+    path: string[]
+    name?: string
+    summary: string
+    pruneEmptyParents?: boolean
+    jsonc?: boolean
+    onRemove?: (name: string) => Promise<boolean | void>
+    locale?: Locale
+  },
+): Promise<void> {
+  const tr = tFor(locale)
+  const label = formatContainerLabel(path, name)
+  const pathId = path.length === 1 ? '' : `${path.join('/')}:`
+  items.push({
+    id: `${platform}:kioku:self-mcp:${file}#${pathId}${name}`,
+    platform,
+    tool: 'kioku',
+    toolName: CONFLICT_TOOLS.kioku,
+    kind: 'mcp',
+    summary,
+    removable: true,
+    ...(jsonc ? { hint: tr('common.conflicts.jsoncHint') } : {}),
+    remove: async (
+      { noBackupFiles } = {
+        env: process.env,
+        cwd: process.cwd(),
+        noBackupFiles: new Set(),
+      },
+    ) => {
+      const removedByCli = Boolean(onRemove ? await onRemove(name) : false)
+      const latest = await readConfigJson(file, jsonc, locale)
+      const { next, changed } = removeKeyAtPath(latest.settings, path, name, pruneEmptyParents)
+      if (!changed) {
+        return removedByCli
+          ? {
+              changed: true,
+              message: tr('common.conflicts.removedFromFile', {
+                file: plain(file),
+                label,
+                note: '',
+              }),
+            }
+          : {
+              changed: false,
+              message: tr('common.conflicts.missingInFile', { file: plain(file), name }),
+            }
+      }
+      await safeWrite(file, serialize(next, latest.text), latest.text, {
+        backup: backupAllowed(
+          file,
+          hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
+          noBackupFiles,
+        ),
+        locale,
+      })
+      const note = jsonc ? tr('common.conflicts.jsoncDoneNote') : ''
+      return {
+        changed: true,
+        message: tr('common.conflicts.removedFromFile', { file: plain(file), label, note }),
+      }
+    },
+  })
 }
 
 function collectHookCommands(entry: unknown): string[] {
@@ -1348,7 +1511,12 @@ async function scanAgyPluginsJson(
 
 async function scanAgyConflicts(
   items: ConflictItem[],
-  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+  {
+    env,
+    cwd,
+    locale,
+    includeSelf,
+  }: { env: Env; cwd: string; locale: Locale; includeSelf: boolean },
 ) {
   const tr = tFor(locale)
   const home = agyHome(env)
@@ -1368,6 +1536,26 @@ async function scanAgyConflicts(
   ])
   for (const file of mcpFiles) {
     await scanJsonMcp(items, { platform: 'agy', file, containerKey: 'mcpServers', locale })
+  }
+
+  if (includeSelf) {
+    for (const dir of legacyDirs) {
+      const legacyFile = join(dir, 'mcp_config.json')
+      const res = await readJsonSafe(legacyFile, false, locale)
+      if (!res.ok || res.text === null) continue
+      const container = getNestedObject(res.settings, ['mcpServers'])
+      if (!container || !Object.hasOwn(container, 'kioku')) continue
+      await pushSelfShadowMcpItem(items, {
+        platform: 'agy',
+        file: legacyFile,
+        path: ['mcpServers'],
+        summary: tr('commands.clean.selfShadowAgyLegacy', {
+          file: plain(legacyFile),
+          label: 'mcpServers.kioku',
+        }),
+        locale,
+      })
+    }
   }
 
   const hookFiles = uniquePaths([
@@ -1509,12 +1697,7 @@ async function scanGeminiConflicts(
         locale,
         ...(isUserExt && geminiBin
           ? {
-              beforeRemove: async () => {
-                const res = await capture(geminiBin, ['extensions', 'uninstall', dirName], env, {
-                  timeout: 20_000,
-                })
-                return res.ok
-              },
+              beforeRemove: async () => (await uninstallGeminiExtensionCli(dirName, env)).ok,
             }
           : {}),
       })
@@ -1541,7 +1724,12 @@ function matchClaudeConflictPlugin(pluginId: string) {
 
 async function scanClaudeConflicts(
   items: ConflictItem[],
-  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+  {
+    env,
+    cwd,
+    locale,
+    includeSelf,
+  }: { env: Env; cwd: string; locale: Locale; includeSelf: boolean },
 ) {
   const tr = tFor(locale)
   const sep = tr('common.listSeparator')
@@ -1549,6 +1737,14 @@ async function scanClaudeConflicts(
   const userSettingsFile = join(home, 'settings.json')
   const claudeBin = resolvePlatformCommand('claude-code', env)
   const hasClaude = claudeBin !== null
+  const selfMcpCandidates: Array<{
+    file: string
+    path: string[]
+    pruneEmptyParents: boolean
+    onRemove?: (name: string) => Promise<boolean | void>
+  }> = []
+  const kiokuPluginStates = new Map<string, boolean>()
+  let hasInstalledKiokuPlugin = false
 
   const removeClaudeMcp = async (name: string) => {
     if (!claudeBin) return false
@@ -1578,6 +1774,17 @@ async function scanClaudeConflicts(
       locale,
     })
     const claudeJsonRes = await readJsonSafe(claudeJson, false, locale)
+    if (claudeJsonRes.ok && claudeJsonRes.text !== null) {
+      const topMcp = getNestedObject(claudeJsonRes.settings, ['mcpServers'])
+      if (topMcp && Object.hasOwn(topMcp, 'kioku')) {
+        selfMcpCandidates.push({
+          file: claudeJson,
+          path: ['mcpServers'],
+          pruneEmptyParents: true,
+          onRemove: removeClaudeMcp,
+        })
+      }
+    }
     if (
       claudeJsonRes.ok &&
       claudeJsonRes.text !== null &&
@@ -1591,6 +1798,19 @@ async function scanClaudeConflicts(
             (samePath(projectKey, realCwd) ||
               samePath(await realpath(projectKey).catch(() => projectKey), realCwd)))
         if (!matchedCwd) continue
+        const projMcp = getNestedObject(claudeJsonRes.settings, [
+          'projects',
+          projectKey,
+          'mcpServers',
+        ])
+        if (projMcp && Object.hasOwn(projMcp, 'kioku')) {
+          selfMcpCandidates.push({
+            file: claudeJson,
+            path: ['projects', projectKey, 'mcpServers'],
+            pruneEmptyParents: false,
+            onRemove: removeClaudeMcp,
+          })
+        }
         await scanJsonMcp(items, {
           platform: 'claude-code',
           file: claudeJson,
@@ -1604,13 +1824,27 @@ async function scanClaudeConflicts(
   }
 
   // 项目 .mcp.json
+  const projectMcpFile = join(cwd, '.mcp.json')
   await scanJsonMcp(items, {
     platform: 'claude-code',
-    file: join(cwd, '.mcp.json'),
+    file: projectMcpFile,
     containerKey: 'mcpServers',
     onRemove: removeClaudeProjectMcp,
     locale,
   })
+  const projectMcpRes = await readJsonSafe(projectMcpFile, false, locale)
+  if (
+    projectMcpRes.ok &&
+    projectMcpRes.text !== null &&
+    Object.hasOwn(getNestedObject(projectMcpRes.settings, ['mcpServers']) ?? {}, 'kioku')
+  ) {
+    selfMcpCandidates.push({
+      file: projectMcpFile,
+      path: ['mcpServers'],
+      pruneEmptyParents: true,
+      onRemove: removeClaudeProjectMcp,
+    })
+  }
 
   // 用户级与项目级 settings.json（绝不触碰独立产品 Claude Desktop 的 claude_desktop_config.json）
   const settingsFiles = uniquePaths([
@@ -1633,10 +1867,24 @@ async function scanClaudeConflicts(
 
     const res = await readJsonSafe(settingsFile, false, locale)
     if (!res.ok || res.text === null) continue
+    const settingsMcp = getNestedObject(res.settings, ['mcpServers'])
+    if (settingsMcp && Object.hasOwn(settingsMcp, 'kioku')) {
+      selfMcpCandidates.push({
+        file: settingsFile,
+        path: ['mcpServers'],
+        pruneEmptyParents: true,
+        ...(isUserSettings ? { onRemove: removeClaudeMcp } : {}),
+      })
+    }
 
     const enabled = res.settings.enabledPlugins
     if (isPlainObject(enabled)) {
       for (const [pluginId, on] of Object.entries(enabled)) {
+        const lowerId = pluginId.toLowerCase()
+        if (lowerId.startsWith('kioku@')) {
+          if (typeof on === 'boolean') kiokuPluginStates.set(lowerId, on)
+          continue
+        }
         if (on !== true) continue
         const match = matchClaudeConflictPlugin(pluginId)
         if (!match) continue
@@ -1655,14 +1903,9 @@ async function scanClaudeConflicts(
           remove: async (
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
-            const bin = resolvePlatformCommand('claude-code', env)
-            let removedByCli = false
-            if (isUserSettings && bin) {
-              const cliRes = await capture(bin, ['plugin', 'uninstall', pluginId], env, {
-                timeout: 20_000,
-              })
-              removedByCli = cliRes.ok
-            }
+            const removedByCli = isUserSettings
+              ? (await uninstallClaudePluginCli(pluginId, env)).ok
+              : false
             const latest = await readSettings(settingsFile, locale)
             const curEnabled = latest.settings.enabledPlugins
             let fileChanged = false
@@ -1763,6 +2006,16 @@ async function scanClaudeConflicts(
     const seenInstalledIds = new Set<string>()
     for (const pluginId of Object.keys(container)) {
       const normalized = pluginId.toLowerCase()
+      if (normalized.startsWith('kioku@')) {
+        if (kiokuPluginStates.get(normalized) !== false) {
+          const rawEntry = container[pluginId]
+          const records = Array.isArray(rawEntry) ? rawEntry : [rawEntry]
+          if (records.some((rec) => !isPlainObject(rec) || rec.enabled !== false)) {
+            hasInstalledKiokuPlugin = true
+          }
+        }
+        continue
+      }
       if (seenInstalledIds.has(normalized)) continue
       if (hasClaude && seenPluginIds.has(normalized)) continue
       const match = matchClaudeConflictPlugin(pluginId)
@@ -1783,14 +2036,7 @@ async function scanClaudeConflicts(
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          const bin = resolvePlatformCommand('claude-code', env)
-          let uninstalledByCli = false
-          if (bin) {
-            const resUninstall = await capture(bin, ['plugin', 'uninstall', pluginId], env, {
-              timeout: 20_000,
-            })
-            uninstalledByCli = resUninstall.ok
-          }
+          const uninstalledByCli = (await uninstallClaudePluginCli(pluginId, env)).ok
           const latest = await readSettings(installedFile, locale)
           const path = isPlainObject(latest.settings.plugins) ? ['plugins'] : []
           const targetObj = path.length
@@ -1918,6 +2164,27 @@ async function scanClaudeConflicts(
       })
     }
   }
+
+  const hasKiokuPlugin = hasInstalledKiokuPlugin || [...kiokuPluginStates.values()].some(Boolean)
+  if (includeSelf && (hasKiokuPlugin || selfMcpCandidates.length >= 2)) {
+    // 未启用插件但存在多份手写 mcpServers.kioku 时保留首份，仅标记多余副本避免一键断连
+    const duplicateCandidates = hasKiokuPlugin ? selfMcpCandidates : selfMcpCandidates.slice(1)
+    for (const candidate of duplicateCandidates) {
+      const label = formatContainerLabel(candidate.path, 'kioku')
+      await pushSelfShadowMcpItem(items, {
+        platform: 'claude-code',
+        file: candidate.file,
+        path: candidate.path,
+        pruneEmptyParents: candidate.pruneEmptyParents,
+        ...(candidate.onRemove ? { onRemove: candidate.onRemove } : {}),
+        summary: tr('commands.clean.selfShadowClaude', {
+          file: plain(candidate.file),
+          label,
+        }),
+        locale,
+      })
+    }
+  }
 }
 
 // ── Codex (codex) ────────────────────────────────────────────────────────────
@@ -1975,39 +2242,167 @@ function removeTomlSections(text: string, targetPrefixes: string[]): string {
 
 const CODEX_INLINE_MCP_CANDIDATES = new Set([
   'lore',
+  'lore-memory',
   'lore-skills',
   'mem0',
+  'mem0-mcp',
   'openmemory',
   'supermemory',
   'claude-mem',
+  'cipher',
+  'hindsight',
 ])
+
+// 统计 TOML 单行去除引号字符串与注释后的方括号、花括号净增量
+function stripTomlQuotesAndComments(line: string): string {
+  let out = ''
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        i++
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '#') break
+    out += ch
+  }
+  return out
+}
+
+function delimitersDelta(line: string): { brackets: number; braces: number } {
+  const bare = stripTomlQuotesAndComments(line)
+  let brackets = 0
+  let braces = 0
+  for (const ch of bare) {
+    if (ch === '[') brackets++
+    else if (ch === ']') brackets--
+    else if (ch === '{') braces++
+    else if (ch === '}') braces--
+  }
+  return { brackets, braces }
+}
+
+// 扫描 mcp_servers = { ... } 内部（支持单行与多行嵌套花括号），仅提取顶层（braceDepth === 1）键名
+function scanTopInlineMcpLine(
+  line: string,
+  startBraceDepth: number,
+  startIndex: number,
+  found: Set<string>,
+): { braceDepth: number; exited: boolean } {
+  let braceDepth = startBraceDepth
+  let quote: '"' | "'" | null = null
+  let token = ''
+  let tokenQuoted = false
+  for (let i = startIndex; i < line.length; i++) {
+    const ch = line[i]
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        token += line[++i]
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+        continue
+      }
+      if (braceDepth === 1) token += ch
+      continue
+    }
+    if (ch === '#') break
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      if (braceDepth === 1) {
+        token = ''
+        tokenQuoted = true
+      }
+      continue
+    }
+    if (ch === '{') {
+      braceDepth++
+      token = ''
+      tokenQuoted = false
+      continue
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1)
+      token = ''
+      tokenQuoted = false
+      if (braceDepth === 0) return { braceDepth: 0, exited: true }
+      continue
+    }
+    if (braceDepth !== 1) continue
+    if (ch === '=' || ch === '.') {
+      const candidate = token.trim().toLowerCase()
+      if (candidate && CODEX_INLINE_MCP_CANDIDATES.has(candidate)) found.add(candidate)
+      token = ''
+      tokenQuoted = false
+      continue
+    }
+    if (ch === ',') {
+      token = ''
+      tokenQuoted = false
+      continue
+    }
+    if (!tokenQuoted && /[A-Za-z0-9_-]/.test(ch)) {
+      token += ch
+    } else if (!/\s/.test(ch)) {
+      token = ''
+      tokenQuoted = false
+    }
+  }
+  return { braceDepth, exited: false }
+}
 
 // 只在顶层 mcp_servers.* / mcp_servers = { ... } 或 [mcp_servers] 段内识别行内表与带点键，避免误报其他段
 function findCodexInlineMcpServers(text: string): Set<string> {
   const found = new Set<string>()
   const lines = text ? text.split(/\r?\n/) : []
   let currentSection = ''
-  let depth = 0
+  let bracketDepth = 0
+  let braceDepth = 0
   let inTopInlineMcp = false
 
   for (const line of lines) {
-    const header = depth === 0 ? headerOf(line) : null
+    const atTop = bracketDepth === 0 && braceDepth === 0 && !inTopInlineMcp
+    const header = atTop ? headerOf(line) : null
     if (header !== null) {
       currentSection = header.trim()
       inTopInlineMcp = false
       continue
     }
 
-    if (depth === 0) {
+    if (inTopInlineMcp) {
+      const step = scanTopInlineMcpLine(line, braceDepth, 0, found)
+      braceDepth = step.braceDepth
+      bracketDepth = Math.max(0, bracketDepth + delimitersDelta(line).brackets)
+      if (step.exited) inTopInlineMcp = false
+      continue
+    }
+
+    if (bracketDepth === 0 && braceDepth === 0) {
       const dotted =
         /^\s*mcp_servers\s*\.\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z0-9_-]+))\s*[.=]/.exec(line)
       const dottedName = dotted?.[1] ?? dotted?.[2] ?? dotted?.[3]
       if (dottedName && CODEX_INLINE_MCP_CANDIDATES.has(dottedName.toLowerCase())) {
         found.add(dottedName.toLowerCase())
       }
-      if (currentSection === '' && /^\s*mcp_servers\s*=\s*\{/.test(line)) {
-        inTopInlineMcp = true
-      } else if (
+      const inlineMatch = currentSection === '' ? /^\s*mcp_servers\s*=\s*\{/.exec(line) : null
+      if (inlineMatch) {
+        const openBraceIdx = line.indexOf('{', inlineMatch.index)
+        const step = scanTopInlineMcpLine(line, 1, openBraceIdx + 1, found)
+        braceDepth = step.braceDepth
+        bracketDepth = Math.max(0, bracketDepth + delimitersDelta(line).brackets)
+        inTopInlineMcp = !step.exited && braceDepth > 0
+        continue
+      }
+      if (
         currentSection === 'mcp_servers' ||
         currentSection === '"mcp_servers"' ||
         currentSection === "'mcp_servers'"
@@ -2022,17 +2417,9 @@ function findCodexInlineMcpServers(text: string): Set<string> {
       }
     }
 
-    if (inTopInlineMcp && depth <= 1) {
-      for (const candidate of CODEX_INLINE_MCP_CANDIDATES) {
-        const escaped = candidate.replaceAll('-', '\\-')
-        if (new RegExp(String.raw`(?:^|[{,\s])["']?${escaped}["']?\s*=`).test(line)) {
-          found.add(candidate)
-        }
-      }
-    }
-
-    depth = Math.max(0, depth + bracketDelta(line))
-    if (inTopInlineMcp && depth === 0) inTopInlineMcp = false
+    const delta = delimitersDelta(line)
+    bracketDepth = Math.max(0, bracketDepth + delta.brackets)
+    braceDepth = Math.max(0, braceDepth + delta.braces)
   }
 
   return found
@@ -2079,19 +2466,9 @@ async function scanCodexTomlFile(
         ) => {
           let removedByCli = false
           if (isUserConfig && codexBin) {
-            const rmPlugin = await capture(codexBin, ['plugin', 'remove', pluginName], env, {
-              timeout: 20_000,
-            })
-            if (rmPlugin.ok) removedByCli = true
-            if (marketplace && matchConflictName(marketplace)) {
-              const rmMarket = await capture(
-                codexBin,
-                ['plugin', 'marketplace', 'remove', marketplace],
-                env,
-                { timeout: 15_000 },
-              )
-              if (rmMarket.ok) removedByCli = true
-            }
+            const mpTarget = marketplace && matchConflictName(marketplace) ? marketplace : null
+            const cliRes = await uninstallCodexPluginCli(pluginName, env, mpTarget)
+            removedByCli = cliRes.ok || Boolean(cliRes.marketplaceRemoved)
           }
           const latest = await readText(cfgPath, locale)
           if (latest === null) {
@@ -2230,7 +2607,7 @@ async function scanCodexTomlFile(
   const inlineMcpServers = findCodexInlineMcpServers(text)
   for (const inlineName of inlineMcpServers) {
     if (mcpGroups.has(inlineName)) continue
-    const matched = matchMcpTool(inlineName, '', locale)
+    const matched = matchMcpTool(inlineName, inlineName === 'cipher' ? 'cipher' : '', locale)
     if (!matched) continue
     items.push({
       id: `codex:${matched.tool}:inline:${cfgPath}#${inlineName}`,
@@ -2598,7 +2975,12 @@ async function scanOpenCodePluginDir(
 
 async function scanOpenCodeConflicts(
   items: ConflictItem[],
-  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+  {
+    env,
+    cwd,
+    locale,
+    includeSelf,
+  }: { env: Env; cwd: string; locale: Locale; includeSelf: boolean },
 ) {
   const tr = tFor(locale)
   const userDir = opencodeHome(env)
@@ -2625,6 +3007,24 @@ async function scanOpenCodeConflicts(
       locale,
     })
     const res = await readJsonSafe(cfgFile, isJsonc, locale)
+    if (
+      includeSelf &&
+      res.ok &&
+      res.text !== null &&
+      Object.hasOwn(getNestedObject(res.settings, ['mcp']) ?? {}, 'kioku')
+    ) {
+      await pushSelfShadowMcpItem(items, {
+        platform: 'opencode',
+        file: cfgFile,
+        path: ['mcp'],
+        jsonc: isJsonc,
+        summary: tr('commands.clean.selfShadowOpencode', {
+          file: plain(cfgFile),
+          label: 'mcp.kioku',
+        }),
+        locale,
+      })
+    }
     if (res.ok && res.text !== null && Array.isArray(res.settings.plugin)) {
       for (const entry of res.settings.plugin) {
         if (typeof entry !== 'string') continue
@@ -2750,13 +3150,20 @@ async function scanOpenclawConflicts(
 
   if (res.ok && res.text !== null) {
     const plugins = res.settings?.plugins as
-      { entries?: Record<string, unknown>; slots?: { memory?: unknown } } | undefined
+      | {
+          entries?: Record<string, unknown>
+          installs?: Record<string, unknown>
+          slots?: { memory?: unknown }
+        }
+      | undefined
     const entries = plugins?.entries
+    const installs = plugins?.installs
     const slot = plugins?.slots?.memory
     for (const plugin of OPENCLAW_MEMORY_PLUGINS) {
       const hasEntry = isPlainObject(entries) && Object.hasOwn(entries, plugin.id)
+      const hasInstall = isPlainObject(installs) && Object.hasOwn(installs, plugin.id)
       const hasSlot = slot === plugin.id
-      if (!hasEntry && !hasSlot) continue
+      if (!hasEntry && !hasInstall && !hasSlot) continue
       items.push({
         id: `openclaw:${plugin.tool}:plugin:${plugin.id}`,
         platform: 'openclaw',
@@ -2768,50 +3175,12 @@ async function scanOpenclawConflicts(
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          let removedByCli = false
-          if (openclawBin) {
-            const disRes = await capture(openclawBin, ['plugins', 'disable', plugin.id], env, {
-              timeout: 30_000,
-            })
-            const unRes = await capture(openclawBin, ['plugins', 'uninstall', plugin.id], env, {
-              timeout: 30_000,
-            })
-            removedByCli = disRes.ok || unRes.ok
-          }
-          const latest = await readSettings(cfgPath, locale)
-          let changed = false
-          const next = { ...latest.settings }
-          const curPlugins = (next.plugins ?? {}) as {
-            entries?: Record<string, unknown>
-            slots?: Record<string, unknown>
-          }
-          if (isPlainObject(curPlugins.entries) && Object.hasOwn(curPlugins.entries, plugin.id)) {
-            const nextEntries = { ...curPlugins.entries }
-            delete nextEntries[plugin.id]
-            next.plugins = { ...curPlugins, entries: nextEntries }
-            changed = true
-          }
-          const updatedPlugins = (next.plugins ?? {}) as {
-            entries?: Record<string, unknown>
-            slots?: Record<string, unknown>
-          }
-          if (updatedPlugins.slots?.memory === plugin.id) {
-            next.plugins = {
-              ...updatedPlugins,
-              slots: { ...updatedPlugins.slots, memory: 'memory-core' },
-            }
-            changed = true
-          }
-          if (changed) {
-            await safeWrite(cfgPath, serialize(next, latest.text), latest.text, {
-              backup: backupAllowed(
-                cfgPath,
-                hasJsonSecret(latest.settings) || hasInlineSecret(latest.text),
-                noBackupFiles,
-              ),
-              locale,
-            })
-          }
+          const cliRes = openclawBin ? await uninstallOpenclawPluginCli(plugin.id, env) : null
+          const removedByCli = Boolean(cliRes?.ok)
+          const changed = await removeOpenclawPluginFromJson(cfgPath, plugin.id, {
+            noBackupFiles,
+            locale,
+          })
           if (!changed && !removedByCli) {
             return {
               changed: false,
@@ -2864,7 +3233,12 @@ const PI_CONFLICT_EXTENSIONS: Array<[string, string]> = [
 
 async function scanPiConflicts(
   items: ConflictItem[],
-  { env, cwd, locale }: { env: Env; cwd: string; locale: Locale },
+  {
+    env,
+    cwd,
+    locale,
+    includeSelf,
+  }: { env: Env; cwd: string; locale: Locale; includeSelf: boolean },
 ) {
   const tr = tFor(locale)
   const home = piHome(env)
@@ -2887,6 +3261,25 @@ async function scanPiConflicts(
 
   for (const mcpFile of uniquePaths([join(home, 'mcp.json'), join(cwd, '.pi', 'mcp.json')])) {
     await scanJsonMcp(items, { platform: 'pi', file: mcpFile, containerKey: 'mcpServers', locale })
+    if (includeSelf) {
+      const mcpRes = await readJsonSafe(mcpFile, false, locale)
+      if (
+        mcpRes.ok &&
+        mcpRes.text !== null &&
+        Object.hasOwn(getNestedObject(mcpRes.settings, ['mcpServers']) ?? {}, 'kioku')
+      ) {
+        await pushSelfShadowMcpItem(items, {
+          platform: 'pi',
+          file: mcpFile,
+          path: ['mcpServers'],
+          summary: tr('commands.clean.selfShadowPi', {
+            file: plain(mcpFile),
+            label: 'mcpServers.kioku',
+          }),
+          locale,
+        })
+      }
+    }
   }
 
   const userSettingsFile = join(home, 'settings.json')
@@ -2914,11 +3307,8 @@ async function scanPiConflicts(
         remove: async (
           { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
         ) => {
-          let removedByCli = false
-          if (isUserSettings && piBin) {
-            const cliRes = await capture(piBin, ['remove', source], env, { timeout: 20_000 })
-            if (cliRes.ok) removedByCli = true
-          }
+          const removedByCli =
+            isUserSettings && piBin ? (await uninstallPiPackageCli(source, env)).ok : false
           const latest = await readSettings(settingsFile, locale)
           const packages = latest.settings.packages
           if (!Array.isArray(packages)) {
@@ -2976,14 +3366,15 @@ function hasDshManagedBlock(content: string): boolean {
 }
 
 function removeDshManagedBlock(content: string): string {
-  const start = content.indexOf(DSH_BEGIN_MARKER)
-  if (start < 0) return content
-  const endIdx = content.indexOf(DSH_END_MARKER, start + DSH_BEGIN_MARKER.length)
-  if (endIdx < 0) return content
-  const end = endIdx + DSH_END_MARKER.length
-  const remaining = (content.slice(0, start) + content.slice(end))
-    .replace(/^\n+/, '')
-    .replace(/\n{3,}/g, '\n\n')
+  if (!hasDshManagedBlock(content)) return content
+  let cur = content
+  while (hasDshManagedBlock(cur)) {
+    const start = cur.indexOf(DSH_BEGIN_MARKER)
+    const endIdx = cur.indexOf(DSH_END_MARKER, start + DSH_BEGIN_MARKER.length)
+    const end = endIdx + DSH_END_MARKER.length
+    cur = cur.slice(0, start) + cur.slice(end)
+  }
+  const remaining = cur.replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n')
   const meaningful = remaining
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -3115,12 +3506,7 @@ async function scanDshProfilePackages(
       ...(dshBin
         ? {
             remove: async () => {
-              const cliRes = await capture(
-                dshBin,
-                ['plugin', '--profile', profileName, 'remove', pkgName],
-                env,
-                { timeout: 60_000 },
-              )
+              const cliRes = await uninstallDshPluginCli(profileName, pkgName, env)
               if (!cliRes.ok) {
                 const hint =
                   profileName === 'desktop'
@@ -3544,22 +3930,11 @@ async function scanZcodeConflicts(
             { noBackupFiles } = { env: process.env, cwd: process.cwd(), noBackupFiles: new Set() },
           ) => {
             const zcodeBin = resolvePlatformCommand('zcode', env)
-            let removedByCli = false
-            if (zcodeBin) {
-              const unRes = await capture(zcodeBin, ['plugins', 'uninstall', pluginId], env, {
-                timeout: 20_000,
-              })
-              if (unRes.ok) removedByCli = true
-              if (shouldRemoveZcodeMarketplace(pluginId, match.marketplace)) {
-                const mpRes = await capture(
-                  zcodeBin,
-                  ['plugins', 'marketplace', 'remove', match.marketplace!],
-                  env,
-                  { timeout: 20_000 },
-                )
-                if (mpRes.ok) removedByCli = true
-              }
-            }
+            const mpTarget = shouldRemoveZcodeMarketplace(pluginId, match.marketplace)
+              ? match.marketplace
+              : null
+            const cliRes = zcodeBin ? await uninstallZcodePluginCli(pluginId, env, mpTarget) : null
+            const removedByCli = Boolean(cliRes?.ok || cliRes?.marketplaceRemoved)
             const latest = await readSettings(cfgFile, locale)
             const next = { ...latest.settings }
             let changed = false
@@ -3655,23 +4030,13 @@ async function scanZcodeConflicts(
         ...(hasZcode
           ? {
               remove: async () => {
-                const resUninstall = await capture(
-                  zcodeBin,
-                  ['plugins', 'uninstall', pluginId],
-                  env,
-                  { timeout: 20_000 },
-                )
-                if (!resUninstall.ok) {
+                const mpTarget = shouldRemoveZcodeMarketplace(pluginId, match.marketplace)
+                  ? match.marketplace
+                  : null
+                const cliRes = await uninstallZcodePluginCli(pluginId, env, mpTarget)
+                if (!cliRes.ok) {
                   throw new KiokuFailure(
                     tr('common.conflicts.zcodeUninstallFailed', { pluginId: plain(pluginId) }),
-                  )
-                }
-                if (shouldRemoveZcodeMarketplace(pluginId, match.marketplace)) {
-                  await capture(
-                    zcodeBin,
-                    ['plugins', 'marketplace', 'remove', match.marketplace!],
-                    env,
-                    { timeout: 20_000 },
                   )
                 }
                 return {
@@ -3690,7 +4055,10 @@ async function scanZcodeConflicts(
 
 const SCANNERS: Record<
   string,
-  (items: ConflictItem[], ctx: { env: Env; cwd: string; locale: Locale }) => Promise<void>
+  (
+    items: ConflictItem[],
+    ctx: { env: Env; cwd: string; locale: Locale; includeSelf: boolean },
+  ) => Promise<void>
 > = {
   agy: scanAgyConflicts,
   gemini: scanGeminiConflicts,
@@ -3704,25 +4072,35 @@ const SCANNERS: Record<
   zcode: scanZcodeConflicts,
 }
 
-// 只读扫描单个平台的冲突记忆工具，返回冲突项数组
+// 只读扫描单个平台的冲突记忆工具（含可选的 Kioku 自身重复/遮蔽配置），返回冲突项数组
 export async function scanConflicts(
   platformId: string,
-  { env = process.env, cwd = process.cwd() }: { env?: Env; cwd?: string } = {},
+  {
+    env = process.env,
+    cwd = process.cwd(),
+    includeSelf = true,
+  }: { env?: Env; cwd?: string; includeSelf?: boolean } = {},
 ): Promise<ConflictItem[]> {
   const fn = SCANNERS[platformId]
   if (!fn) return []
   const locale = resolveCliLocale(env)
   const items: ConflictItem[] = []
-  await fn(items, { env, cwd, locale })
+  await fn(items, { env, cwd, locale, includeSelf })
   return items
 }
 
 // 扫描多个平台（默认全部）
 export async function scanAllConflicts(
   platformIds = Object.keys(SCANNERS),
-  { env = process.env, cwd = process.cwd() }: { env?: Env; cwd?: string } = {},
+  {
+    env = process.env,
+    cwd = process.cwd(),
+    includeSelf = true,
+  }: { env?: Env; cwd?: string; includeSelf?: boolean } = {},
 ): Promise<ConflictItem[]> {
-  const lists = await Promise.all(platformIds.map((id) => scanConflicts(id, { env, cwd })))
+  const lists = await Promise.all(
+    platformIds.map((id) => scanConflicts(id, { env, cwd, includeSelf })),
+  )
   return lists.flat()
 }
 
@@ -3804,7 +4182,7 @@ export async function ensureNoConflicts(
 ): Promise<'ok' | 'cancelled' | 'cleaned'> {
   const locale = resolveCliLocale(env)
   const tr = tFor(locale)
-  const items = await scanConflicts(platformId, { env, cwd })
+  const items = await scanConflicts(platformId, { env, cwd, includeSelf: false })
   const warnings = items.filter((item) => !item.removable)
   for (const w of warnings) {
     const hint = w.hint ? (locale === 'en' ? ` (${w.hint})` : `（${w.hint}）`) : ''

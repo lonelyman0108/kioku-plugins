@@ -47,11 +47,12 @@ export const commandMessages = {
   'commands.common.mcpToolsFailed': '无法获取 MCP 工具清单（{reason}）',
 
   // status.ts
-  'commands.status.usage': `用法：kioku status [--server-url <地址>] [--json]
+  'commands.status.usage': `用法：kioku status [--server-url <地址>] [--check-update] [--json]
 
 查看 Kioku 服务端连接状态与本机各客户端的接入、插件、自带记忆停用现状。
 
   --server-url <地址>  指定要核对的 Kioku 地址
+  --check-update       向 npm 仓库核对 CLI 与各插件最新版本
   --json               以 JSON 格式输出（不含访问密钥）
 `,
   'commands.status.noServerUrl':
@@ -79,6 +80,7 @@ export const commandMessages = {
   'commands.status.boxTitle': 'Kioku 状态',
   'commands.status.sectionServer': '服务端',
   'commands.status.sectionClients': '本机客户端',
+  'commands.status.sectionUpdates': '更新检查',
 
   // manage.ts: connect
   'commands.connect.usage': `用法：kioku connect [平台…] [--server-url <地址>] [--no-browser] [--no-install] [--remove-conflicts]
@@ -102,33 +104,98 @@ export const commandMessages = {
   'commands.connect.verifyHeader': '插件与连通性验证：',
 
   // manage.ts: disconnect
-  'commands.disconnect.usage': `用法：kioku disconnect <平台> [--dry-run] [-y|--yes]
+  'commands.disconnect.usage': `用法：kioku disconnect <平台…|--all> [--purge] [--dry-run] [-y|--yes]
 
-断开平台与 Kioku 的接入：恢复平台自带长期记忆设置、删除本机凭据配置文件，
-并安全清理由 kioku 托管安装的插件文件。
+断开一个或多个平台与 Kioku 的配置接入：恢复自带长期记忆设置并删除本机凭据配置，默认保留已安装插件。
+如需一并卸载插件，请加 --purge 或改用 kioku uninstall。
 
-  <平台>     {platforms}
+  <平台…>    {platforms}
+  --all      断开全部已接入或残留 Kioku 配置的平台
+  --purge    同时卸载已安装的 Kioku 插件
   --dry-run  只预览要清理的配置，不修改文件
   -y, --yes  跳过交互确认直接执行
 `,
   'commands.disconnect.tooManyPlatforms': '每次只写一个平台',
-  'commands.disconnect.missingPlatform': '要写一个平台（{platforms}）',
+  'commands.disconnect.missingPlatform': '要写至少一个平台或 --all（{platforms}）',
   'commands.disconnect.nonInteractiveRequiresYes':
     '不在终端里运行时要带 --yes 才断开；先用 --dry-run 预览',
   'commands.disconnect.confirmPrompt': '确认断开 {name} 与 Kioku 的连接？[y/N] ',
   'commands.disconnect.noChanges': '没有改动',
   'commands.disconnect.removedManagedAgy': '已移除托管安装的 Antigravity 插件目录',
 
+  // manage.ts: uninstall
+  'commands.uninstall.usage': `用法：kioku uninstall <平台…|--all> [--keep-plugin] [--keep-config] [--dry-run] [-y|--yes]
+
+完整卸载一个或多个平台的 Kioku 插件与配置，并恢复平台自带长期记忆设置。
+已在服务端签发的访问密钥不会自动吊销；首次修改前生成的 .kioku-backup 原始备份文件会保留。
+
+  <平台…>        {platforms}
+  --all          卸载全部已接入或已安装 Kioku 插件的平台
+  --keep-plugin  只撤销配置，保留插件
+  --keep-config  只卸载插件，保留本机配置
+  --dry-run      只预览计划，不修改文件
+  -y, --yes      跳过交互确认直接执行
+`,
+  'commands.uninstall.keepBothConflict': '--keep-plugin 与 --keep-config 不能同时使用',
+  'commands.uninstall.missingPlatform': '要写至少一个平台或 --all（{platforms}）',
+  'commands.uninstall.noTargets': '没有找到需要清理的 Kioku 配置或插件',
+  'commands.uninstall.nonInteractiveRequiresYes':
+    '不在终端里运行时要带 --yes 才卸载；先用 --dry-run 预览',
+  'commands.uninstall.confirmPrompt': '确认卸载 {names} 的 Kioku 插件与配置？[y/N] ',
+  'commands.uninstall.dryRunPlugin': '  卸载插件：{name}',
+  'commands.uninstall.revokeKeyWithPrefix':
+    '{name} 的访问密钥（{prefix}）未自动吊销，可前往 {url} 吊销',
+  'commands.uninstall.revokeKeyNoPrefix': '{name} 的访问密钥未自动吊销，可前往 {url} 吊销',
+  'commands.uninstall.backupHint': '原始备份文件已保留：{files}',
+
   // manage.ts: upgrade
-  'commands.upgrade.usage': `用法：kioku upgrade [平台…]
+  'commands.upgrade.usage': `用法：kioku upgrade [平台…] [--all] [--check] [--no-sync-config] [--dry-run] [--json]
 
-更新已接入平台的 Kioku 插件（如同步内置 Antigravity / Gemini / ZCode 插件、调用客户端插件更新命令），
-并刷新本机 MCP 工具清单缓存。
+检查或升级已接入平台的 Kioku 插件，默认幂等同步托管配置，并刷新本机 MCP 工具清单缓存。
 
-  [平台…]  {platforms}；不写时检查并更新所有已接入或已安装插件的平台
+  [平台…]           {platforms}；不写时处理所有已接入或已安装插件的平台
+  --all             包含全部受支持平台
+  --check           强制联网检查 CLI 与插件最新版本，不执行安装
+  --no-sync-config  升级插件时不同步托管配置
+  --dry-run         只预览计划步骤，不修改文件
+  --json            以 JSON 格式输出（仅可配合 --check 使用）
 `,
   'commands.upgrade.noTargets': '没有找到已接入或已安装 Kioku 插件的平台',
   'commands.upgrade.noMcpTools': '未获取到任何 MCP 工具',
+  'commands.upgrade.jsonRequiresCheck': '--json 只能与 --check 一起使用',
+  'commands.upgrade.neverChecked': '尚未检查',
+  'commands.upgrade.checkedJustNow': '刚刚',
+  'commands.upgrade.checkedMinutesAgo': '{count} 分钟前',
+  'commands.upgrade.checkedHoursAgo': '{count} 小时前',
+  'commands.upgrade.errTimeout': '请求超时',
+  'commands.upgrade.errAborted': '请求已中止',
+  'commands.upgrade.errRedirect': '仓库发生跳转（HTTP {status}），已拒绝跟随',
+  'commands.upgrade.errHttp': '仓库返回 HTTP {status}',
+  'commands.upgrade.errInvalidResponse': '仓库返回格式无效',
+  'commands.upgrade.errInvalidRegistry': '仓库地址无效',
+  'commands.upgrade.errNetwork': '网络错误',
+  'commands.upgrade.checkHeader': '版本检查（{time}）：',
+  'commands.upgrade.checkFailed': '更新检查失败：{reason}',
+  'commands.upgrade.cliOutdated': 'CLI 有新版本：v{current} → v{target}',
+  'commands.upgrade.cliUpToDate': 'CLI 已是最新（v{current}）',
+  'commands.upgrade.cliAhead': 'CLI 版本高于公开版（v{current}）',
+  'commands.upgrade.cliUnknown': 'CLI 当前 v{current}（未取得远端版本）',
+  'commands.upgrade.cliUpgradeCmd': '升级 CLI：{cmd}',
+  'commands.upgrade.cliBehindHint': '内置插件随 CLI 打包，请先升级 CLI：{cmd}',
+  'commands.upgrade.cliBehindHintWithVer': 'CLI 有新版本（v{target}），升级命令：{cmd}',
+  'commands.upgrade.itemOutdated': 'v{installed} → v{target}（可更新）',
+  'commands.upgrade.itemUpToDate': 'v{installed}（已是最新）',
+  'commands.upgrade.itemAhead': 'v{installed}（高于公开版）',
+  'commands.upgrade.itemNotInstalled': '未安装插件',
+  'commands.upgrade.itemUnknown': '版本未知',
+  'commands.upgrade.itemLegacy': '检测到旧版插件或缓存',
+  'commands.upgrade.itemDrift': '托管配置待同步',
+  'commands.upgrade.allUpToDate': 'CLI 与已检出插件均为最新版本',
+  'commands.upgrade.dryRunSyncConfig': '同步托管配置',
+  'commands.upgrade.dryRunRemoveLegacy': '移除旧版插件来源',
+  'commands.upgrade.dryRunPlugin': '更新或安装插件',
+  'commands.upgrade.dryRunMcp': '刷新 MCP 工具清单并握手',
+  'commands.upgrade.syncConfigWarn': '同步托管配置未完成：{reason}',
 
   // manage.ts: open
   'commands.open.usage': `用法：kioku open [--server-url <地址>]
@@ -169,6 +236,7 @@ export const commandMessages = {
   'commands.local.containerStopped': '已停止',
   'commands.local.containerNone': '未创建',
   'commands.local.fieldHealth': '健康：{health}',
+  'commands.local.fieldVersion': '版本：{version}',
   'commands.local.fieldInit': '初始化：{state}',
   'commands.local.initDone': '已完成',
   'commands.local.initPending': '待建立第一个管理员',
@@ -739,4 +807,87 @@ export const commandMessages = {
   'commands.cred.interactive.realmsEmptyInvalid': '请输入有效的场域标识，或直接回车跳过',
   'commands.cred.interactive.realmsInvalid': '场域格式不对：{value}',
   'commands.cred.interactive.realmsTooMany': '允许场域最多 {max} 个',
+
+  // clean.ts
+  'commands.clean.usage': `用法：kioku clean [平台…] [--all] [--tool <工具>] [--no-legacy] [--dry-run] [-y|--yes]
+
+检测并清理与 Kioku 冲突的记忆工具、旧版 Kioku 遗留来源/缓存以及重复遮蔽的 MCP 配置；
+仅改动客户端侧配置，不删服务端数据目录。
+
+  [平台…]       {platforms}（可写多个；不写时默认扫描全部）
+  --all         显式扫描全部平台（不可与平台名同时使用）
+  --tool <工具> 只处理指定工具：{tools}
+  --no-legacy   跳过旧版 Kioku 插件来源与旧工具清单缓存检测
+  --dry-run     只预览检测结果，不修改文件
+  -y, --yes     跳过交互确认直接执行
+`,
+  'commands.clean.allConflictWithPlatform': '指定了平台名称时不能同时传 --all',
+  'commands.clean.noneFoundPlatforms': '{names}：没有发现冲突的记忆工具或遗留项',
+  'commands.clean.manualStepsHeader': '需手动处理的项：',
+  'commands.clean.manualStepLine': '  - [{platform}] {tool}：{summary} → {action}',
+  'commands.clean.manualStepDefault': '请检查并手动移除该条目',
+  'commands.clean.legacyCacheSummary': '旧版 MCP 工具清单缓存（{file}）',
+  'commands.clean.legacyCacheCleared': '已清理 {name} 的旧版工具清单缓存',
+  'commands.clean.legacyCacheGone': '{name} 的工具清单缓存已不在',
+  'commands.clean.legacyDshHint':
+    '请运行 dsh plugin --profile <profile> remove 移除旧来源后重新安装',
+  'commands.clean.legacyOutdatedHint': '运行 kioku upgrade {id} 或 kioku migrate {id} 更新插件',
+  'commands.clean.legacyRemovedDefault': '已清理 {name} 的旧版插件来源',
+  'commands.clean.legacyRemoveFailed': '未能自动移除 {name} 的旧版来源：{detail}',
+  'commands.clean.selfShadowOpencode': '{file} 中手动配置的 {label} 会遮蔽插件自动注册的 MCP 服务',
+  'commands.clean.selfShadowPi': '{file} 中手动配置的 {label} 会遮蔽扩展自动注册的 MCP 服务',
+  'commands.clean.selfShadowAgyLegacy': '旧版 Antigravity 配置 {file} 中残留重复的 {label}',
+  'commands.clean.selfShadowClaude': '{file} 中手动配置的 {label} 与插件内置 MCP 重复',
+
+  // installer.ts: uninstallPlugin
+  'commands.uninstall.pluginAbsent': '{name} 未安装 Kioku 插件，无需卸载',
+  'commands.uninstall.agyRemoved': '已移除托管安装的 Antigravity 插件目录',
+  'commands.uninstall.agyConfigCleared': '已清理 Antigravity 配置中的 plugins.kioku 条目',
+  'commands.uninstall.agyManualDir': '检测到手动管理的 Antigravity 插件目录，未自动删除：{dir}',
+  'commands.uninstall.opencodeRemoved': '已从 {count} 处 OpenCode 配置移除 Kioku 插件',
+  'commands.uninstall.opencodeRemovedWithCache':
+    '已从 {count} 处 OpenCode 配置移除 Kioku 插件并清理本地缓存',
+  'commands.uninstall.opencodeCacheRemoved': '已清理 OpenCode 本地插件缓存目录',
+  'commands.uninstall.opencodeJsoncNote': '改写 JSONC 文件时已移除其中的注释与尾随逗号',
+  'commands.uninstall.claudeDone': '已卸载 Claude Code 插件',
+  'commands.uninstall.claudeFailed': '未能自动卸载 Claude Code 插件，请在会话内手动运行',
+  'commands.uninstall.claudeNoCmd': '未找到 claude 命令，请在 Claude Code 会话内手动运行',
+  'commands.uninstall.claudeNoCmdApp':
+    '未找到 claude 命令行（桌面端或 IDE 扩展请在会话内手动运行）',
+  'commands.uninstall.codexDone': '已卸载 Codex 插件',
+  'commands.uninstall.codexFailed': '未能自动卸载 Codex 插件，请手动运行',
+  'commands.uninstall.codexNoCmd': '未找到 codex 命令，请手动运行',
+  'commands.uninstall.geminiDone': '已卸载 Gemini CLI 扩展',
+  'commands.uninstall.geminiDoneWithCache': '已卸载 Gemini CLI 扩展并清理托管目录（{dir}）',
+  'commands.uninstall.geminiCacheOnly': '已清理托管的 Gemini CLI 扩展目录（{dir}）',
+  'commands.uninstall.geminiFailed': '未能自动卸载 Gemini CLI 扩展，请手动运行',
+  'commands.uninstall.geminiNoCmd': '未找到 gemini 命令，请手动运行',
+  'commands.uninstall.geminiProjectNote': '项目级扩展目录 {dir} 需手动移除',
+  'commands.uninstall.zcodeDone': '已卸载 ZCode 插件',
+  'commands.uninstall.zcodeDoneWithCache': '已卸载 ZCode 插件并清理托管目录（{dir}）',
+  'commands.uninstall.zcodeDesktopDone':
+    '未找到 zcode 命令，已清理本地配置文件中的插件登记项，请重启 ZCode 桌面端生效',
+  'commands.uninstall.zcodeDesktopDoneWithCache':
+    '未找到 zcode 命令，已清理本地配置文件中的插件登记项与托管目录（{dir}），请重启 ZCode 桌面端生效',
+  'commands.uninstall.zcodeCacheOnly': '已清理托管的 ZCode 插件目录（{dir}）',
+  'commands.uninstall.zcodeFailed': '未能自动卸载 ZCode 插件，请手动运行',
+  'commands.uninstall.openclawDone': '已卸载 OpenClaw 插件{note}',
+  'commands.uninstall.openclawDesktopDone':
+    '未找到 openclaw 命令，已清理本地 openclaw.json 登记项与扩展目录，请重启 OpenClaw 桌面端或网关生效',
+  'commands.uninstall.openclawFailed': '未能自动卸载 OpenClaw 插件，请手动运行',
+  'commands.uninstall.piDone': '已卸载 pi 扩展',
+  'commands.uninstall.piFailed': '未能自动卸载 pi 扩展，请手动运行',
+  'commands.uninstall.piNoCmd': '未找到 pi 命令，请手动运行',
+  'commands.uninstall.piProjectNote': '项目配置 {file} 中仍包含 kioku 扩展，请按需手动移除',
+  'commands.uninstall.hermesDone': '已卸载 Hermes 记忆提供方',
+  'commands.uninstall.hermesFailed': '未能自动卸载 Hermes 记忆提供方，请手动运行',
+  'commands.uninstall.hermesNoCmd': '未找到 hermes 命令，config.yaml 保持只读，请手动运行',
+  'commands.uninstall.hermesNoCmdDesktop':
+    '未找到 hermes 命令，config.yaml 保持只读；如仅使用 Hermes 桌面端，请在桌面端移除插件并调整 memory 配置',
+  'commands.uninstall.dshDone': '已从 DeepSeek Harness（{profiles}）卸载插件',
+  'commands.uninstall.dshFailed':
+    '未能自动卸载 DeepSeek Harness 插件（{profiles}）{doneNote}{lockHint}',
+  'commands.uninstall.dshNoCmd': '未找到 dsh 命令，请手动运行',
+  'commands.uninstall.dshNoCmdDesktop':
+    '未找到 dsh 命令；卸载 desktop profile 前请先退出 DeepSeek Harness 桌面端并运行',
 } as const

@@ -21,6 +21,15 @@ import {
 import { formatPlatformCmd, userHomeOf } from './detection.ts'
 import { hasInlineSecret, readText, safeWrite } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import {
+  backupFileExists,
+  clearPlatformSetupState,
+  readPlatformSetupState,
+  recordSetupFile,
+  recordSetupValue,
+  removeFileIfCreatedAndEmpty,
+} from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -157,17 +166,27 @@ export function blockValues(found: CodexScan): { url: string; key: string; rawUr
 function rewrite(
   found: CodexScan,
   block: string[] | null,
-  { memoriesOff, keep = false }: { memoriesOff: boolean; keep?: boolean },
+  {
+    memoriesOff,
+    memoriesValue,
+    keep = false,
+  }: { memoriesOff: boolean; memoriesValue?: boolean; keep?: boolean },
 ): string {
   const owned = new Set(keep ? [] : found.owned)
+  const targetMem = memoriesOff ? false : memoriesValue
   const lines: string[] = []
   found.lines.forEach((line, index) => {
     if (owned.has(index)) return
     // 去掉一段之后，它前后的空行并成一行
     if (line === '' && owned.has(index - 1) && (lines.at(-1) ?? '') === '') return
-    if (memoriesOff && found.memories?.value && index === found.memories.index) {
+    if (
+      targetMem !== undefined &&
+      found.memories &&
+      found.memories.value !== targetMem &&
+      index === found.memories.index
+    ) {
       const [, head, , tail] = found.memories.parts
-      lines.push(`${head}false${tail}`)
+      lines.push(`${head}${targetMem ? 'true' : 'false'}${tail}`)
     } else lines.push(line)
   })
   if (!owned.size && !block) return lines.join(found.eol)
@@ -210,14 +229,36 @@ async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<nu
   const file = join(codexHome(env), 'config.toml')
   const text = await readText(file)
   const found = scanConfig(text)
+  const state = await readPlatformSetupState('codex', env)
+  const memRec = state.values['features.memories']
+  const restoreMemories = Boolean(
+    memRec &&
+    memRec.existed &&
+    memRec.before === true &&
+    memRec.written === false &&
+    found.memories &&
+    found.memories.value === false,
+  )
   const profile = profileFile('codex', env)
   const cmd = formatPlatformCmd('codex', env)
-  if (!found.owned.length) out.write(`${t('adapters.codex.undoNoMcp', { file })}\n`)
-  else {
-    out.write(`${t('adapters.codex.undoRemoveMcp', { file, server: SERVER })}\n`)
+  if (!found.owned.length && !restoreMemories) {
+    out.write(`${t('adapters.codex.undoNoMcp', { file })}\n`)
+  } else {
+    if (found.owned.length)
+      out.write(`${t('adapters.codex.undoRemoveMcp', { file, server: SERVER })}\n`)
+    else out.write(`${file}\n`)
+    if (restoreMemories) out.write(`${t('adapters.codex.undoMemoriesRestored')}\n`)
     if (!dryRun) {
       // 现在的文件里写着访问密钥，不留备份
-      await safeWrite(file, rewrite(found, null, { memoriesOff: false }), text, { backup: false })
+      await safeWrite(
+        file,
+        rewrite(found, null, {
+          memoriesOff: false,
+          ...(restoreMemories ? { memoriesValue: true } : {}),
+        }),
+        text,
+        { backup: false },
+      )
     }
   }
   if (found.unsupported) {
@@ -228,12 +269,21 @@ async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<nu
       `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
     )
   } else {
+    if (await removeFileIfCreatedAndEmpty('codex', file, 'text', env)) {
+      out.write(`${t('adapters.common.emptyFileRemoved', { file })}\n`)
+    }
     if (await removeProfile('codex', env)) {
       out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
     }
     await removePendingTurns(env)
+    if (await backupFileExists(file)) {
+      out.write(`${t('adapters.common.undoBackupHint', { file })}\n`)
+    }
+    await clearPlatformSetupState('codex', env).catch(() => {})
+    await clearDefaultPlatformIf('codex', env).catch(() => {})
   }
-  out.write(`${t('adapters.codex.undoMemoriesNote', { cmd })}\n`)
+  if (restoreMemories) out.write(`${t('adapters.codex.undoMemoriesRestoredNote')}\n`)
+  else out.write(`${t('adapters.codex.undoMemoriesNote', { cmd })}\n`)
   out.write(`${t('adapters.codex.undoUninstallHint', { cmd })}\n`)
   return 0
 }
@@ -306,6 +356,15 @@ export async function setupCodex(options: SetupOptions, io: SetupIo): Promise<nu
     const backedUp = await safeWrite(file, body, text, {
       backup: !holdsKey(found) && !hasInlineSecret(text),
     })
+    await recordSetupFile('codex', file, text !== null, env).catch(() => {})
+    if (found.memories?.value) {
+      await recordSetupValue(
+        'codex',
+        'features.memories',
+        { existed: true, before: true, written: false },
+        env,
+      ).catch(() => {})
+    }
     if (backedUp) out.write(`${t('adapters.common.settingsBackupCreated', { file })}\n`)
   }
   if (!sameProfile) await writeProfile('codex', { url, key }, env)

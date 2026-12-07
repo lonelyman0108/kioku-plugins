@@ -88,7 +88,7 @@ if (mode === 'fail') process.exit(1)
 if (args[0] === 'config' && args[1] === 'set') {
   if (mode === 'managed') process.exit(0)
   if (args[2] === 'plugins.slots.memory' && args[3] === 'kioku' && !installed) process.exit(1)
-  data[args[2]] = args[3] === 'true' ? true : args[3]
+  data[args[2]] = args[3] === 'true' ? true : args[3] === 'false' ? false : args[3]
   fs.writeFileSync(file, JSON.stringify(data))
   console.log('Updated ' + args[2] + '. Restart the gateway to apply.')
 } else if (args[0] === 'config' && args[1] === 'unset') {
@@ -352,6 +352,25 @@ describe('kioku setup openclaw', () => {
     expect(result.text).toContain(`${SLOT} → memory-core`)
     expect(existsSync(profile)).toBe(true)
     expect(settings()).toEqual({ [ACCESS]: true, [SLOT]: 'kioku' })
+  })
+
+  it('--undo 还原接入前记录的自定义记忆槽位与 allowConversationAccess=false', async () => {
+    configure({ [SLOT]: 'memory-custom', [ACCESS]: false })
+    await run(setup, ['openclaw', '--server-url', base])
+    expect(settings()).toEqual({ [SLOT]: 'kioku', [ACCESS]: true })
+
+    const undone = await run(setup, ['openclaw', '--undo'])
+    expect(undone.code).toBe(0)
+    expect(settings()).toEqual({ [SLOT]: 'memory-custom', [ACCESS]: false })
+    expect(undone.text).toContain('memory-custom')
+
+    // 若接入前为 false 且撤销时现值已是 false，保留显式 false 而不误调用 unset
+    configure({ [SLOT]: 'memory-custom', [ACCESS]: false })
+    await run(setup, ['openclaw', '--server-url', base])
+    configure({ [SLOT]: 'kioku', [ACCESS]: false })
+    const undoneAlreadyFalse = await run(setup, ['openclaw', '--undo'])
+    expect(undoneAlreadyFalse.code).toBe(0)
+    expect(settings()).toEqual({ [SLOT]: 'memory-custom', [ACCESS]: false })
   })
 })
 

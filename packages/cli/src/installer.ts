@@ -1,11 +1,23 @@
 // 插件自动安装、版本升级、安全卸载与连通性握手（whoami + MCP tools/list）
 
-import { readFileSync } from 'node:fs'
 import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { agyHome, bundledAgyDir, clearAgyPluginConfig, ensureAgyPluginEnabled } from './agy.ts'
 import { fetchMcpTools, whoami } from './api.ts'
+import { claudeHome } from './claudeCode.ts'
+import { bracketDelta, codexHome, headerOf } from './codex.ts'
+import {
+  removeOpenclawPluginFromJson,
+  uninstallClaudePluginCli,
+  uninstallCodexPluginCli,
+  uninstallDshPluginCli,
+  uninstallGeminiExtensionCli,
+  uninstallHermesPluginCli,
+  uninstallOpenclawPluginCli,
+  uninstallPiPackageCli,
+  uninstallZcodePluginCli,
+} from './conflicts.ts'
 import { capture, failureText, hasCommand, plain, profileDir, writeToolCache } from './core.ts'
 import {
   detectPlatformPresence,
@@ -17,19 +29,31 @@ import {
 } from './detection.ts'
 import { existingDshProfiles, installedProfiles } from './dsh.ts'
 import { hasInlineSecret, readSettings, safeWrite, serialize } from './files.ts'
-import { bundledGeminiDir, geminiHome } from './gemini.ts'
+import { bundledGeminiDir, geminiHome, removeManagedGeminiBundleIfUnused } from './gemini.ts'
+import { hermesHome } from './hermes.ts'
 import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
-import { OPENCODE_PLUGIN, opencodeHome } from './opencode.ts'
+import { openclawHome, readOpenclawRestoreSlot } from './openclaw.ts'
+import {
+  OPENCODE_PLUGIN,
+  opencodeCachePkgDir,
+  opencodeHome,
+  removeOpenCodePluginFromConfigs,
+} from './opencode.ts'
+import { piHome } from './pi.ts'
 import { getPlatformInstallGuide, PLATFORMS } from './platforms.ts'
+import { readPlatformSetupState } from './setupState.ts'
 import type { Env, TargetConfig, WhoamiResponse } from './types.ts'
 import { stripAnsi } from './ui/width.ts'
-import { bundledZcodeDir } from './zcode.ts'
+import { CLI_VERSION } from './version.ts'
+import {
+  bundledZcodeDir,
+  listZcodeKiokuPluginIds,
+  removeManagedZcodeBundleIfUnused,
+  removeZcodePluginFromConfigs,
+  zcodePluginActive,
+} from './zcode.ts'
 
-export const CLI_VERSION = (
-  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-    version: string
-  }
-).version
+export { CLI_VERSION }
 const MANAGED_MARKER = '.kioku-managed.json'
 const EXCLUDE_ASSETS = new Set(['node_modules', '__tests__', '.vitest', '.DS_Store', 'coverage'])
 
@@ -39,6 +63,145 @@ export interface PluginInstallResult {
   message: string
   commands?: string[]
   after?: string
+}
+
+export interface PluginUninstallResult {
+  id: string
+  status: 'uninstalled' | 'absent' | 'manual' | 'failed'
+  message: string
+  commands?: string[]
+  after?: string
+  notes?: string[]
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function sameResolvedPath(a: string, b: string): boolean {
+  const ra = resolve(a)
+  const rb = resolve(b)
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb
+}
+
+async function readJsonObject(file: string): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = await readFile(file, 'utf8')
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as unknown
+    return isPlainObject(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function addKiokuMapIds(target: Map<string, string>, obj: unknown): void {
+  if (!isPlainObject(obj)) return
+  for (const key of Object.keys(obj)) {
+    const lower = key.toLowerCase()
+    if (lower.startsWith('kioku@') && !target.has(lower)) target.set(lower, key)
+  }
+}
+
+function marketplaceValueTargetsKioku(value: unknown): boolean {
+  if (!value) return false
+  const text = typeof value === 'string' ? value : JSON.stringify(value)
+  return text.toLowerCase().includes('lonelyman0108/kioku')
+}
+
+function collectMarketplacesFromJson(
+  data: Record<string, unknown> | null,
+  pluginIds: string[],
+): string[] {
+  const out = new Set<string>()
+  for (const id of pluginIds) {
+    const at = id.indexOf('@')
+    if (at > 0 && at < id.length - 1) {
+      const mp = id.slice(at + 1)
+      if (
+        mp.toLowerCase() === 'kioku' ||
+        (data && Object.hasOwn(data, mp) && marketplaceValueTargetsKioku(data[mp]))
+      ) {
+        out.add(mp)
+      }
+    }
+  }
+  if (data) {
+    for (const [name, value] of Object.entries(data)) {
+      if (name.toLowerCase() === 'kioku' || marketplaceValueTargetsKioku(value)) {
+        out.add(name)
+      }
+    }
+  }
+  return [...out]
+}
+
+async function collectClaudePluginState(
+  env: Env,
+): Promise<{ pluginIds: string[]; marketplaces: string[] }> {
+  const home = claudeHome(env)
+  const [settings, installed, markets] = await Promise.all([
+    readJsonObject(join(home, 'settings.json')),
+    readJsonObject(join(home, 'plugins', 'installed_plugins.json')),
+    readJsonObject(join(home, 'plugins', 'known_marketplaces.json')),
+  ])
+  const ids = new Map<string, string>()
+  addKiokuMapIds(ids, settings?.enabledPlugins)
+  const container = isPlainObject(installed?.plugins) ? installed.plugins : installed
+  addKiokuMapIds(ids, container)
+  const pluginIds = [...ids.values()]
+  return { pluginIds, marketplaces: collectMarketplacesFromJson(markets, pluginIds) }
+}
+
+async function collectCodexPluginState(
+  env: Env,
+): Promise<{ pluginIds: string[]; marketplaces: string[] }> {
+  const home = codexHome(env)
+  const [tomlText, installed, markets] = await Promise.all([
+    readFile(join(home, 'config.toml'), 'utf8').catch(() => null),
+    readJsonObject(join(home, 'plugins', 'installed_plugins.json')),
+    readJsonObject(join(home, 'plugins', 'known_marketplaces.json')),
+  ])
+  const ids = new Map<string, string>()
+  const mpSet = new Set<string>()
+  if (tomlText) {
+    let depth = 0
+    for (const line of tomlText.split(/\r?\n/)) {
+      const header = depth === 0 ? headerOf(line) : null
+      if (header !== null) {
+        if (header.startsWith('plugins.')) {
+          const name = header.slice('plugins.'.length).replace(/^["']|["']$/g, '')
+          const lower = name.toLowerCase()
+          if (lower.startsWith('kioku@') && !ids.has(lower)) ids.set(lower, name)
+        } else if (header.startsWith('marketplaces.')) {
+          const name = header.slice('marketplaces.'.length).replace(/^["']|["']$/g, '')
+          if (name.toLowerCase() === 'kioku') mpSet.add(name)
+        }
+        continue
+      }
+      depth = Math.max(0, depth + bracketDelta(line))
+    }
+  }
+  const container = isPlainObject(installed?.plugins) ? installed.plugins : installed
+  addKiokuMapIds(ids, container)
+  const pluginIds = [...ids.values()]
+  for (const mp of collectMarketplacesFromJson(markets, pluginIds)) mpSet.add(mp)
+  return { pluginIds, marketplaces: [...mpSet] }
+}
+
+async function collectPiKiokuSources(file: string): Promise<string[]> {
+  const settings = await readJsonObject(file)
+  const list = Array.isArray(settings?.packages) ? settings.packages : []
+  const sources: string[] = []
+  for (const entry of list) {
+    const src =
+      typeof entry === 'string'
+        ? entry
+        : isPlainObject(entry) && typeof entry.source === 'string'
+          ? entry.source
+          : null
+    if (src && src.includes('kioku-plugins') && !sources.includes(src)) sources.push(src)
+  }
+  return sources
 }
 
 async function readManagedMarker(
@@ -182,7 +345,10 @@ export async function removeManagedAgyPlugin({ env }: { env: Env }): Promise<boo
   const marker = await readManagedMarker(targetDir)
   if (!marker) return false
   await rm(targetDir, { recursive: true, force: true })
-  await clearAgyPluginConfig(env).catch(() => {})
+  const state = await readPlatformSetupState('agy', env).catch(() => ({ files: {}, values: {} }))
+  if (!Object.hasOwn(state.values, 'plugins.kioku.enabled')) {
+    await clearAgyPluginConfig(env).catch(() => {})
+  }
   return true
 }
 
@@ -763,6 +929,554 @@ export async function installPlugin(
     message: !bin ? tr('common.installer.dshNoCmd') : tr('common.installer.dshPerProfile'),
     commands: commandsFor(targets),
     after: guide.after,
+  }
+}
+
+export async function uninstallPlugin(
+  id: string,
+  {
+    env,
+    cwd = process.cwd(),
+    removeMarketplace = true,
+  }: { env: Env; cwd?: string; removeMarketplace?: boolean },
+): Promise<PluginUninstallResult> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  const platform = PLATFORMS[id]
+  if (!platform) {
+    return { id, status: 'failed', message: tr('common.installer.unknownPlatform', { id }) }
+  }
+  const guide = getPlatformInstallGuide(id, locale)
+  const absent = (): PluginUninstallResult => ({
+    id,
+    status: 'absent',
+    message: tr('commands.uninstall.pluginAbsent', { name: platform.name }),
+  })
+
+  if (id === 'agy') {
+    if (await removeManagedAgyPlugin({ env })) {
+      return { id, status: 'uninstalled', message: tr('commands.uninstall.agyRemoved') }
+    }
+    const candidates = [
+      join(agyHome(env), 'plugins', 'kioku'),
+      join(cwd, '.agents', 'plugins', 'kioku'),
+    ]
+    for (const dir of candidates) {
+      if (await lstat(dir).catch(() => null)) {
+        return {
+          id,
+          status: 'manual',
+          message: tr('commands.uninstall.agyManualDir', { dir: plain(dir) }),
+          after: guide.after,
+        }
+      }
+    }
+    if (await clearAgyPluginConfig(env).catch(() => false)) {
+      return { id, status: 'uninstalled', message: tr('commands.uninstall.agyConfigCleared') }
+    }
+    return absent()
+  }
+
+  if (id === 'opencode') {
+    const touched = await removeOpenCodePluginFromConfigs({ env, cwd })
+    const cacheDir = opencodeCachePkgDir(env)
+    let cacheRemoved = false
+    if (cacheDir && (await lstat(cacheDir).catch(() => null))?.isDirectory()) {
+      await rm(cacheDir, { recursive: true, force: true })
+      cacheRemoved = true
+    }
+    if (!touched.length && !cacheRemoved) return absent()
+    const notes = touched.some((entry) => entry.jsonc)
+      ? [tr('commands.uninstall.opencodeJsoncNote')]
+      : []
+    const message = touched.length
+      ? cacheRemoved
+        ? tr('commands.uninstall.opencodeRemovedWithCache', { count: touched.length })
+        : tr('commands.uninstall.opencodeRemoved', { count: touched.length })
+      : tr('commands.uninstall.opencodeCacheRemoved')
+    return { id, status: 'uninstalled', message, ...(notes.length ? { notes } : {}) }
+  }
+
+  const currentStatus = await platform.status({ env, cwd }).catch(() => ({ plugin: null }))
+
+  if (id === 'claude-code') {
+    const { pluginIds, marketplaces } = await collectClaudePluginState(env)
+    const targetIds = pluginIds.length
+      ? pluginIds
+      : currentStatus.plugin === true
+        ? ['kioku@kioku']
+        : []
+    const targetMarkets = removeMarketplace ? marketplaces : []
+    if (!targetIds.length && !targetMarkets.length) return absent()
+
+    let anyFound = false
+    const failedIds: string[] = []
+    const failedMarkets: string[] = []
+    const bin = resolvePlatformCommand(id, env)
+    if (targetIds.length) {
+      for (let i = 0; i < targetIds.length; i++) {
+        const pid = targetIds[i]!
+        const mp =
+          i === targetIds.length - 1 && !failedIds.length ? (targetMarkets[0] ?? null) : null
+        const res = await uninstallClaudePluginCli(pid, env, mp)
+        if (res.found) anyFound = true
+        if (!res.ok) failedIds.push(pid)
+        else if (mp && !res.marketplaceRemoved) failedMarkets.push(mp)
+      }
+      if (anyFound && !failedIds.length && bin && targetMarkets.length > 1) {
+        for (const mp of targetMarkets.slice(1)) {
+          const mpRes = await capture(bin, ['plugin', 'marketplace', 'remove', mp], env, {
+            timeout: 20_000,
+          })
+          if (!mpRes.ok) failedMarkets.push(mp)
+        }
+      }
+    } else if (bin) {
+      for (const mp of targetMarkets) {
+        const res = await capture(bin, ['plugin', 'marketplace', 'remove', mp], env, {
+          timeout: 20_000,
+        })
+        if (res.found) anyFound = true
+        if (!res.ok) failedMarkets.push(mp)
+      }
+    } else {
+      failedMarkets.push(...targetMarkets)
+    }
+
+    if (anyFound && !failedIds.length && (targetIds.length > 0 || !failedMarkets.length)) {
+      const notes = failedMarkets.map((mp) =>
+        tr('adapters.common.undoMarketplaceRemoveHint', {
+          cmd: `/plugin marketplace remove ${plain(mp)}`,
+        }),
+      )
+      return {
+        id,
+        status: 'uninstalled',
+        message: tr('commands.uninstall.claudeDone'),
+        ...(notes.length ? { notes } : {}),
+      }
+    }
+    const presence = await detectPlatformPresence(id, env)
+    const isAppOrIde = presence.surfaces.includes('desktop') || presence.surfaces.includes('ide')
+    const commands = [
+      ...failedIds.map((pid) => `/plugin uninstall ${plain(pid)}`),
+      ...(failedIds.length ? targetMarkets : failedMarkets).map(
+        (mp) => `/plugin marketplace remove ${plain(mp)}`,
+      ),
+    ]
+    return {
+      id,
+      status: 'manual',
+      message: anyFound
+        ? tr('commands.uninstall.claudeFailed')
+        : isAppOrIde
+          ? tr('commands.uninstall.claudeNoCmdApp')
+          : tr('commands.uninstall.claudeNoCmd'),
+      commands,
+      after: guide.after,
+    }
+  }
+
+  if (id === 'codex') {
+    const { pluginIds, marketplaces } = await collectCodexPluginState(env)
+    const targetIds = pluginIds.length
+      ? pluginIds
+      : currentStatus.plugin === true
+        ? ['kioku@kioku']
+        : []
+    const targetMarkets = removeMarketplace ? marketplaces : []
+    if (!targetIds.length && !targetMarkets.length) return absent()
+
+    let anyFound = false
+    const failedIds: string[] = []
+    const failedMarkets: string[] = []
+    const bin = resolvePlatformCommand(id, env)
+    if (targetIds.length) {
+      for (let i = 0; i < targetIds.length; i++) {
+        const pid = targetIds[i]!
+        const mp =
+          i === targetIds.length - 1 && !failedIds.length ? (targetMarkets[0] ?? null) : null
+        const res = await uninstallCodexPluginCli(pid, env, mp)
+        if (res.found) anyFound = true
+        if (!res.ok) failedIds.push(pid)
+        else if (mp && !res.marketplaceRemoved) failedMarkets.push(mp)
+      }
+      if (anyFound && !failedIds.length && bin && targetMarkets.length > 1) {
+        for (const mp of targetMarkets.slice(1)) {
+          const mpRes = await capture(bin, ['plugin', 'marketplace', 'remove', mp], env, {
+            timeout: 15_000,
+          })
+          if (!mpRes.ok) failedMarkets.push(mp)
+        }
+      }
+    } else if (bin) {
+      for (const mp of targetMarkets) {
+        const res = await capture(bin, ['plugin', 'marketplace', 'remove', mp], env, {
+          timeout: 15_000,
+        })
+        if (res.found) anyFound = true
+        if (!res.ok) failedMarkets.push(mp)
+      }
+    } else {
+      failedMarkets.push(...targetMarkets)
+    }
+
+    const displayCmd = formatPlatformCmd(id, env)
+    if (anyFound && !failedIds.length && (targetIds.length > 0 || !failedMarkets.length)) {
+      const notes = failedMarkets.map((mp) =>
+        tr('adapters.common.undoMarketplaceRemoveHint', {
+          cmd: `${displayCmd} plugin marketplace remove ${plain(mp)}`,
+        }),
+      )
+      return {
+        id,
+        status: 'uninstalled',
+        message: tr('commands.uninstall.codexDone'),
+        ...(notes.length ? { notes } : {}),
+      }
+    }
+    const commands = [
+      ...failedIds.map((pid) => `${displayCmd} plugin remove ${plain(pid)}`),
+      ...(failedIds.length ? targetMarkets : failedMarkets).map(
+        (mp) => `${displayCmd} plugin marketplace remove ${plain(mp)}`,
+      ),
+    ]
+    return {
+      id,
+      status: 'manual',
+      message: anyFound
+        ? tr('commands.uninstall.codexFailed')
+        : tr('commands.uninstall.codexNoCmd'),
+      commands,
+      after: guide.after,
+    }
+  }
+
+  if (id === 'gemini') {
+    const userExtDir = join(geminiHome(env), 'extensions', 'kioku')
+    const projectExtDir = join(cwd, '.gemini', 'extensions', 'kioku')
+    const managedDir = join(profileDir(env), 'plugins', 'gemini')
+    const userExtStat = await lstat(userExtDir).catch(() => null)
+    const projectExtExists =
+      !sameResolvedPath(userExtDir, projectExtDir) &&
+      Boolean(await lstat(projectExtDir).catch(() => null))
+    const hasManaged = Boolean(await readManagedMarker(managedDir))
+    if (!userExtStat && !projectExtExists && !hasManaged) return absent()
+
+    const notes = projectExtExists
+      ? [tr('commands.uninstall.geminiProjectNote', { dir: plain(projectExtDir) })]
+      : []
+    let userRemoved = false
+    if (userExtStat) {
+      const cliRes = await uninstallGeminiExtensionCli('kioku', env)
+      const stillUser = await lstat(userExtDir).catch(() => null)
+      if (cliRes.ok) {
+        userRemoved = true
+      } else if (
+        !cliRes.found &&
+        stillUser?.isSymbolicLink() &&
+        (await isGeminiLinkedTo(env, managedDir))
+      ) {
+        await rm(userExtDir, { force: true })
+        userRemoved = true
+      } else {
+        return {
+          id,
+          status: 'manual',
+          message: cliRes.found
+            ? tr('commands.uninstall.geminiFailed')
+            : tr('commands.uninstall.geminiNoCmd'),
+          commands: ['gemini extensions uninstall kioku'],
+          after: guide.after,
+          ...(notes.length ? { notes } : {}),
+        }
+      }
+    }
+
+    const cacheRemoved = await removeManagedGeminiBundleIfUnused(env, cwd)
+    if (!userRemoved && !cacheRemoved && projectExtExists) {
+      return {
+        id,
+        status: 'manual',
+        message: tr('commands.uninstall.geminiProjectNote', { dir: plain(projectExtDir) }),
+        after: guide.after,
+      }
+    }
+    const message = userRemoved
+      ? cacheRemoved
+        ? tr('commands.uninstall.geminiDoneWithCache', { dir: plain(managedDir) })
+        : tr('commands.uninstall.geminiDone')
+      : tr('commands.uninstall.geminiCacheOnly', { dir: plain(managedDir) })
+    return { id, status: 'uninstalled', message, ...(notes.length ? { notes } : {}) }
+  }
+
+  if (id === 'zcode') {
+    const managedDir = join(profileDir(env), 'plugins', 'zcode')
+    const [active, ids, marker] = await Promise.all([
+      zcodePluginActive(env),
+      listZcodeKiokuPluginIds(env),
+      readManagedMarker(managedDir),
+    ])
+    const hasManaged = Boolean(marker)
+    if (!active && !ids.length && !hasManaged) return absent()
+
+    const targets = ids.length ? ids : active ? ['kioku@kioku'] : []
+    const manualCommands = [
+      ...targets.map((pid) => `zcode plugins uninstall ${plain(pid)}`),
+      ...(removeMarketplace ? ['zcode plugins marketplace remove kioku'] : []),
+    ]
+    const bin = resolvePlatformCommand(id, env)
+    if (bin && targets.length) {
+      let anyFound = false
+      let allOk = true
+      for (let i = 0; i < targets.length; i++) {
+        const mp = removeMarketplace && i === targets.length - 1 ? 'kioku' : null
+        const res = await uninstallZcodePluginCli(targets[i]!, env, mp)
+        if (res.found) anyFound = true
+        if (!res.ok) allOk = false
+      }
+      if (anyFound) {
+        if (!allOk) {
+          return {
+            id,
+            status: 'manual',
+            message: tr('commands.uninstall.zcodeFailed'),
+            commands: manualCommands,
+            after: guide.after,
+          }
+        }
+        await removeZcodePluginFromConfigs(env).catch(() => false)
+        const cacheRemoved = await removeManagedZcodeBundleIfUnused(env)
+        return {
+          id,
+          status: 'uninstalled',
+          message: cacheRemoved
+            ? tr('commands.uninstall.zcodeDoneWithCache', { dir: plain(managedDir) })
+            : tr('commands.uninstall.zcodeDone'),
+        }
+      }
+    }
+
+    if (targets.length) {
+      const cfgRemoved = await removeZcodePluginFromConfigs(env).catch(() => false)
+      const cacheRemoved = await removeManagedZcodeBundleIfUnused(env)
+      if (cfgRemoved) {
+        return {
+          id,
+          status: 'uninstalled',
+          message: cacheRemoved
+            ? tr('commands.uninstall.zcodeDesktopDoneWithCache', { dir: plain(managedDir) })
+            : tr('commands.uninstall.zcodeDesktopDone'),
+        }
+      }
+      if (cacheRemoved) {
+        return {
+          id,
+          status: 'uninstalled',
+          message: tr('commands.uninstall.zcodeCacheOnly', { dir: plain(managedDir) }),
+        }
+      }
+      return {
+        id,
+        status: 'manual',
+        message: tr('commands.uninstall.zcodeFailed'),
+        commands: manualCommands,
+        after: guide.after,
+      }
+    }
+
+    if (await removeManagedZcodeBundleIfUnused(env)) {
+      return {
+        id,
+        status: 'uninstalled',
+        message: tr('commands.uninstall.zcodeCacheOnly', { dir: plain(managedDir) }),
+      }
+    }
+    return absent()
+  }
+
+  if (id === 'openclaw') {
+    const cfgPath = join(openclawHome(env), 'openclaw.json')
+    const extDir = join(openclawHome(env), 'extensions', 'kioku')
+    const [cfg, extStat] = await Promise.all([
+      readJsonObject(cfgPath),
+      lstat(extDir).catch(() => null),
+    ])
+    const pluginsObj = isPlainObject(cfg?.plugins) ? cfg.plugins : null
+    const hasJsonEntry = Boolean(
+      (isPlainObject(pluginsObj?.entries) && Object.hasOwn(pluginsObj.entries, 'kioku')) ||
+      (isPlainObject(pluginsObj?.installs) && Object.hasOwn(pluginsObj.installs, 'kioku')) ||
+      (isPlainObject(pluginsObj?.slots) && pluginsObj.slots.memory === 'kioku'),
+    )
+    const hasExtDir = Boolean(extStat)
+    if (currentStatus.plugin !== true && !hasJsonEntry && !hasExtDir) return absent()
+
+    const manualCommands = ['openclaw plugins uninstall kioku', 'openclaw gateway restart']
+    if (resolvePlatformCommand(id, env)) {
+      const cliRes = await uninstallOpenclawPluginCli('kioku', env, { restartGateway: true })
+      if (cliRes.found) {
+        if (cliRes.ok) {
+          const note = cliRes.restarted
+            ? tr('common.installer.openclawRestarted')
+            : tr('common.installer.openclawRestartHint')
+          return {
+            id,
+            status: 'uninstalled',
+            message: tr('commands.uninstall.openclawDone', { note }),
+          }
+        }
+        return {
+          id,
+          status: 'manual',
+          message: tr('commands.uninstall.openclawFailed'),
+          commands: manualCommands,
+          after: guide.after,
+        }
+      }
+    }
+
+    const restoreSlot = await readOpenclawRestoreSlot(env)
+    const jsonChanged = hasJsonEntry
+      ? await removeOpenclawPluginFromJson(cfgPath, 'kioku', { restoreSlot, locale }).catch(
+          () => false,
+        )
+      : false
+    let extRemoved = false
+    if (hasExtDir) {
+      await rm(extDir, { recursive: true, force: true })
+      extRemoved = true
+    }
+    if (jsonChanged || extRemoved) {
+      return { id, status: 'uninstalled', message: tr('commands.uninstall.openclawDesktopDone') }
+    }
+    return {
+      id,
+      status: 'manual',
+      message: tr('commands.uninstall.openclawFailed'),
+      commands: manualCommands,
+      after: guide.after,
+    }
+  }
+
+  if (id === 'pi') {
+    const userFile = join(piHome(env), 'settings.json')
+    const projectFile = join(cwd, '.pi', 'settings.json')
+    const userSources = await collectPiKiokuSources(userFile)
+    const projectSources = sameResolvedPath(userFile, projectFile)
+      ? []
+      : await collectPiKiokuSources(projectFile)
+    if (!userSources.length && !projectSources.length) return absent()
+
+    const notes = projectSources.length
+      ? [tr('commands.uninstall.piProjectNote', { file: plain(projectFile) })]
+      : []
+    if (!userSources.length) {
+      return {
+        id,
+        status: 'manual',
+        message: tr('commands.uninstall.piProjectNote', { file: plain(projectFile) }),
+        commands: projectSources.map((src) => `pi remove ${plain(src)}`),
+        after: guide.after,
+      }
+    }
+    let anyFound = false
+    const failed: string[] = []
+    for (const src of userSources) {
+      const res = await uninstallPiPackageCli(src, env)
+      if (res.found) anyFound = true
+      if (!res.ok) failed.push(src)
+    }
+    if (!failed.length) {
+      return {
+        id,
+        status: 'uninstalled',
+        message: tr('commands.uninstall.piDone'),
+        ...(notes.length ? { notes } : {}),
+      }
+    }
+    return {
+      id,
+      status: 'manual',
+      message: anyFound ? tr('commands.uninstall.piFailed') : tr('commands.uninstall.piNoCmd'),
+      commands: failed.map((src) => `pi remove ${plain(src)}`),
+      after: guide.after,
+      ...(notes.length ? { notes } : {}),
+    }
+  }
+
+  if (id === 'hermes') {
+    const pluginStat = await lstat(join(hermesHome(env), 'plugins', 'kioku')).catch(() => null)
+    if (!pluginStat && currentStatus.plugin !== true) return absent()
+    const cliRes = await uninstallHermesPluginCli('kioku', env)
+    if (cliRes.ok) {
+      return { id, status: 'uninstalled', message: tr('commands.uninstall.hermesDone') }
+    }
+    const presence = await detectPlatformPresence(id, env)
+    return {
+      id,
+      status: 'manual',
+      message: cliRes.found
+        ? tr('commands.uninstall.hermesFailed')
+        : presence.surfaces.includes('desktop')
+          ? tr('commands.uninstall.hermesNoCmdDesktop')
+          : tr('commands.uninstall.hermesNoCmd'),
+      commands: ['hermes plugins remove kioku'],
+      after: guide.after,
+    }
+  }
+
+  const installed = await installedProfiles(env)
+  if (!installed.length) return absent()
+  const commandsFor = (profiles: string[]) =>
+    profiles.map((p) => `dsh plugin --profile ${plain(p)} remove kioku-plugins`)
+  const bin = resolvePlatformCommand(id, env)
+  const succeeded: string[] = []
+  const failed: string[] = []
+  let anyFound = false
+  if (bin) {
+    for (const profileName of installed) {
+      const res = await uninstallDshPluginCli(profileName, 'kioku-plugins', env)
+      if (res.found) anyFound = true
+      if (res.ok) succeeded.push(profileName)
+      else failed.push(profileName)
+    }
+  }
+  if (!bin || !anyFound) {
+    const presence = await detectPlatformPresence(id, env)
+    const hasDesktop = presence.surfaces.includes('desktop') || installed.includes('desktop')
+    return {
+      id,
+      status: 'manual',
+      message: hasDesktop
+        ? tr('commands.uninstall.dshNoCmdDesktop')
+        : tr('commands.uninstall.dshNoCmd'),
+      commands: commandsFor(installed),
+      after: hasDesktop ? tr('common.installer.dshDesktopAfter') : guide.after,
+    }
+  }
+  if (!failed.length) {
+    return {
+      id,
+      status: 'uninstalled',
+      message: tr('commands.uninstall.dshDone', { profiles: succeeded.map(plain).join(sep) }),
+    }
+  }
+  const desktopFailed = failed.includes('desktop')
+  const doneNote = succeeded.length
+    ? tr('common.installer.dshDoneNote', { profiles: succeeded.map(plain).join(sep) })
+    : ''
+  const lockHint = desktopFailed ? tr('common.installer.dshLockHint') : ''
+  return {
+    id,
+    status: 'manual',
+    message: tr('commands.uninstall.dshFailed', {
+      profiles: failed.map(plain).join(sep),
+      doneNote,
+      lockHint,
+    }),
+    commands: commandsFor(failed),
+    after: desktopFailed ? tr('common.installer.dshDesktopAfter') : guide.after,
   }
 }
 

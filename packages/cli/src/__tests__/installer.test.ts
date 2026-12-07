@@ -23,8 +23,10 @@ import {
   formatHandshakeLines,
   installPlugin,
   removeManagedAgyPlugin,
+  uninstallPlugin,
   verifyConnectionHandshake,
 } from '../installer.ts'
+import { recordSetupValue } from '../setupState.ts'
 
 let server: Server
 let base: string
@@ -416,7 +418,40 @@ describe('installer', () => {
     expect(afterEnable.plugins.kioku.enabled).toBe(true)
     expect(afterEnable.plugins.other.enabled).toBe(true)
 
-    // 卸载托管插件时同步清理 config.json 中 plugins.kioku，不动其他插件
+    // setup-state 已记录 plugins.kioku.enabled 时，removeManagedAgyPlugin 保留 config.json 交由 setup --undo 还原前值
+    expect(await removeManagedAgyPlugin({ env })).toBe(true)
+    const afterRemoveWithState = JSON.parse(readFileSync(cfgFile, 'utf8')) as {
+      plugins: Record<string, { enabled: boolean }>
+    }
+    expect(afterRemoveWithState.plugins.kioku).toEqual({ enabled: true })
+    expect(afterRemoveWithState.plugins.other.enabled).toBe(true)
+
+    const { setupAgy } = await import('../agy.ts')
+    await setupAgy(
+      { dryRun: false, undo: true, check: false },
+      {
+        env,
+        cwd: dir,
+        out: { write: () => true },
+        readKey: async () => '',
+        plain: (s) => String(s),
+        login: null,
+        hints: false,
+      },
+    )
+    const afterUndo = JSON.parse(readFileSync(cfgFile, 'utf8')) as {
+      plugins: Record<string, { enabled: boolean }>
+    }
+    expect(afterUndo.plugins.kioku).toEqual({ enabled: false })
+    expect(afterUndo.plugins.other.enabled).toBe(true)
+
+    // 无 setup-state 记录时，removeManagedAgyPlugin 直接清理残留的 plugins.kioku，不动其他插件
+    writeFileSync(cfgFile, JSON.stringify({ plugins: { other: { enabled: true } } }, null, 2))
+    await installPlugin('agy', { env, cwd: dir })
+    writeFileSync(
+      cfgFile,
+      JSON.stringify({ plugins: { kioku: { enabled: false }, other: { enabled: true } } }, null, 2),
+    )
     expect(await removeManagedAgyPlugin({ env })).toBe(true)
     const afterRemove = JSON.parse(readFileSync(cfgFile, 'utf8')) as {
       plugins: Record<string, { enabled: boolean }>
@@ -570,5 +605,385 @@ describe('installer', () => {
       expect(gemUp.status).toBe('upgraded')
       expect(gemUp.message).toContain('原地更新')
     }
+  })
+})
+
+describe('uninstallPlugin', () => {
+  it('未知平台返回 failed，未安装平台返回 absent', async () => {
+    const unknown = await uninstallPlugin('no-such-platform', { env, cwd: dir })
+    expect(unknown.status).toBe('failed')
+    const bareEnv = { ...env, ZCODE_HOME: join(dir, 'zcode') }
+    for (const id of [
+      'agy',
+      'opencode',
+      'claude-code',
+      'codex',
+      'gemini',
+      'zcode',
+      'openclaw',
+      'pi',
+      'hermes',
+      'dsh',
+    ]) {
+      const res = await uninstallPlugin(id, { env: bareEnv, cwd: dir })
+      expect(res.status, id).toBe('absent')
+    }
+  })
+
+  it('agy 区分托管目录与手动目录，opencode 清理 json/jsonc 与本地缓存', async () => {
+    // agy 托管目录
+    const agyManaged = join(dir, 'agy', 'plugins', 'kioku')
+    mkdirSync(agyManaged, { recursive: true })
+    writeFileSync(
+      join(agyManaged, '.kioku-managed.json'),
+      JSON.stringify({ name: 'kioku', managedBy: '@kioku-memory/cli', version: CLI_VERSION }),
+    )
+    writeFileSync(
+      join(dir, 'agy', 'config.json'),
+      JSON.stringify({ plugins: { kioku: { enabled: false } } }),
+    )
+    const agyOk = await uninstallPlugin('agy', { env, cwd: dir })
+    expect(agyOk.status).toBe('uninstalled')
+    expect(existsSync(agyManaged)).toBe(false)
+    expect(JSON.parse(readFileSync(join(dir, 'agy', 'config.json'), 'utf8'))).toEqual({})
+
+    // agy 手动目录不自动删除
+    mkdirSync(agyManaged, { recursive: true })
+    writeFileSync(join(agyManaged, 'plugin.json'), JSON.stringify({ name: 'kioku' }))
+    const agyManual = await uninstallPlugin('agy', { env, cwd: dir })
+    expect(agyManual.status).toBe('manual')
+    expect(existsSync(agyManaged)).toBe(true)
+
+    // opencode json + jsonc + cache
+    mkdirSync(join(dir, 'opencode'), { recursive: true })
+    writeFileSync(
+      join(dir, 'opencode', 'opencode.jsonc'),
+      '{\n  // note\n  "plugin": ["@kioku-memory/plugin-opencode", "keep",],\n}\n',
+    )
+    const projOc = join(dir, 'opencode.json')
+    writeFileSync(projOc, JSON.stringify({ plugin: ['@kioku-memory/plugin-opencode'] }))
+    const cacheDir = join(
+      dir,
+      'home',
+      '.cache',
+      'opencode',
+      'node_modules',
+      '@kioku-memory',
+      'plugin-opencode',
+    )
+    mkdirSync(cacheDir, { recursive: true })
+    const ocRes = await uninstallPlugin('opencode', { env, cwd: dir })
+    expect(ocRes.status).toBe('uninstalled')
+    expect(ocRes.notes?.length).toBe(1)
+    expect(existsSync(cacheDir)).toBe(false)
+    expect(JSON.parse(readFileSync(join(dir, 'opencode', 'opencode.jsonc'), 'utf8'))).toEqual({
+      plugin: ['keep'],
+    })
+    expect(JSON.parse(readFileSync(projOc, 'utf8'))).toEqual({})
+  })
+
+  it('claude-code / codex / pi / hermes / dsh 通过 CLI 卸载并在缺少 CLI 时返回 manual（hermes 保持 config.yaml 只读）', async () => {
+    const log = join(dir, 'uninstall-cli.log')
+    const recorder = (name: string) =>
+      fakeCommand(
+        bin,
+        name,
+        `require('node:fs').appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(name)} + ' ' + process.argv.slice(2).join(' ') + '\\n')`,
+      )
+    recorder('claude')
+    recorder('codex')
+    recorder('pi')
+    recorder('hermes')
+    recorder('dsh')
+
+    // claude-code
+    mkdirSync(join(dir, 'claude', 'plugins'), { recursive: true })
+    writeFileSync(
+      join(dir, 'claude', 'settings.json'),
+      JSON.stringify({ enabledPlugins: { 'kioku@kioku': true } }),
+    )
+    writeFileSync(
+      join(dir, 'claude', 'plugins', 'known_marketplaces.json'),
+      JSON.stringify({ kioku: { repo: 'lonelyman0108/kioku-plugins' } }),
+    )
+    expect((await uninstallPlugin('claude-code', { env, cwd: dir })).status).toBe('uninstalled')
+
+    // codex
+    mkdirSync(join(dir, 'codex'), { recursive: true })
+    writeFileSync(
+      join(dir, 'codex', 'config.toml'),
+      '[plugins."kioku@kioku"]\nenabled = true\n\n[marketplaces.kioku]\nurl = "https://github.com/lonelyman0108/kioku-plugins"\n',
+    )
+    expect((await uninstallPlugin('codex', { env, cwd: dir })).status).toBe('uninstalled')
+
+    // pi（用户 + 项目提示）
+    mkdirSync(join(dir, 'pi'), { recursive: true })
+    mkdirSync(join(dir, '.pi'), { recursive: true })
+    writeFileSync(
+      join(dir, 'pi', 'settings.json'),
+      JSON.stringify({ packages: ['git:github.com/lonelyman0108/kioku-plugins'] }),
+    )
+    writeFileSync(
+      join(dir, '.pi', 'settings.json'),
+      JSON.stringify({ packages: ['git:github.com/lonelyman0108/kioku-plugins'] }),
+    )
+    const piRes = await uninstallPlugin('pi', { env, cwd: dir })
+    expect(piRes.status).toBe('uninstalled')
+    expect(piRes.notes?.length).toBe(1)
+
+    // hermes
+    mkdirSync(join(dir, 'hermes', 'plugins', 'kioku'), { recursive: true })
+    const hermesYaml = join(dir, 'hermes', 'config.yaml')
+    const yamlOriginal = 'memory:\n  provider: kioku\n'
+    writeFileSync(hermesYaml, yamlOriginal)
+    expect((await uninstallPlugin('hermes', { env, cwd: dir })).status).toBe('uninstalled')
+    expect(readFileSync(hermesYaml, 'utf8')).toBe(yamlOriginal)
+
+    // dsh
+    mkdirSync(join(dir, 'dsh', 'profiles', 'default', 'node_modules', 'kioku-plugins'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(dir, 'dsh', 'profiles', 'default', 'package.json'),
+      JSON.stringify({ dsh: { profile: { bundles: ['kioku-plugins'] } } }),
+    )
+    expect((await uninstallPlugin('dsh', { env, cwd: dir })).status).toBe('uninstalled')
+
+    const lines = readFileSync(log, 'utf8').trim().split('\n')
+    expect(lines).toContain('claude plugin uninstall kioku@kioku')
+    expect(lines).toContain('claude plugin marketplace remove kioku')
+    expect(lines).toContain('codex plugin remove kioku@kioku')
+    expect(lines).toContain('codex plugin marketplace remove kioku')
+    expect(lines).toContain('pi remove git:github.com/lonelyman0108/kioku-plugins')
+    expect(lines).toContain('hermes plugins remove kioku')
+    expect(lines).toContain('dsh plugin --profile default remove kioku-plugins')
+
+    // 无 CLI 时 hermes 返回 manual 且绝不修改 config.yaml
+    const noBinEnv = { ...env, PATH: '', KIOKU_HERMES_BIN: undefined }
+    const hermesManual = await uninstallPlugin('hermes', { env: noBinEnv, cwd: dir })
+    expect(hermesManual.status).toBe('manual')
+    expect(hermesManual.commands).toEqual(['hermes plugins remove kioku'])
+    expect(readFileSync(hermesYaml, 'utf8')).toBe(yamlOriginal)
+  })
+
+  it('gemini 与 zcode 打破托管缓存回收死锁；openclaw 支持 CLI 重启网关与纯桌面端 JSON 回退', async () => {
+    // gemini：CLI 卸载删除扩展后自动回收托管目录
+    const gemExt = join(dir, 'gemini-home', '.gemini', 'extensions', 'kioku')
+    const gemManaged = join(dir, 'kioku', 'plugins', 'gemini')
+    mkdirSync(gemExt, { recursive: true })
+    mkdirSync(gemManaged, { recursive: true })
+    writeFileSync(join(gemExt, 'gemini-extension.json'), JSON.stringify({ name: 'kioku' }))
+    writeFileSync(
+      join(gemManaged, '.kioku-managed.json'),
+      JSON.stringify({ name: 'kioku', managedBy: '@kioku-memory/cli', version: CLI_VERSION }),
+    )
+    fakeCommand(
+      bin,
+      'gemini',
+      `require('node:fs').rmSync(${JSON.stringify(gemExt)}, { recursive: true, force: true })`,
+    )
+    const gemRes = await uninstallPlugin('gemini', { env, cwd: dir })
+    expect(gemRes.status).toBe('uninstalled')
+    expect(existsSync(gemExt)).toBe(false)
+    expect(existsSync(gemManaged)).toBe(false)
+
+    // zcode：CLI 卸载后同时清理残留桌面端配置并回收托管目录
+    const zcEnv = { ...env, ZCODE_HOME: join(dir, 'zcode') }
+    const zcCliCfg = join(dir, 'zcode', 'cli', 'config.json')
+    const zcDeskCfg = join(dir, 'zcode', 'v2', 'config.json') // lint-comments: allow
+    const zcManaged = join(dir, 'kioku', 'plugins', 'zcode')
+    mkdirSync(dirname(zcCliCfg), { recursive: true })
+    mkdirSync(dirname(zcDeskCfg), { recursive: true })
+    mkdirSync(zcManaged, { recursive: true })
+    writeFileSync(
+      zcCliCfg,
+      JSON.stringify({ plugins: { enabledPlugins: { 'kioku@kioku': true } } }),
+    )
+    writeFileSync(
+      zcDeskCfg,
+      JSON.stringify({ plugins: { enabledPlugins: { 'kioku@kioku': true } } }),
+    )
+    writeFileSync(
+      join(zcManaged, '.kioku-managed.json'),
+      JSON.stringify({ name: 'kioku', managedBy: '@kioku-memory/cli', version: CLI_VERSION }),
+    )
+    fakeCommand(bin, 'zcode', `require('node:fs').writeFileSync(${JSON.stringify(zcCliCfg)}, '{}')`)
+    const zcRes = await uninstallPlugin('zcode', { env: zcEnv, cwd: dir })
+    expect(zcRes.status).toBe('uninstalled')
+    expect(JSON.parse(readFileSync(zcDeskCfg, 'utf8'))).toEqual({})
+    expect(existsSync(zcManaged)).toBe(false)
+
+    // openclaw：纯桌面端（无 CLI）回退清理 openclaw.json 并还原 setupState 记录的原槽位
+    const ocDir = join(dir, 'openclaw-home', '.openclaw')
+    const ocCfg = join(ocDir, 'openclaw.json')
+    const ocExt = join(ocDir, 'extensions', 'kioku')
+    mkdirSync(ocExt, { recursive: true })
+    writeFileSync(
+      ocCfg,
+      JSON.stringify({
+        plugins: {
+          slots: { memory: 'kioku' },
+          entries: { kioku: { enabled: true } },
+          installs: { kioku: { version: CLI_VERSION } },
+        },
+      }),
+    )
+    await recordSetupValue(
+      'openclaw',
+      'plugins.slots.memory',
+      { existed: true, before: 'memory-custom', written: 'kioku' },
+      env,
+    )
+    const ocDeskRes = await uninstallPlugin('openclaw', {
+      env: { ...env, PATH: '' },
+      cwd: dir,
+    })
+    expect(ocDeskRes.status).toBe('uninstalled')
+    expect(existsSync(ocExt)).toBe(false)
+    expect(JSON.parse(readFileSync(ocCfg, 'utf8'))).toEqual({
+      plugins: {
+        slots: { memory: 'memory-custom' },
+        entries: {},
+      },
+    })
+
+    // openclaw：有 CLI 时调用 plugins disable/uninstall + gateway restart
+    const ocLog = join(dir, 'openclaw-uninstall.log')
+    mkdirSync(ocExt, { recursive: true })
+    fakeCommand(
+      bin,
+      'openclaw',
+      `require('node:fs').appendFileSync(${JSON.stringify(ocLog)}, process.argv.slice(2).join(' ') + '\\n')`,
+    )
+    const ocCliRes = await uninstallPlugin('openclaw', { env, cwd: dir })
+    expect(ocCliRes.status).toBe('uninstalled')
+    const ocCalls = readFileSync(ocLog, 'utf8').trim().split('\n')
+    expect(ocCalls).toContain('plugins uninstall kioku')
+    expect(ocCalls).toContain('gateway restart')
+  })
+
+  it('不误删共享第三方市场、插件卸载失败不删市场、删市场失败在 notes 提示手工命令，且 agy 有 setupState 时保留 config.json 交由 --undo 还原', async () => {
+    // 1. Claude Code：共享第三方市场 team-mp 绝不移除；仅移除 kioku 或指向 lonelyman0108/kioku 的市场
+    const ccLog = join(dir, 'cc-mp.log')
+    fakeCommand(
+      bin,
+      'claude',
+      [
+        `const fs = require('node:fs')`,
+        `const args = process.argv.slice(2)`,
+        `fs.appendFileSync(${JSON.stringify(ccLog)}, args.join(' ') + '\\n')`,
+        `if (process.env.FAIL_UNINSTALL === '1' && args[1] === 'uninstall') process.exit(1)`,
+        `if (process.env.FAIL_MP === '1' && args[1] === 'marketplace') process.exit(1)`,
+      ].join('\n'),
+    )
+    mkdirSync(join(dir, 'claude', 'plugins'), { recursive: true })
+    writeFileSync(
+      join(dir, 'claude', 'settings.json'),
+      JSON.stringify({ enabledPlugins: { 'kioku@team-mp': true } }),
+    )
+    writeFileSync(
+      join(dir, 'claude', 'plugins', 'known_marketplaces.json'),
+      JSON.stringify({ 'team-mp': { repo: 'acme/shared-plugins' } }),
+    )
+    const sharedRes = await uninstallPlugin('claude-code', { env, cwd: dir })
+    expect(sharedRes.status).toBe('uninstalled')
+    expect(readFileSync(ccLog, 'utf8').trim().split('\n')).toEqual([
+      'plugin uninstall kioku@team-mp',
+    ])
+
+    // 2. 插件卸载失败时不执行 marketplace remove
+    writeFileSync(ccLog, '')
+    writeFileSync(
+      join(dir, 'claude', 'settings.json'),
+      JSON.stringify({ enabledPlugins: { 'kioku@kioku': true } }),
+    )
+    writeFileSync(
+      join(dir, 'claude', 'plugins', 'known_marketplaces.json'),
+      JSON.stringify({ kioku: { repo: 'lonelyman0108/kioku-plugins' } }),
+    )
+    const failUn = await uninstallPlugin('claude-code', {
+      env: { ...env, FAIL_UNINSTALL: '1' },
+      cwd: dir,
+    })
+    expect(failUn.status).toBe('manual')
+    expect(readFileSync(ccLog, 'utf8').trim().split('\n')).toEqual(['plugin uninstall kioku@kioku'])
+
+    // 3. 插件卸载成功但删市场失败时，返回 uninstalled 并在 notes 提示手工命令
+    writeFileSync(ccLog, '')
+    const failMp = await uninstallPlugin('claude-code', {
+      env: { ...env, FAIL_MP: '1' },
+      cwd: dir,
+    })
+    expect(failMp.status).toBe('uninstalled')
+    expect(failMp.notes?.join('\n')).toContain('/plugin marketplace remove kioku')
+
+    // 4. Codex：同样仅在 plugin remove 成功后删市场，删市场失败写入 notes，且不误删共享市场
+    const cxLog = join(dir, 'cx-mp.log')
+    fakeCommand(
+      bin,
+      'codex',
+      [
+        `const fs = require('node:fs')`,
+        `const args = process.argv.slice(2)`,
+        `fs.appendFileSync(${JSON.stringify(cxLog)}, args.join(' ') + '\\n')`,
+        `if (process.env.FAIL_UNINSTALL === '1' && args[1] === 'remove') process.exit(1)`,
+        `if (process.env.FAIL_MP === '1' && args[1] === 'marketplace') process.exit(1)`,
+      ].join('\n'),
+    )
+    mkdirSync(join(dir, 'codex', 'plugins'), { recursive: true })
+    writeFileSync(
+      join(dir, 'codex', 'config.toml'),
+      '[plugins."kioku@kioku"]\nenabled = true\n\n[marketplaces.kioku]\nurl = "https://github.com/lonelyman0108/kioku-plugins"\n',
+    )
+    writeFileSync(
+      join(dir, 'codex', 'plugins', 'known_marketplaces.json'),
+      JSON.stringify({
+        'team-mp': { repo: 'acme/shared' },
+        kioku: { repo: 'lonelyman0108/kioku-plugins' },
+      }),
+    )
+    const cxFailUn = await uninstallPlugin('codex', {
+      env: { ...env, FAIL_UNINSTALL: '1' },
+      cwd: dir,
+    })
+    expect(cxFailUn.status).toBe('manual')
+    expect(readFileSync(cxLog, 'utf8').trim().split('\n')).toEqual(['plugin remove kioku@kioku'])
+
+    writeFileSync(cxLog, '')
+    const cxFailMp = await uninstallPlugin('codex', {
+      env: { ...env, FAIL_MP: '1' },
+      cwd: dir,
+    })
+    expect(cxFailMp.status).toBe('uninstalled')
+    expect(cxFailMp.notes?.join('\n')).toContain('plugin marketplace remove kioku')
+    expect(readFileSync(cxLog, 'utf8')).not.toContain('team-mp')
+
+    // 5. AGY：setupState 记录了 plugins.kioku.enabled 时，removeManagedAgyPlugin 不提前清空 config.json
+    const agyManaged = join(dir, 'agy', 'plugins', 'kioku')
+    const agyCfg = join(dir, 'agy', 'config.json')
+    mkdirSync(agyManaged, { recursive: true })
+    writeFileSync(
+      join(agyManaged, '.kioku-managed.json'),
+      JSON.stringify({ name: 'kioku', managedBy: '@kioku-memory/cli', version: CLI_VERSION }),
+    )
+    writeFileSync(
+      agyCfg,
+      JSON.stringify({ plugins: { kioku: { enabled: true, customKey: 'keep' } } }),
+    )
+    await recordSetupValue(
+      'agy',
+      'plugins.kioku.enabled',
+      {
+        existed: true,
+        before: { enabled: false, customKey: 'keep' },
+        written: { enabled: true, customKey: 'keep' },
+      },
+      env,
+    )
+    expect(await removeManagedAgyPlugin({ env })).toBe(true)
+    expect(existsSync(agyManaged)).toBe(false)
+    expect(JSON.parse(readFileSync(agyCfg, 'utf8'))).toEqual({
+      plugins: { kioku: { enabled: true, customKey: 'keep' } },
+    })
   })
 })

@@ -18,6 +18,15 @@ import {
 import { userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import {
+  backupFileExists,
+  clearPlatformSetupState,
+  readPlatformSetupState,
+  recordSetupFile,
+  recordSetupValue,
+  removeFileIfCreatedAndEmpty,
+} from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -28,6 +37,10 @@ export function geminiHome(env: Env): string {
 
 export function geminiSettingsFile(env: Env): string {
   return join(geminiHome(env), 'settings.json')
+}
+
+export function geminiStateDir(env: Env): string {
+  return env.KIOKU_GEMINI_STATE?.trim() || join(profileDir(env), 'gemini-state')
 }
 
 export function bundledGeminiDir(): string {
@@ -80,7 +93,12 @@ function hasStoredKey(settings: JsonSettings): boolean {
 
 function buildSettings(
   settings: JsonSettings,
-  { url, key, undo }: { url?: string; key?: string; undo: boolean },
+  {
+    url,
+    key,
+    undo,
+    restoreSaveMemory = true,
+  }: { url?: string; key?: string; undo: boolean; restoreSaveMemory?: boolean },
 ): JsonSettings {
   const next = { ...settings }
   if (undo) {
@@ -95,7 +113,11 @@ function buildSettings(
       if (Object.keys(mcp).length) next.mcpServers = mcp
       else delete next.mcpServers
     }
-    if (Array.isArray(settings.excludeTools) && settings.excludeTools.includes('save_memory')) {
+    if (
+      restoreSaveMemory &&
+      Array.isArray(settings.excludeTools) &&
+      settings.excludeTools.includes('save_memory')
+    ) {
       const filtered = settings.excludeTools.filter((tool) => tool !== 'save_memory')
       if (filtered.length) next.excludeTools = filtered
       else delete next.excludeTools
@@ -123,7 +145,7 @@ async function extensionInstalled(env: Env, cwd: string): Promise<boolean> {
   return false
 }
 
-async function removeManagedGeminiBundleIfUnused(env: Env, cwd: string): Promise<boolean> {
+export async function removeManagedGeminiBundleIfUnused(env: Env, cwd: string): Promise<boolean> {
   if (await extensionInstalled(env, cwd)) return false
   const targetDir = join(profileDir(env), 'plugins', 'gemini')
   try {
@@ -153,11 +175,16 @@ export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<n
   if (options.undo) {
     const { settings, text } = await readSettings(file)
     checkStructure(settings, file, t)
-    const next = buildSettings(settings, { undo: true })
+    const state = await readPlatformSetupState('gemini', env)
+    const memRec = state.values['excludeTools.save_memory']
+    const keepSaveMemory = Boolean(memRec && memRec.existed && memRec.before === true)
+    const next = buildSettings(settings, { undo: true, restoreSaveMemory: !keepSaveMemory })
     if (JSON.stringify(settings) === JSON.stringify(next)) {
       if (text !== null) out.write(`${t('adapters.common.fileNoChange', { file })}\n`)
     } else {
-      out.write(`${t('adapters.gemini.undoUpdateSettings', { file })}\n`)
+      out.write(
+        `${t(keepSaveMemory ? 'adapters.gemini.undoRemoveMcpOnly' : 'adapters.gemini.undoUpdateSettings', { file })}\n`,
+      )
       if (!options.dryRun) {
         // 原文件里带着访问密钥时不留备份
         await safeWrite(file, serialize(next, text), text, {
@@ -171,12 +198,18 @@ export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<n
         `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
       )
     } else {
+      if (await removeFileIfCreatedAndEmpty('gemini', file, 'json', env)) {
+        out.write(`${t('adapters.common.emptyFileRemoved', { file })}\n`)
+      }
       if (await removeProfile('gemini', env)) {
         out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
       } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
-      await rm(join(profileDir(env), 'gemini-state'), { recursive: true, force: true }).catch(
-        () => {},
-      )
+      await rm(geminiStateDir(env), { recursive: true, force: true }).catch(() => {})
+      if (await backupFileExists(file)) {
+        out.write(`${t('adapters.common.undoBackupHint', { file })}\n`)
+      }
+      await clearPlatformSetupState('gemini', env).catch(() => {})
+      await clearDefaultPlatformIf('gemini', env).catch(() => {})
       if (await extensionInstalled(env, cwd)) {
         out.write(`${t('adapters.gemini.undoUninstallHint')}\n`)
       } else if (await removeManagedGeminiBundleIfUnused(env, cwd)) {
@@ -213,9 +246,18 @@ export async function setupGemini(options: SetupOptions, io: SetupIo): Promise<n
 
   if (!sameProfile) await writeProfile('gemini', { url, key }, env)
   if (!sameFile) {
+    const hadSaveMemory =
+      Array.isArray(settings.excludeTools) && settings.excludeTools.includes('save_memory')
     const backedUp = await safeWrite(file, serialize(next, text), text, {
       backup: !hasStoredKey(settings) && !hasInlineSecret(text),
     })
+    await recordSetupFile('gemini', file, text !== null, env).catch(() => {})
+    await recordSetupValue(
+      'gemini',
+      'excludeTools.save_memory',
+      { existed: hadSaveMemory, before: hadSaveMemory, written: true },
+      env,
+    ).catch(() => {})
     if (backedUp) out.write(`${t('adapters.common.backupCreated', { file })}\n`)
   }
   out.write(`${t('adapters.gemini.setupDone')}\n`)

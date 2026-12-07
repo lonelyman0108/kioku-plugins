@@ -1504,4 +1504,166 @@ else if (args[0] === 'config' && args[1] === 'set') fs.writeFileSync(${JSON.stri
       false,
     )
   })
+
+  it('codex 多行 mcp_servers 行内表（含嵌套花括号与新候选名）、dsh 多块托管标记、openclaw installs 清理', async () => {
+    // Codex：只匹配顶层 mcp_servers 键，不误报嵌套对象里的 cipher = "aes"
+    mkdirSync(env.CODEX_HOME, { recursive: true })
+    writeFileSync(
+      join(env.CODEX_HOME, 'config.toml'),
+      [
+        'mcp_servers = {',
+        '  tls_server = { url = "https://example.com", opts = { cipher = "aes-256", mem0 = "nested" } }, # hindsight = {}',
+        '  cipher = { command = "cipher-mcp" },',
+        '  hindsight = { command = "hindsight-mcp" },',
+        '  "lore-memory" = { command = "npx" },',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    const codexItems = await scanConflicts('codex', { env, cwd: dir })
+    expect(codexItems.map((i) => i.tool).sort()).toEqual(['cipher', 'hindsight', 'lore'])
+
+    // DSH：一次移除多个连续/分隔的 Lore 托管块
+    mkdirSync(env.DSH_HOME, { recursive: true })
+    const patchFile = join(env.DSH_HOME, 'cordis.patch.yml')
+    writeFileSync(
+      patchFile,
+      [
+        '# >>> lore (managed) >>>',
+        '- serverName: lore-first',
+        '# <<< lore (managed) <<<',
+        '- keep: middle',
+        '# >>> lore (managed) >>>',
+        '- serverName: lore-second',
+        '# <<< lore (managed) <<<',
+        '- keep: tail',
+        '',
+      ].join('\n'),
+    )
+    const dshItems = await scanConflicts('dsh', { env, cwd: dir })
+    expect(dshItems).toHaveLength(1)
+    const dshRes = await removeConflicts(dshItems, { env, cwd: dir })
+    expect(dshRes[0].ok && dshRes[0].changed).toBe(true)
+    const remainingPatch = readFileSync(patchFile, 'utf8')
+    expect(remainingPatch).toContain('keep: middle')
+    expect(remainingPatch).toContain('keep: tail')
+    expect(remainingPatch).not.toContain('lore (managed)')
+
+    // OpenClaw：连带移除 plugins.installs.<id> 并在清空后删掉 installs 键
+    const ocCfgDir = join(env.OPENCLAW_HOME, '.openclaw')
+    const ocCfgFile = join(ocCfgDir, 'openclaw.json')
+    mkdirSync(ocCfgDir, { recursive: true })
+    writeFileSync(
+      ocCfgFile,
+      JSON.stringify({
+        plugins: {
+          installs: { lore: { version: '1.0.0' } },
+          entries: { lore: { enabled: true }, other: { enabled: true } },
+        },
+      }),
+    )
+    const ocItems = await scanConflicts('openclaw', { env, cwd: dir })
+    expect(ocItems.length).toBeGreaterThan(0)
+    await removeConflicts(ocItems, { env, cwd: dir })
+    expect(JSON.parse(readFileSync(ocCfgFile, 'utf8'))).toEqual({
+      plugins: { entries: { other: { enabled: true } } },
+    })
+  })
+
+  it('Kioku 自身重复/遮蔽 MCP 检测与清理（opencode / pi / agy 旧目录不误伤主配置 / claude-code）', async () => {
+    // OpenCode mcp.kioku
+    mkdirSync(env.OPENCODE_CONFIG_DIR, { recursive: true })
+    const ocFile = join(env.OPENCODE_CONFIG_DIR, 'opencode.json')
+    writeFileSync(
+      ocFile,
+      JSON.stringify({ mcp: { kioku: { type: 'remote' }, keep: { type: 'local' } } }),
+    )
+    expect((await scanConflicts('opencode', { env, cwd: dir, includeSelf: false })).length).toBe(0)
+    const ocSelf = await scanConflicts('opencode', { env, cwd: dir })
+    expect(ocSelf.map((i) => i.tool)).toEqual(['kioku'])
+    await removeConflicts(ocSelf, { env, cwd: dir })
+    expect(JSON.parse(readFileSync(ocFile, 'utf8'))).toEqual({ mcp: { keep: { type: 'local' } } })
+
+    // pi mcpServers.kioku
+    mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true })
+    const piMcp = join(env.PI_CODING_AGENT_DIR, 'mcp.json')
+    writeFileSync(piMcp, JSON.stringify({ mcpServers: { kioku: { url: 'http://127.0.0.1:9' } } }))
+    const piSelf = await scanConflicts('pi', { env, cwd: dir })
+    expect(piSelf.map((i) => i.tool)).toEqual(['kioku'])
+    await removeConflicts(piSelf, { env, cwd: dir })
+    expect(JSON.parse(readFileSync(piMcp, 'utf8'))).toEqual({})
+
+    // AGY：只检出旧目录（含 antigravity-cli），绝不误伤主配置 .gemini/config/mcp_config.json
+    const agyHomeRoot = join(dir, 'agy-self-home')
+    const agyEnv = { ...env, HOME: agyHomeRoot, USERPROFILE: agyHomeRoot }
+    delete agyEnv.AGY_HOME
+    const primaryMcp = join(agyHomeRoot, '.gemini', 'config', 'mcp_config.json')
+    const legacyCliMcp = join(agyHomeRoot, '.gemini', 'antigravity-cli', 'mcp_config.json')
+    mkdirSync(join(agyHomeRoot, '.gemini', 'config'), { recursive: true })
+    mkdirSync(join(agyHomeRoot, '.gemini', 'antigravity-cli'), { recursive: true })
+    writeFileSync(
+      primaryMcp,
+      JSON.stringify({ mcpServers: { kioku: { url: 'http://127.0.0.1:1/v1/mcp' } } }),
+    )
+    writeFileSync(
+      legacyCliMcp,
+      JSON.stringify({ mcpServers: { kioku: { url: 'http://127.0.0.1:2/v1/mcp' } } }),
+    )
+    const agySelf = await scanConflicts('agy', { env: agyEnv, cwd: dir })
+    expect(agySelf).toHaveLength(1)
+    expect(agySelf[0].summary).toContain('antigravity-cli')
+    await removeConflicts(agySelf, { env: agyEnv, cwd: dir })
+    expect(JSON.parse(readFileSync(primaryMcp, 'utf8')).mcpServers.kioku).toBeDefined()
+    expect(JSON.parse(readFileSync(legacyCliMcp, 'utf8'))).toEqual({})
+
+    // Claude Code：仅单条手动 mcpServers.kioku 且未装插件时不误报；启用插件后检出并可清理
+    mkdirSync(env.CLAUDE_CONFIG_DIR, { recursive: true })
+    const claudeJson = join(env.CLAUDE_CONFIG_DIR, '.claude.json')
+    const claudeSettings = join(env.CLAUDE_CONFIG_DIR, 'settings.json')
+    writeFileSync(
+      claudeJson,
+      JSON.stringify({ mcpServers: { kioku: { url: 'http://127.0.0.1:9' } } }),
+    )
+    expect(await scanConflicts('claude-code', { env, cwd: dir })).toEqual([])
+
+    writeFileSync(claudeSettings, JSON.stringify({ enabledPlugins: { 'kioku@kioku': true } }))
+    const ccSelf = await scanConflicts('claude-code', { env, cwd: dir })
+    expect(ccSelf.map((i) => i.tool)).toEqual(['kioku'])
+    await removeConflicts(ccSelf, { env, cwd: dir })
+    expect(JSON.parse(readFileSync(claudeJson, 'utf8'))).toEqual({})
+
+    // Claude Code：installed_plugins.json 中显式禁用或被 enabledPlugins 置 false 时不误删唯一手写 MCP
+    const installedFile = join(env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json')
+    mkdirSync(join(env.CLAUDE_CONFIG_DIR, 'plugins'), { recursive: true })
+    writeFileSync(
+      claudeJson,
+      JSON.stringify({ mcpServers: { kioku: { url: 'http://127.0.0.1:9' } } }),
+    )
+    writeFileSync(claudeSettings, JSON.stringify({ enabledPlugins: { 'kioku@kioku': false } }))
+    writeFileSync(
+      installedFile,
+      JSON.stringify({ plugins: { 'kioku@kioku': [{ version: '1.1.0' }] } }),
+    )
+    expect(await scanConflicts('claude-code', { env, cwd: dir })).toEqual([])
+
+    writeFileSync(claudeSettings, JSON.stringify({}))
+    writeFileSync(
+      installedFile,
+      JSON.stringify({ plugins: { 'kioku@kioku': [{ version: '1.1.0', enabled: false }] } }),
+    )
+    expect(await scanConflicts('claude-code', { env, cwd: dir })).toEqual([])
+
+    // Claude Code：未启用插件但存在两份手写 mcpServers.kioku 时保留首份，仅标记多余副本
+    const projMcp = join(dir, '.mcp.json')
+    writeFileSync(
+      projMcp,
+      JSON.stringify({ mcpServers: { kioku: { url: 'http://127.0.0.1:10' } } }),
+    )
+    const dupItems = await scanConflicts('claude-code', { env, cwd: dir })
+    expect(dupItems).toHaveLength(1)
+    expect(dupItems[0].summary).toContain('.mcp.json')
+    await removeConflicts(dupItems, { env, cwd: dir })
+    expect(JSON.parse(readFileSync(claudeJson, 'utf8')).mcpServers.kioku).toBeDefined()
+    expect(JSON.parse(readFileSync(projMcp, 'utf8'))).toEqual({})
+  })
 })

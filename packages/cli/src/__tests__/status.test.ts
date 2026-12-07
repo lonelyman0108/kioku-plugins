@@ -225,4 +225,66 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
     ).toBe(0)
     expect(zhUnavailOut).toContain('数据库暂时无法连接')
   })
+
+  it('展示服务端构建版本（含 edge 短 SHA 与日期）并支持 --check-update 文本与 JSON 输出', async () => {
+    healthReplyOverride = () => ({
+      status: 200,
+      body: {
+        status: 'ok',
+        api: 3,
+        version: 'edge',
+        commit: 'f740dd9deadbeef',
+        builtAt: '2026-12-07T06:30:00.000Z',
+      },
+    })
+
+    let outText = ''
+    expect(
+      await statusCommand(['--check-update'], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (outText += String(c)), columns: 100 },
+        checkUpdatesFn: async () => ({
+          ok: true,
+          source: 'network',
+          registry: 'https://registry.npmjs.org',
+          checkedAt: '2026-12-07T06:30:00.000Z',
+          latest: '9.9.0',
+          edge: null,
+        }),
+      }),
+    ).toBe(0)
+    expect(outText).toContain('edge (f740dd9)')
+    expect(outText).toContain('2026-12-07')
+    expect(outText).toContain('更新检查')
+    expect(outText).toContain('9.9.0')
+
+    let outJson = ''
+    expect(
+      await statusCommand(['--check-update', '--json'], {
+        env,
+        cwd: dir,
+        out: { write: (c) => (outJson += String(c)) },
+        checkUpdatesFn: async () => ({
+          ok: true,
+          source: 'network',
+          registry: 'https://registry.npmjs.org',
+          checkedAt: '2026-12-07T06:30:00.000Z',
+          latest: '1.1.0',
+          edge: null,
+        }),
+      }),
+    ).toBe(0)
+    const parsed = JSON.parse(outJson) as {
+      server: { version?: string; commit?: string; builtAt?: string }
+      updateCheck?: { ok: boolean; latest: string | null }
+      cliUpdate?: { status: string }
+    }
+    expect(parsed.server.version).toBe('edge')
+    expect(parsed.server.commit).toBe('f740dd9deadbeef')
+    expect(parsed.server.builtAt).toBe('2026-12-07T06:30:00.000Z')
+    expect(parsed.updateCheck?.ok).toBe(true)
+    expect(parsed.updateCheck?.latest).toBe('1.1.0')
+    expect(parsed.cliUpdate?.status).toBe('up-to-date')
+  })
 })

@@ -118,6 +118,7 @@ const ALLOWED_URL_HOSTS = new Set([
   'github.com',
   'api.github.com',
   'raw.githubusercontent.com',
+  'registry.npmjs.org',
   'docs.astral.sh',
 ])
 

@@ -2,13 +2,22 @@
 // 既支持 kioku login / kioku setup claude-code --server-url 把地址与访问密钥写入 ~/.config/kioku/claude-code.json，
 // 也兼容只在 Claude Code /plugin 配置里填 CLAUDE_PLUGIN_OPTION_* 的写法；不带地址运行 kioku setup claude-code 时仍只停用自动记忆。
 
-import { readFile } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
+import { profileFile, removeProfile, writeProfile } from './core.ts'
 import { userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveCliLocale, t as translate, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import {
+  backupFileExists,
+  clearPlatformSetupState,
+  readPlatformSetupState,
+  recordSetupFile,
+  recordSetupValue,
+  removeFileIfCreatedAndEmpty,
+} from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -91,12 +100,35 @@ export async function setupClaudeCode(options: SetupOptions, io: SetupIo): Promi
 
   if (options.undo) {
     const { settings, text } = await readSettings(file)
-    const next = claudeMemory.restore(settings)
+    const state = await readPlatformSetupState('claude-code', env)
+    const memRec = state.values.autoMemoryEnabled
+    let next: JsonSettings
+    if (memRec) {
+      if (JSON.stringify(settings.autoMemoryEnabled) === JSON.stringify(memRec.written)) {
+        next = { ...settings }
+        if (memRec.existed) next.autoMemoryEnabled = memRec.before
+        else delete next.autoMemoryEnabled
+      } else {
+        next = { ...settings }
+      }
+    } else if (settings.autoMemoryEnabled === false) {
+      next = claudeMemory.restore(settings)
+    } else {
+      next = { ...settings }
+    }
     const changes = claudeMemory.changed.filter(
       (key) => JSON.stringify(settings[key]) !== JSON.stringify(next[key]),
     )
+    let mentionedBackup = false
     if (!changes.length) {
-      out.write(`${t('adapters.claude.undoAlreadyEnabled', { file })}\n`)
+      out.write(
+        `${t(
+          next.autoMemoryEnabled === false
+            ? 'adapters.claude.undoKeptDisabled'
+            : 'adapters.claude.undoAlreadyEnabled',
+          { file },
+        )}\n`,
+      )
     } else {
       out.write(`${file}\n`)
       for (const key of changes) {
@@ -108,20 +140,36 @@ export async function setupClaudeCode(options: SetupOptions, io: SetupIo): Promi
         const backedUp = await safeWrite(file, serialize(next, text), text, {
           backup: !hasInlineSecret(text),
         })
-        if (backedUp) out.write(`${t('adapters.common.settingsBackupCreated', { file })}\n`)
-        else if (text !== null) out.write(`${t('adapters.common.settingsBackupKept', { file })}\n`)
-        out.write(`${t('adapters.claude.undoEnabled')}\n`)
+        if (backedUp) {
+          out.write(`${t('adapters.common.settingsBackupCreated', { file })}\n`)
+          mentionedBackup = true
+        } else if (text !== null && (await backupFileExists(file))) {
+          out.write(`${t('adapters.common.settingsBackupKept', { file })}\n`)
+          mentionedBackup = true
+        }
+        if (next.autoMemoryEnabled !== false) {
+          out.write(`${t('adapters.claude.undoEnabled')}\n`)
+        }
       }
     }
-    const existingProfile = await readProfile('claude-code', env).catch(() => null)
     if (options.dryRun) {
-      if (existingProfile) out.write(`${t('adapters.common.profileDelete', { profile })}\n`)
+      if (await lstat(profile).catch(() => null)) {
+        out.write(`${t('adapters.common.profileDelete', { profile })}\n`)
+      }
       out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
       return 0
     }
-    if (existingProfile && (await removeProfile('claude-code', env))) {
+    if (await removeFileIfCreatedAndEmpty('claude-code', file, 'json', env)) {
+      out.write(`${t('adapters.common.emptyFileRemoved', { file })}\n`)
+    }
+    if (await removeProfile('claude-code', env)) {
       out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
     }
+    if (!mentionedBackup && (await backupFileExists(file))) {
+      out.write(`${t('adapters.common.undoBackupHint', { file })}\n`)
+    }
+    await clearPlatformSetupState('claude-code', env).catch(() => {})
+    await clearDefaultPlatformIf('claude-code', env).catch(() => {})
     if (claudePluginActive(next, env)) {
       out.write(`${t('adapters.claude.uninstallHint')}\n`)
     }
@@ -182,12 +230,34 @@ export async function setupClaudeCode(options: SetupOptions, io: SetupIo): Promi
   }
 
   if (changes.length) {
+    const hadKey = Object.hasOwn(settings, 'autoMemoryEnabled')
     const backedUp = await safeWrite(file, serialize(next, text), text, {
       backup: !hasInlineSecret(text),
     })
+    await recordSetupFile('claude-code', file, text !== null, env).catch(() => {})
+    await recordSetupValue(
+      'claude-code',
+      'autoMemoryEnabled',
+      {
+        existed: hadKey,
+        ...(hadKey ? { before: settings.autoMemoryEnabled } : {}),
+        written: false,
+      },
+      env,
+    ).catch(() => {})
     if (backedUp) out.write(`${t('adapters.common.settingsBackupCreated', { file })}\n`)
-    else if (text !== null) out.write(`${t('adapters.common.settingsBackupKept', { file })}\n`)
+    else if (text !== null && (await backupFileExists(file))) {
+      out.write(`${t('adapters.common.settingsBackupKept', { file })}\n`)
+    }
     out.write(`${t('adapters.claude.disabledDone')}\n`)
+  } else if (settings.autoMemoryEnabled === false) {
+    await recordSetupFile('claude-code', file, text !== null, env).catch(() => {})
+    await recordSetupValue(
+      'claude-code',
+      'autoMemoryEnabled',
+      { existed: true, before: false, written: false },
+      env,
+    ).catch(() => {})
   }
   if (target && !sameProfile) {
     await writeProfile('claude-code', { url: target.url, key: target.key }, env)

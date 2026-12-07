@@ -1,5 +1,6 @@
 {
   "name": "kioku",
+  "version": "1.1.0",
   "displayName": "Kioku",
   "description": "Kioku long-term memory: injects boot context on session start, recalls relevant memories on each prompt, records session summaries after each turn, exposes MCP memory tools, and provides kioku run for managed credential injection",
   "author": { "name": "Kioku" },

@@ -315,4 +315,29 @@ export const adapterMessages = {
   'adapters.zcode.inspect.pluginMissing': 'ZCode kioku plugin is not enabled: {hint}',
   'adapters.zcode.inspect.workspaceMemoryNote':
     'If built-in workspace memory is enabled in ZCode settings, disable it to avoid duplicate recording with Kioku',
+
+  'adapters.common.emptyFileRemoved':
+    'Removed empty config file {file} (did not exist before setup)',
+  'adapters.common.undoBackupHint':
+    'Original backup remains at {file}.kioku-backup (compare or remove manually if unneeded)',
+  'adapters.common.undoMarketplaceRemoveHint':
+    'Could not remove plugin marketplace automatically; run manually: {cmd}',
+  'adapters.claude.undoKeptDisabled':
+    'Claude Code auto memory was already disabled before setup; leaving {file} unchanged',
+  'adapters.codex.undoMemoriesRestored': '  features.memories: false → true',
+  'adapters.codex.undoMemoriesRestoredNote':
+    'Restored Codex built-in Memories to its previous state (true).',
+  'adapters.gemini.undoRemoveMcpOnly':
+    '{file}: remove mcpServers.kioku (keep pre-existing save_memory exclusion)',
+  'adapters.agy.undoRestorePluginConfig': '{file}: restored plugins.kioku to its previous state',
+  'adapters.agy.undoRestorePluginConfigPlan': '{file}: restore plugins.kioku to its previous state',
+  'adapters.hermes.undoRestoredExact': 'Restored Hermes memory settings to their previous state.',
+  'adapters.openclaw.undoRestoredSlot':
+    'Restored OpenClaw memory slot to {slot}; restart the gateway to apply.',
+  'adapters.openclaw.undoSlotCheckFailedTarget':
+    'Unable to inspect OpenClaw memory slot (openclaw plugins inspect failed): check with openclaw config get {slot} and if still kioku, run\n  openclaw config set {slot} {target}',
+  'adapters.opencode.undoRemovePluginJsonc':
+    '{file}: remove {plugin} from plugin list (rewriting JSONC strips comments and trailing commas)',
+  'adapters.opencode.undoCacheResidue':
+    'Detected leftover OpenCode plugin cache directory: {dir} (removed automatically on uninstall, or delete manually)',
 } as const satisfies Record<keyof typeof zhCN, string>

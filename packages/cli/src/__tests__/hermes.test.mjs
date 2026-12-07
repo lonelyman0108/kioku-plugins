@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -209,7 +210,42 @@ describe('kioku setup hermes', () => {
     const undone = await run(setup, ['hermes', '--undo'])
     expect(undone.text).toContain('不是 kioku，它的配置没有动')
     expect(settings()).toEqual({ 'memory.provider': 'mem0', 'memory.memory_enabled': 'false' })
-    expect(readFileSync(dotenv, 'utf8')).toBe('')
+    expect(existsSync(dotenv)).toBe(false)
+  })
+
+  it('--undo 精准还原原有 provider 与原本关闭的开关，并保留用户后续修改的开关', async () => {
+    writeFileSync(
+      join(dir, 'config.json'),
+      JSON.stringify({
+        'memory.provider': 'custom-mem',
+        'memory.memory_enabled': 'false',
+        'memory.user_profile_enabled': 'true',
+      }),
+    )
+    await run(setup, ['hermes', '--server-url', base])
+    expect(settings()).toEqual({
+      'memory.provider': 'kioku',
+      'memory.memory_enabled': 'false',
+      'memory.user_profile_enabled': 'false',
+    })
+
+    // 用户后续手工把 user_profile_enabled 改回 custom 状态（true）
+    writeFileSync(
+      join(dir, 'config.json'),
+      JSON.stringify({
+        'memory.provider': 'kioku',
+        'memory.memory_enabled': 'false',
+        'memory.user_profile_enabled': 'custom_on',
+      }),
+    )
+    const undone = await run(setup, ['hermes', '--undo'])
+    expect(undone.code).toBe(0)
+    expect(settings()).toEqual({
+      'memory.provider': 'custom-mem',
+      'memory.memory_enabled': 'false',
+      'memory.user_profile_enabled': 'custom_on',
+    })
+    expect(existsSync(dotenv)).toBe(false)
   })
 
   it('同名的行写了几处时收拾成一处，后面的旧值不留；--undo 把它们都去掉', async () => {

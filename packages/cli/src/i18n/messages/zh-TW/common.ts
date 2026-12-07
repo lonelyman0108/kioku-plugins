@@ -32,10 +32,11 @@ export const commonMessages = {
   boot        預覽工作階段啟動載入的常駐記憶與近期工作階段摘要
 
 用戶端與接入管理：
-  status      檢視服務端連線狀態與本機各用戶端接入概況（支援 --json）
+  status      檢視服務端連線狀態與本機各用戶端接入概況（支援 --check-update / --json）
   connect     一站式接入：瀏覽器授權、設定寫入、安裝外掛與 MCP 握手測試
-  disconnect  中斷某個用戶端的接入，恢復內建記憶並清理託管外掛
-  upgrade     升級已安裝外掛並重新整理 MCP 工具清單快取
+  disconnect  中斷一個或多個用戶端的設定接入（保留外掛，加 --purge 一併解除安裝）
+  uninstall   完整解除安裝一個或多個用戶端的外掛與 Kioku 設定（支援 --all / --dry-run）
+  upgrade     檢查或升級已安裝外掛、同步託管設定並重新整理 MCP 快取（--check [--json]）
   migrate     辨識並遷移舊版外掛來源、快取與已失效存取金鑰
   doctor      診斷位址、存取金鑰權限與各用戶端設定（支援 --all / --json）
   clean       偵測並解除安裝衝突的記憶工具（Lore 及常見記憶 MCP）
@@ -211,6 +212,7 @@ Claude Code 不帶 --server-url 執行時僅停用自動記憶。
   'common.doctor.address': '位址 {url}',
   'common.doctor.addressWithFile': '位址 {url}（{file}）',
   'common.doctor.keyValid': '存取金鑰可用：{name}（{prefix}），執行時期 {family}',
+  'common.doctor.serverBuild': '服務端建置：{build}',
   'common.doctor.account': '帳號：{account}',
   'common.doctor.writePermission': '寫入權限：{value}',
   'common.doctor.writable': '可寫',

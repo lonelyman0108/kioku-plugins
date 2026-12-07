@@ -503,7 +503,7 @@ describe('面板', () => {
     expect(row('openclaw')).toMatchObject({ present: false, connection: 'none', plugin: null })
 
     const text = renderPanel(state)
-    expect(text).toContain(`服务器：${base}（可连接 · 版本 0.1.0）`)
+    expect(text).toContain(`服务器：${base}（可连接 · 版本 v0.1.0）`)
     expect(text).toContain('pi：已接入 · 访问密钥 pi 客户端（kioku_pi） · 账号 owner')
     expect(text).toContain('DeepSeek Harness：已失效 · 访问密钥无效或已吊销')
     expect(text).toMatch(/Codex：无法判断 · http:\/\/127\.0\.0\.1:9 · 无法连接 Kioku/)
@@ -518,8 +518,9 @@ describe('面板', () => {
     expect(labels).toEqual([
       '接入 Claude Code、Codex（2 个未接入）',
       '重新授权 DeepSeek Harness（访问密钥已失效）',
-      '迁移 Hermes 的本地记忆（2 条）',
-      '停用某个客户端',
+      '导入 Hermes 的本地记忆（2 条）',
+      '卸载某个客户端',
+      '检查更新',
       '检查（doctor）',
       '更换服务器地址',
       '刷新',
@@ -617,7 +618,7 @@ describe('面板', () => {
     }
     const state = { server: { url: base, reachable: true, problem: null }, platforms: [row] }
     expect(renderPanel(state)).toContain('本地记忆 3 条（未迁移 无法判断）')
-    expect(actionsFor(state).map((item) => item.label)).toContain('迁移 Hermes 的本地记忆（3 条）')
+    expect(actionsFor(state).map((item) => item.label)).toContain('导入 Hermes 的本地记忆（3 条）')
     row.pending = { pending: 0 }
     expect(actionsFor(state).map((item) => item.value)).not.toContain('import:hermes')
   })
@@ -1132,11 +1133,11 @@ describe('向导', () => {
     })
     const menus = ui.shown.filter((item) => item.kind === 'select').map((m) => m.options)
     const label = (options) => options.find((o) => o.value === 'import:hermes')?.label
-    expect(label(menus[0])).toBe('迁移 Hermes 的本地记忆（2 条）')
-    expect(label(menus[1])).toBe('迁移 Hermes 的本地记忆（未迁移 1 条）')
+    expect(label(menus[0])).toBe('导入 Hermes 的本地记忆（2 条）')
+    expect(label(menus[1])).toBe('导入 Hermes 的本地记忆（未迁移 1 条）')
     expect(write).toHaveBeenCalledOnce()
     // 写入之后作废，回到本地条数
-    expect(label(menus[2])).toBe('迁移 Hermes 的本地记忆（2 条）')
+    expect(label(menus[2])).toBe('导入 Hermes 的本地记忆（2 条）')
     const panels = ui.shown.filter((item) => item.title === '面板').map((item) => item.text)
     expect(panels[1]).toContain('本地记忆 2 条（未迁移 1 条）')
   })
@@ -1170,7 +1171,11 @@ describe('向导', () => {
   })
 
   it('旧插件走 migrate、失效密钥走 reauth；停用 agy 清理托管插件目录；migrate 预览用 ui.note 纯文本', async () => {
-    const removeManagedAgyPlugin = vi.fn(async () => true)
+    const callOrder = []
+    const uninstallPlugin = vi.fn(async (id) => {
+      callOrder.push(`uninstall:${id}`)
+      return { id, status: 'uninstalled', message: '已卸载 Antigravity 插件' }
+    })
     const connectFn = vi.fn(async () => [])
     const agyRow = {
       id: 'agy',
@@ -1233,11 +1238,12 @@ describe('向导', () => {
       deps: {
         defaultServerUrl: async () => base,
         scan: async () => baseState,
-        setup: async (_args, io) => {
+        setup: async (args, io) => {
+          if (!args.includes('--dry-run')) callOrder.push(`setup:${args.join(' ')}`)
           io?.out?.write('移除配对\n')
           return 0
         },
-        removeManagedAgyPlugin,
+        uninstallPlugin,
         planMigration: async () => ({
           url: base,
           probe: { state: 'ok', version: '0.7.0', generation: 3 },
@@ -1260,7 +1266,8 @@ describe('向导', () => {
         }),
       },
     })
-    expect(removeManagedAgyPlugin).toHaveBeenCalledOnce()
+    expect(uninstallPlugin).toHaveBeenCalledOnce()
+    expect(callOrder).toEqual(['uninstall:agy', 'setup:agy --undo'])
     const migNote = ui2.shown.find((item) => item.title === '旧版迁移计划')
     expect(migNote.text).toContain('pi：重构前的 pi 插件')
     expect(migNote.text).not.toContain('┌')
@@ -1307,6 +1314,40 @@ describe('向导', () => {
     const afterSavedMenu = menus.at(-1).options
     expect(afterSavedMenu.map((o) => o.value).slice(-2)).toEqual(['lang', 'exit'])
     expect(afterSavedMenu.find((o) => o.value === 'lang')?.label).toBe('切换语言')
+  })
+
+  it('卸载时 setup --undo 返回非零退出码会输出错误提示', async () => {
+    const agyRow = {
+      id: 'agy',
+      name: 'Antigravity',
+      present: true,
+      presence: 'installed',
+      connection: 'ok',
+      plugin: true,
+      memory: 'none',
+    }
+    const ui = fakeUi(['disable', 'agy', true, 'exit'])
+    await wizard({
+      ui,
+      env,
+      cwd: dir,
+      out: bufferOut(),
+      deps: {
+        defaultServerUrl: async () => base,
+        scan: async () => ({
+          server: { url: base, reachable: true, problem: null },
+          platforms: [agyRow],
+        }),
+        uninstallPlugin: async (id) => ({
+          id,
+          status: 'uninstalled',
+          message: '已卸载 Antigravity 插件',
+        }),
+        setup: async (args) => (args.includes('--dry-run') ? 0 : 1),
+      },
+    })
+    const errors = ui.shown.filter((item) => item.kind === 'error').map((item) => item.text)
+    expect(errors.some((text) => text.includes('卸载部分未完成'))).toBe(true)
   })
 
   it('输出接在竖线下面', () => {

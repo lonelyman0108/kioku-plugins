@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +11,7 @@ import {
   disconnectCommand,
   localCommand,
   openCommand,
+  uninstallCommand,
   upgradeCommand,
 } from '../commands/manage.ts'
 import { statusCommand } from '../commands/status.ts'
@@ -239,12 +240,150 @@ describe('新管理子命令集', () => {
       out: { write: (c) => (discOut += c) },
     })
     expect(discCode).toBe(0)
-    expect(discOut).toContain('已移除托管安装的 Antigravity 插件目录')
-    expect(discOut).not.toContain('若需卸载插件目录')
-    expect(discOut).not.toContain('kioku disconnect agy')
     expect(await readProfile('agy', env)).toBeNull()
+    expect(existsSync(join(dir, 'agy', 'mcp_config.json'))).toBe(false)
+    // 默认 disconnect 轻量断开配置，保留托管插件目录；带 --purge 才一并卸载插件
+    expect(existsSync(join(dir, 'agy', 'plugins', 'kioku'))).toBe(true)
+
+    let purgeOut = ''
+    const purgeCode = await disconnectCommand(['agy', '--purge', '--yes'], {
+      env,
+      cwd: dir,
+      out: { write: (c) => (purgeOut += c) },
+    })
+    expect(purgeCode).toBe(0)
     expect(existsSync(join(dir, 'agy', 'plugins', 'kioku'))).toBe(false)
-    expect(JSON.parse(readFileSync(join(dir, 'agy', 'mcp_config.json'), 'utf8'))).toEqual({})
+    expect(purgeOut).not.toContain(KEY)
+  })
+
+  it('uninstall 与 upgrade --check / --dry-run / --no-sync-config 与 local status 版本展示', async () => {
+    const order: string[] = []
+    await writeProfile('agy', { url: base, key: KEY }, env)
+    await installPlugin('agy', { env, cwd: dir })
+    expect(existsSync(join(dir, 'agy', 'plugins', 'kioku'))).toBe(true)
+
+    // --help 包含 uninstall 子命令
+    let helpOut = ''
+    expect(await main(['--help'], { env, out: { write: (c) => (helpOut += String(c)) } })).toBe(0)
+    expect(helpOut).toContain('uninstall')
+
+    // --keep-plugin 与 --keep-config 互斥
+    await expect(
+      uninstallCommand(['agy', '--keep-plugin', '--keep-config', '--yes'], {
+        env,
+        cwd: dir,
+        out: { write: () => true },
+      }),
+    ).rejects.toThrow(UsageError)
+
+    // uninstall 先卸插件再撤销配置，且提醒吊销访问密钥（不含明文密钥）
+    let uninstallOut = ''
+    const uCode = await uninstallCommand(['agy', '--yes'], {
+      env,
+      cwd: dir,
+      out: { write: (c) => (uninstallOut += c) },
+      uninstallFn: async (id) => {
+        order.push(`uninstall:${id}`)
+        rmSync(join(dir, 'agy', 'plugins', 'kioku'), { recursive: true, force: true })
+        return { id, status: 'uninstalled', message: '已卸载 Antigravity 插件' }
+      },
+    })
+    expect(uCode).toBe(0)
+    expect(order).toEqual(['uninstall:agy'])
+    expect(existsSync(join(dir, 'agy', 'plugins', 'kioku'))).toBe(false)
+    expect(await readProfile('agy', env)).toBeNull()
+    expect(uninstallOut).toContain('/settings/keys')
+    expect(uninstallOut).not.toContain(KEY)
+
+    // upgrade --json 必须配合 --check
+    await expect(
+      upgradeCommand(['--json'], { env, cwd: dir, out: { write: () => true } }),
+    ).rejects.toThrow(UsageError)
+
+    // upgrade --check 全部最新时给出明确正向确认，并支持 --json
+    await writeProfile('agy', { url: base, key: KEY }, env)
+    await installPlugin('agy', { env, cwd: dir })
+    let checkText = ''
+    const checkCode = await upgradeCommand(['agy', '--check'], {
+      env,
+      cwd: dir,
+      out: { write: (c) => (checkText += c) },
+      checkUpdatesFn: async () => ({
+        ok: true,
+        source: 'network',
+        registry: 'https://registry.npmjs.org',
+        checkedAt: new Date().toISOString(),
+        latest: '1.1.0',
+        edge: null,
+      }),
+    })
+    expect(checkCode).toBe(0)
+    expect(checkText).toContain('均为最新版本')
+
+    let checkJson = ''
+    expect(
+      await upgradeCommand(['agy', '--check', '--json'], {
+        env,
+        cwd: dir,
+        out: { write: (c) => (checkJson += c) },
+        checkUpdatesFn: async () => ({
+          ok: true,
+          source: 'network',
+          registry: 'https://registry.npmjs.org',
+          checkedAt: '2026-12-07T00:00:00.000Z',
+          latest: '9.9.0',
+          edge: null,
+        }),
+      }),
+    ).toBe(0)
+    const parsedCheck = JSON.parse(checkJson) as {
+      ok: boolean
+      cli: { status: string; target: string }
+    }
+    expect(parsedCheck.ok).toBe(true)
+    expect(parsedCheck.cli.status).toBe('outdated')
+    expect(parsedCheck.cli.target).toBe('9.9.0')
+
+    // upgrade --dry-run / --no-sync-config
+    let dryDefault = ''
+    expect(
+      await upgradeCommand(['agy', '--dry-run'], {
+        env,
+        cwd: dir,
+        out: { write: (c) => (dryDefault += c) },
+      }),
+    ).toBe(0)
+    expect(dryDefault).toContain('同步托管配置')
+
+    let dryNoSync = ''
+    expect(
+      await upgradeCommand(['agy', '--dry-run', '--no-sync-config'], {
+        env,
+        cwd: dir,
+        out: { write: (c) => (dryNoSync += c) },
+      }),
+    ).toBe(0)
+    expect(dryNoSync).not.toContain('同步托管配置')
+
+    // local status 展示服务端构建版本与日期
+    let localVerOut = ''
+    expect(
+      await localCommand(['status', '--dir', join(dir, 'local-kioku')], {
+        env,
+        out: { write: (c) => (localVerOut += c) },
+        composeStateFn: async () => 'running',
+        setupDoneFn: async () => true,
+        probeHealth: async () => ({
+          generation: 3,
+          state: 'ok',
+          version: 'edge',
+          commit: 'f740dd91234567890abcdef',
+          builtAt: '2026-12-07T08:00:00.000Z',
+        }),
+      }),
+    ).toBe(0)
+    expect(localVerOut).toContain('edge (f740dd9)')
+    expect(localVerOut).toContain('2026-12-07')
   })
 
   it('doctor --all --json：批量巡检全部平台并输出 JSON', async () => {

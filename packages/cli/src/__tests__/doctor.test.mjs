@@ -35,6 +35,19 @@ let reply
 beforeAll(async () => {
   server = createServer((req, res) => {
     requests.push({ url: req.url, headers: req.headers })
+    if (req.url === '/v1/health') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          api: 3,
+          version: '1.1.0',
+          commit: 'f740dd91234567890',
+          builtAt: '2026-12-07T08:00:00.000Z',
+        }),
+      )
+      return
+    }
     const { status, headers = {}, body } = reply()
     res.writeHead(status, { 'content-type': 'application/json', ...headers })
     res.end(JSON.stringify(body ?? {}))
@@ -71,12 +84,12 @@ describe('kioku doctor', () => {
     settings({ enabledPlugins: { 'kioku@kioku': true }, autoMemoryEnabled: false })
     const result = await run(['claude-code'])
     expect(result.code).toBe(0)
-    expect(requests).toHaveLength(1)
-    expect(requests[0].url).toBe('/v1/whoami')
+    expect(requests.map((r) => r.url)).toEqual(['/v1/whoami', '/v1/health'])
     expect(requests[0].headers.authorization).toBe(`Bearer ${KEY}`)
     expect(result.lines).toEqual([
       `✓ 地址 ${base}`,
       '✓ 访问密钥可用：Claude Code（kioku_cc），运行时 claudecode',
+      '  服务端构建：v1.1.0 (f740dd9) · 2026-12-07',
       '  账号：owner',
       '  写入权限：可写',
       '  凭据注入：禁止',
@@ -86,6 +99,14 @@ describe('kioku doctor', () => {
     ])
     expect(result.text).not.toMatch(/^! /m)
     expect(result.text).not.toContain(KEY)
+
+    const jsonRes = await run(['claude-code', '--json'])
+    const parsed = JSON.parse(jsonRes.text)
+    expect(parsed.targets[0].serverBuild).toEqual({
+      version: '1.1.0',
+      commit: 'f740dd91234567890',
+      builtAt: '2026-12-07T08:00:00.000Z',
+    })
   })
 
   it('自动记忆还开着、插件没启用只提醒，不算有问题', async () => {
@@ -214,7 +235,7 @@ describe('kioku doctor', () => {
       },
     })
     const separators = await run()
-    expect(separators.lines).toHaveLength(7)
+    expect(separators.lines).toHaveLength(8)
     expect(separators.lines[1]).toContain(`乙 丙 丁 戊${'😀'.repeat(193)}（kioku_cc）`)
   })
 

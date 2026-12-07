@@ -10,6 +10,7 @@ import {
   fetchMcpTools,
   generationProblem,
   SUPPORTED_API,
+  whoami,
 } from '../api.ts'
 import { ensureNoConflicts } from '../conflicts.ts'
 import { connectPlatforms, pluginSteps, resultsText } from '../connect.ts'
@@ -29,9 +30,10 @@ import { confirm } from '../import.ts'
 import {
   formatHandshakeLines,
   installPlugin,
-  removeManagedAgyPlugin,
+  uninstallPlugin,
   verifyConnectionHandshake,
 } from '../installer.ts'
+import { detectLegacyPlugin, removeLegacySource } from '../legacy.ts'
 import {
   composeState,
   composeUp,
@@ -50,9 +52,14 @@ import {
 } from '../local.ts'
 import { openBrowser } from '../login.ts'
 import {
+  applyUpdateCacheToRow,
   defaultServerUrl,
+  detectBackupFiles,
   effectivePresence,
+  formatBuiltDate,
   formatPlatformSurfaces,
+  hasKiokuFootprint,
+  scanLocalPlatform,
   scanPlatform,
   serverEnvHint,
 } from '../panel.ts'
@@ -63,6 +70,65 @@ import { resolveServerUrl } from '../target.ts'
 import type { Env, Reader, Writer } from '../types.ts'
 import { osc8Link } from '../ui/clipboard.ts'
 import { createTheme, renderBox } from '../ui/theme.ts'
+import {
+  checkUpdates,
+  readUpdateCache,
+  type UpdateCheckError,
+  type UpdateCheckResult,
+} from '../updateCheck.ts'
+import {
+  CLI_VERSION,
+  compareCliUpdate,
+  formatServerBuild,
+  isDevCliRuntime,
+  isEdgeVersion,
+  type PluginUpdateComparison,
+} from '../version.ts'
+
+export function cliUpgradeHintCommand(channel?: 'latest' | 'edge' | null): string {
+  const useEdge = channel === 'edge' || (channel !== 'latest' && isEdgeVersion(CLI_VERSION))
+  return useEdge ? 'npx @kioku-memory/cli@edge' : 'npx @kioku-memory/cli@latest'
+}
+
+export function formatUpdateCheckError(
+  error: UpdateCheckError,
+  locale: Locale = getLocale(),
+): string {
+  const tr = tFor(locale)
+  switch (error.code) {
+    case 'timeout':
+      return tr('commands.upgrade.errTimeout')
+    case 'aborted':
+      return tr('commands.upgrade.errAborted')
+    case 'redirect':
+      return tr('commands.upgrade.errRedirect', { status: error.status ?? 302 })
+    case 'http':
+      return tr('commands.upgrade.errHttp', { status: error.status ?? 500 })
+    case 'invalid-response':
+      return tr('commands.upgrade.errInvalidResponse')
+    case 'invalid-registry':
+      return tr('commands.upgrade.errInvalidRegistry')
+    default:
+      return tr('commands.upgrade.errNetwork')
+  }
+}
+
+export function formatCheckedAtText(
+  iso: string | null | undefined,
+  locale: Locale = getLocale(),
+): string {
+  const tr = tFor(locale)
+  if (!iso) return tr('commands.upgrade.neverChecked')
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return plain(iso)
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000))
+  if (diffSec < 60) return tr('commands.upgrade.checkedJustNow')
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return tr('commands.upgrade.checkedMinutesAgo', { count: diffMin })
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return tr('commands.upgrade.checkedHoursAgo', { count: diffHour })
+  return new Date(ms).toISOString().slice(0, 10)
+}
 
 export function getConnectUsage(locale: Locale = getLocale()): string {
   return t('commands.connect.usage', { platforms: platformNames() }, locale)
@@ -299,8 +365,263 @@ export async function connectCommand(
   return allResults.some((r) => r.status === 'failed') || postFailed ? 1 : 0
 }
 
+async function discoverFootprintPlatforms(env: Env, cwd: string): Promise<string[]> {
+  const scans = await Promise.all(
+    Object.keys(PLATFORMS).map(async (id) => {
+      const { row } = await scanLocalPlatform(id, { env, cwd, url: null })
+      return hasKiokuFootprint(row) ? id : null
+    }),
+  )
+  return scans.filter((id): id is string => id !== null)
+}
+
+async function runRemovalTargets(
+  targets: string[],
+  {
+    removePlugin,
+    removeConfig,
+    dryRun,
+    env,
+    cwd,
+    out,
+    stdin,
+    locale,
+    uninstallFn = uninstallPlugin,
+  }: {
+    removePlugin: boolean
+    removeConfig: boolean
+    dryRun: boolean
+    env: Env
+    cwd: string
+    out: Writer
+    stdin: Reader
+    locale: Locale
+    uninstallFn?: typeof uninstallPlugin
+  },
+): Promise<number> {
+  const tr = tFor(locale)
+  let failed = false
+  const revokeHints: Array<{ name: string; url: string; prefix?: string }> = []
+  const backupHints = new Set<string>()
+
+  for (const [index, id] of targets.entries()) {
+    const name = PLATFORMS[id].name
+    if (targets.length > 1) {
+      if (index > 0) out.write('\n')
+      out.write(`── ${name} ──\n`)
+    }
+
+    if (dryRun) {
+      if (removePlugin) {
+        out.write(`${tr('commands.uninstall.dryRunPlugin', { name })}\n`)
+      }
+      if (removeConfig) {
+        const code = await setup([id, '--undo', '--dry-run'], {
+          env,
+          out,
+          cwd,
+          stdin,
+          skipConflicts: true,
+          hints: false,
+          login: null,
+        })
+        if (code !== 0) failed = true
+      }
+      const backups = await detectBackupFiles(id, env).catch(() => [] as string[])
+      for (const file of backups) backupHints.add(file)
+      continue
+    }
+
+    // 卸载前尽力记录服务地址与 whoami 返回的密钥前缀（绝不打印或截取明文密钥）
+    const savedCfg = await Promise.resolve(PLATFORMS[id].readConfig?.(env)).catch(() => null)
+    let keyPrefix: string | undefined
+    if (savedCfg && removeConfig) {
+      const who = await whoami(savedCfg, locale).catch(() => null)
+      if (who?.key?.prefix) keyPrefix = plain(who.key.prefix)
+    }
+
+    // 必须先卸插件再跑 setup --undo，确保纯桌面端 OpenClaw 在清空 setup-state 前读到原记忆槽位
+    if (removePlugin) {
+      const res = await uninstallFn(id, { env, cwd })
+      if (res.status === 'failed') failed = true
+      const icon =
+        res.status === 'uninstalled'
+          ? '✓'
+          : res.status === 'absent'
+            ? '·'
+            : res.status === 'manual'
+              ? '!'
+              : '✗'
+      out.write(`${icon} ${res.message}\n`)
+      if (res.commands?.length) {
+        for (const cmd of res.commands) out.write(`  ${cmd}\n`)
+      }
+      if (res.notes?.length) {
+        for (const note of res.notes) out.write(`  ${note}\n`)
+      }
+      if (res.after && res.status === 'manual') {
+        out.write(`  ${res.after}\n`)
+      }
+    }
+
+    if (removeConfig) {
+      const code = await setup([id, '--undo'], {
+        env,
+        out,
+        cwd,
+        stdin,
+        skipConflicts: true,
+        hints: false,
+        login: null,
+      })
+      if (code !== 0) failed = true
+      if (savedCfg) {
+        revokeHints.push({
+          name,
+          url: `${shownUrl(savedCfg.url)}/settings/keys`,
+          ...(keyPrefix ? { prefix: keyPrefix } : {}),
+        })
+      }
+    }
+
+    const backups = await detectBackupFiles(id, env).catch(() => [] as string[])
+    for (const file of backups) backupHints.add(file)
+  }
+
+  if (!dryRun && revokeHints.length) {
+    out.write('\n')
+    for (const hint of revokeHints) {
+      out.write(
+        `! ${
+          hint.prefix
+            ? tr('commands.uninstall.revokeKeyWithPrefix', {
+                name: hint.name,
+                prefix: hint.prefix,
+                url: hint.url,
+              })
+            : tr('commands.uninstall.revokeKeyNoPrefix', {
+                name: hint.name,
+                url: hint.url,
+              })
+        }\n`,
+      )
+    }
+  }
+  if (backupHints.size) {
+    out.write(
+      `  ${tr('commands.uninstall.backupHint', {
+        files: [...backupHints].map((f) => plain(f)).join(tr('common.listSeparator')),
+      })}\n`,
+    )
+  }
+  return failed ? 1 : 0
+}
+
+export function getUninstallUsage(locale: Locale = getLocale()): string {
+  return t('commands.uninstall.usage', { platforms: platformNames(locale) }, locale)
+}
+
+export const UNINSTALL_USAGE = getUninstallUsage('zh-CN')
+
+export function parseUninstallArgs(
+  argv: string[],
+  locale: Locale = getLocale(),
+): {
+  platforms: string[]
+  all: boolean
+  keepPlugin: boolean
+  keepConfig: boolean
+  dryRun: boolean
+  yes: boolean
+} {
+  const tr = tFor(locale)
+  const platforms: string[] = []
+  let all = false
+  let keepPlugin = false
+  let keepConfig = false
+  let dryRun = false
+  let yes = false
+  for (const arg of argv) {
+    if (arg === '--all') all = true
+    else if (arg === '--keep-plugin') keepPlugin = true
+    else if (arg === '--keep-config') keepConfig = true
+    else if (arg === '--dry-run') dryRun = true
+    else if (arg === '-y' || arg === '--yes') yes = true
+    else if (arg.startsWith('-')) throw new UsageError(tr('commands.common.unknownOption', { arg }))
+    else {
+      if (!Object.hasOwn(PLATFORMS, arg)) {
+        throw new UsageError(
+          tr('commands.common.unknownPlatform', { arg, platforms: platformNames(locale) }),
+        )
+      }
+      if (!platforms.includes(arg)) platforms.push(arg)
+    }
+  }
+  if (keepPlugin && keepConfig) {
+    throw new UsageError(tr('commands.uninstall.keepBothConflict'))
+  }
+  if (all && platforms.length) {
+    throw new UsageError(tr('commands.clean.allConflictWithPlatform'))
+  }
+  if (!all && !platforms.length) {
+    throw new UsageError(
+      tr('commands.uninstall.missingPlatform', { platforms: platformNames(locale) }),
+    )
+  }
+  return { platforms, all, keepPlugin, keepConfig, dryRun, yes }
+}
+
+export async function uninstallCommand(
+  argv: string[],
+  {
+    env = process.env,
+    out = process.stdout,
+    cwd = process.cwd(),
+    stdin = process.stdin,
+    uninstallFn = uninstallPlugin,
+  }: {
+    env?: Env
+    out?: Writer
+    cwd?: string
+    stdin?: Reader
+    uninstallFn?: typeof uninstallPlugin
+  } = {},
+): Promise<number> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  const { platforms, all, keepPlugin, keepConfig, dryRun, yes } = parseUninstallArgs(argv, locale)
+  const targets = all ? await discoverFootprintPlatforms(env, cwd) : platforms
+  if (!targets.length) {
+    out.write(`${tr('commands.uninstall.noTargets')}\n`)
+    return 0
+  }
+  if (!dryRun && !yes) {
+    if (!stdin.isTTY) {
+      throw new KiokuFailure(tr('commands.uninstall.nonInteractiveRequiresYes'))
+    }
+    const names = targets.map((id) => PLATFORMS[id].name).join(sep)
+    const ok = await confirm(tr('commands.uninstall.confirmPrompt', { names }), { stdin, out })
+    if (!ok) {
+      out.write(`${tr('commands.disconnect.noChanges')}\n`)
+      return 0
+    }
+  }
+  return runRemovalTargets(targets, {
+    removePlugin: !keepPlugin,
+    removeConfig: !keepConfig,
+    dryRun,
+    env,
+    cwd,
+    out,
+    stdin,
+    locale,
+    uninstallFn,
+  })
+}
+
 export function getDisconnectUsage(locale: Locale = getLocale()): string {
-  return t('commands.disconnect.usage', { platforms: platformNames() }, locale)
+  return t('commands.disconnect.usage', { platforms: platformNames(locale) }, locale)
 }
 
 export const DISCONNECT_USAGE = getDisconnectUsage('zh-CN')
@@ -309,32 +630,50 @@ export function parseDisconnectArgs(
   argv: string[],
   locale: Locale = getLocale(),
 ): {
-  platform: string
+  platforms: string[]
+  platform: string | null
+  all: boolean
+  purge: boolean
   dryRun: boolean
   yes: boolean
 } {
   const tr = tFor(locale)
-  let platform: string | null = null
+  const platforms: string[] = []
+  let all = false
+  let purge = false
   let dryRun = false
   let yes = false
   for (const arg of argv) {
-    if (arg === '--dry-run') dryRun = true
+    if (arg === '--all') all = true
+    else if (arg === '--purge') purge = true
+    else if (arg === '--dry-run') dryRun = true
     else if (arg === '-y' || arg === '--yes') yes = true
     else if (arg.startsWith('-')) throw new UsageError(tr('commands.common.unknownOption', { arg }))
-    else if (platform !== null) throw new UsageError(tr('commands.disconnect.tooManyPlatforms'))
     else {
       if (!Object.hasOwn(PLATFORMS, arg)) {
         throw new UsageError(
-          tr('commands.common.unknownPlatform', { arg, platforms: platformNames() }),
+          tr('commands.common.unknownPlatform', { arg, platforms: platformNames(locale) }),
         )
       }
-      platform = arg
+      if (!platforms.includes(arg)) platforms.push(arg)
     }
   }
-  if (!platform) {
-    throw new UsageError(tr('commands.disconnect.missingPlatform', { platforms: platformNames() }))
+  if (all && platforms.length) {
+    throw new UsageError(tr('commands.clean.allConflictWithPlatform'))
   }
-  return { platform, dryRun, yes }
+  if (!all && !platforms.length) {
+    throw new UsageError(
+      tr('commands.disconnect.missingPlatform', { platforms: platformNames(locale) }),
+    )
+  }
+  return {
+    platforms,
+    platform: platforms.length === 1 ? platforms[0]! : null,
+    all,
+    purge,
+    dryRun,
+    yes,
+  }
 }
 
 export async function disconnectCommand(
@@ -344,46 +683,50 @@ export async function disconnectCommand(
     out = process.stdout,
     cwd = process.cwd(),
     stdin = process.stdin,
-  }: { env?: Env; out?: Writer; cwd?: string; stdin?: Reader } = {},
+    uninstallFn = uninstallPlugin,
+  }: {
+    env?: Env
+    out?: Writer
+    cwd?: string
+    stdin?: Reader
+    uninstallFn?: typeof uninstallPlugin
+  } = {},
 ): Promise<number> {
   const locale = resolveCliLocale(env)
   const tr = tFor(locale)
-  const { platform, dryRun, yes } = parseDisconnectArgs(argv, locale)
+  const sep = tr('common.listSeparator')
+  const { platforms, all, purge, dryRun, yes } = parseDisconnectArgs(argv, locale)
+  const targets = all ? await discoverFootprintPlatforms(env, cwd) : platforms
+  if (!targets.length) {
+    out.write(`${tr('commands.uninstall.noTargets')}\n`)
+    return 0
+  }
   if (!dryRun && !yes) {
     if (!stdin.isTTY) {
       throw new KiokuFailure(tr('commands.disconnect.nonInteractiveRequiresYes'))
     }
-    const ok = await confirm(
-      tr('commands.disconnect.confirmPrompt', { name: PLATFORMS[platform].name }),
-      {
-        stdin,
-        out,
-      },
-    )
+    const name = targets.map((id) => PLATFORMS[id].name).join(sep)
+    const ok = await confirm(tr('commands.disconnect.confirmPrompt', { name }), { stdin, out })
     if (!ok) {
       out.write(`${tr('commands.disconnect.noChanges')}\n`)
       return 0
     }
   }
-  const code = await setup([platform, '--undo', ...(dryRun ? ['--dry-run'] : [])], {
+  return runRemovalTargets(targets, {
+    removePlugin: purge,
+    removeConfig: true,
+    dryRun,
     env,
-    out,
     cwd,
+    out,
     stdin,
-    skipConflicts: true,
-    hints: false,
-    login: null,
+    locale,
+    uninstallFn,
   })
-  if (!dryRun && platform === 'agy') {
-    if (await removeManagedAgyPlugin({ env })) {
-      out.write(`${tr('commands.disconnect.removedManagedAgy')}\n`)
-    }
-  }
-  return code
 }
 
 export function getUpgradeUsage(locale: Locale = getLocale()): string {
-  return t('commands.upgrade.usage', { platforms: platformNames() }, locale)
+  return t('commands.upgrade.usage', { platforms: platformNames(locale) }, locale)
 }
 
 export const UPGRADE_USAGE = getUpgradeUsage('zh-CN')
@@ -391,19 +734,44 @@ export const UPGRADE_USAGE = getUpgradeUsage('zh-CN')
 export function parseUpgradeArgs(
   argv: string[],
   locale: Locale = getLocale(),
-): { platforms: string[] } {
+): {
+  platforms: string[]
+  all: boolean
+  check: boolean
+  syncConfig: boolean
+  dryRun: boolean
+  json: boolean
+} {
   const tr = tFor(locale)
   const platforms: string[] = []
+  let all = false
+  let check = false
+  let syncConfig = true
+  let dryRun = false
+  let json = false
   for (const arg of argv) {
-    if (arg.startsWith('-')) throw new UsageError(tr('commands.common.unknownOption', { arg }))
-    if (!Object.hasOwn(PLATFORMS, arg)) {
-      throw new UsageError(
-        tr('commands.common.unknownPlatform', { arg, platforms: platformNames() }),
-      )
+    if (arg === '--all') all = true
+    else if (arg === '--check') check = true
+    else if (arg === '--no-sync-config') syncConfig = false
+    else if (arg === '--dry-run') dryRun = true
+    else if (arg === '--json') json = true
+    else if (arg.startsWith('-')) throw new UsageError(tr('commands.common.unknownOption', { arg }))
+    else {
+      if (!Object.hasOwn(PLATFORMS, arg)) {
+        throw new UsageError(
+          tr('commands.common.unknownPlatform', { arg, platforms: platformNames(locale) }),
+        )
+      }
+      if (!platforms.includes(arg)) platforms.push(arg)
     }
-    if (!platforms.includes(arg)) platforms.push(arg)
   }
-  return { platforms }
+  if (all && platforms.length) {
+    throw new UsageError(tr('commands.clean.allConflictWithPlatform'))
+  }
+  if (json && !check) {
+    throw new UsageError(tr('commands.upgrade.jsonRequiresCheck'))
+  }
+  return { platforms, all, check, syncConfig, dryRun, json }
 }
 
 export async function upgradeCommand(
@@ -413,12 +781,157 @@ export async function upgradeCommand(
     out = process.stdout,
     cwd = process.cwd(),
     installFn = installPlugin,
-  }: { env?: Env; out?: Writer; cwd?: string; installFn?: typeof installPlugin } = {},
+    checkUpdatesFn = checkUpdates,
+  }: {
+    env?: Env
+    out?: Writer
+    cwd?: string
+    installFn?: typeof installPlugin
+    checkUpdatesFn?: (opts?: { env?: Env; force?: boolean }) => Promise<UpdateCheckResult>
+  } = {},
 ): Promise<number> {
   const locale = resolveCliLocale(env)
   const tr = tFor(locale)
-  const { platforms: explicit } = parseUpgradeArgs(argv, locale)
-  let targets = explicit
+  const opts = parseUpgradeArgs(argv, locale)
+
+  if (opts.check) {
+    const checkRes = await checkUpdatesFn({ env, force: true })
+    const targetIds = opts.all
+      ? Object.keys(PLATFORMS)
+      : opts.platforms.length
+        ? opts.platforms
+        : await discoverFootprintPlatforms(env, cwd)
+    const scanned = await Promise.all(
+      targetIds.map(async (id) => {
+        const { row } = await scanLocalPlatform(id, { env, cwd, url: null })
+        return applyUpdateCacheToRow(row, { latest: checkRes.latest, edge: checkRes.edge })
+      }),
+    )
+    const cliUpdate = compareCliUpdate(CLI_VERSION, {
+      latest: checkRes.latest,
+      edge: checkRes.edge,
+    })
+    const payload = {
+      ok: checkRes.ok,
+      source: checkRes.source,
+      registry: checkRes.registry,
+      checkedAt: checkRes.checkedAt,
+      ...(checkRes.error ? { error: checkRes.error } : {}),
+      cli: cliUpdate,
+      platforms: scanned.map((row) => ({
+        id: row.id,
+        name: row.name,
+        plugin: row.plugin,
+        installedVersion: row.installedVersion ?? null,
+        pluginUpdate: row.pluginUpdate ?? null,
+        hasConfigDrift: Boolean(row.hasConfigDrift),
+        hasLegacy: Boolean(
+          row.legacyPlugin?.legacySource ||
+          row.legacyPlugin?.outdatedPlugin ||
+          row.legacyPlugin?.staleToolCache,
+        ),
+      })),
+    }
+    if (opts.json) {
+      out.write(`${JSON.stringify(payload, null, 2)}\n`)
+      return checkRes.ok ? 0 : 1
+    }
+
+    const checkedNote = formatCheckedAtText(checkRes.checkedAt, locale)
+    out.write(`${tr('commands.upgrade.checkHeader', { time: checkedNote })}\n`)
+    if (!checkRes.ok && checkRes.error) {
+      out.write(
+        `! ${tr('commands.upgrade.checkFailed', {
+          reason: formatUpdateCheckError(checkRes.error, locale),
+        })}\n`,
+      )
+    }
+
+    const cliLine =
+      cliUpdate.status === 'outdated' && cliUpdate.target
+        ? `! ${tr('commands.upgrade.cliOutdated', {
+            current: plain(CLI_VERSION),
+            target: plain(cliUpdate.target),
+          })}`
+        : cliUpdate.status === 'up-to-date'
+          ? `✓ ${tr('commands.upgrade.cliUpToDate', { current: plain(CLI_VERSION) })}`
+          : cliUpdate.status === 'ahead'
+            ? `✓ ${tr('commands.upgrade.cliAhead', { current: plain(CLI_VERSION) })}`
+            : `· ${tr('commands.upgrade.cliUnknown', { current: plain(CLI_VERSION) })}`
+    out.write(`${cliLine}\n`)
+    if (cliUpdate.status === 'outdated' && !isDevCliRuntime()) {
+      out.write(
+        `  ${tr('commands.upgrade.cliUpgradeCmd', {
+          cmd: cliUpgradeHintCommand(cliUpdate.channel),
+        })}\n`,
+      )
+    }
+
+    let anyActionable = cliUpdate.status === 'outdated'
+    let needsCliHint = false
+    if (!scanned.length) {
+      out.write(`  ${tr('commands.upgrade.noTargets')}\n`)
+    } else {
+      for (const row of scanned) {
+        const upd: PluginUpdateComparison | undefined = row.pluginUpdate
+        const hasLegacy = Boolean(
+          row.legacyPlugin?.legacySource ||
+          row.legacyPlugin?.outdatedPlugin ||
+          row.legacyPlugin?.staleToolCache,
+        )
+        const parts: string[] = []
+        if (upd?.status === 'outdated' && upd.installed && upd.target) {
+          parts.push(
+            tr('commands.upgrade.itemOutdated', {
+              installed: plain(upd.installed),
+              target: plain(upd.target),
+            }),
+          )
+          anyActionable = true
+          if (upd.requiresCliUpgrade) needsCliHint = true
+        } else if (upd?.status === 'up-to-date' && upd.installed) {
+          parts.push(tr('commands.upgrade.itemUpToDate', { installed: plain(upd.installed) }))
+        } else if (upd?.status === 'ahead' && upd.installed) {
+          parts.push(tr('commands.upgrade.itemAhead', { installed: plain(upd.installed) }))
+        } else if (row.installedVersion) {
+          parts.push(`v${plain(row.installedVersion)}`)
+        } else if (row.plugin === false) {
+          parts.push(tr('commands.upgrade.itemNotInstalled'))
+          anyActionable = true
+        } else {
+          parts.push(tr('commands.upgrade.itemUnknown'))
+        }
+        if (hasLegacy) {
+          parts.push(tr('commands.upgrade.itemLegacy'))
+          anyActionable = true
+        }
+        if (row.hasConfigDrift) {
+          parts.push(tr('commands.upgrade.itemDrift'))
+          anyActionable = true
+        }
+        const icon =
+          upd?.status === 'outdated' || hasLegacy || row.hasConfigDrift || row.plugin === false
+            ? '!'
+            : upd?.status === 'up-to-date' || upd?.status === 'ahead'
+              ? '✓'
+              : '·'
+        out.write(`${icon} [${row.name}] ${parts.join(' · ')}\n`)
+      }
+    }
+    if (needsCliHint && cliUpdate.status !== 'outdated' && !isDevCliRuntime()) {
+      out.write(
+        `  ${tr('commands.upgrade.cliUpgradeCmd', {
+          cmd: cliUpgradeHintCommand(cliUpdate.channel),
+        })}\n`,
+      )
+    }
+    if (checkRes.ok && !anyActionable) {
+      out.write(`✓ ${tr('commands.upgrade.allUpToDate')}\n`)
+    }
+    return checkRes.ok ? 0 : 1
+  }
+
+  let targets = opts.all ? Object.keys(PLATFORMS) : opts.platforms
   if (!targets.length) {
     targets = []
     for (const id of Object.keys(PLATFORMS)) {
@@ -432,15 +945,81 @@ export async function upgradeCommand(
     return 0
   }
 
+  const cache = await readUpdateCache(env).catch(() => null)
+  const cliUpdate = cache
+    ? compareCliUpdate(CLI_VERSION, { latest: cache.latest, edge: cache.edge })
+    : null
+  let needsCliHint = cliUpdate?.status === 'outdated'
   let failed = false
+
   for (const id of targets) {
-    const res = await installFn(id, { env, cwd, upgrade: true })
+    const platform = PLATFORMS[id]
+    const cfg = await platform.readConfig?.(env).catch(() => null)
+    const legacy = await detectLegacyPlugin(id, { env, cwd }).catch(() => null)
+
+    if (opts.dryRun) {
+      const steps: string[] = []
+      if (opts.syncConfig && cfg && platform.setup) {
+        steps.push(tr('commands.upgrade.dryRunSyncConfig'))
+      }
+      if (legacy?.legacySource) {
+        steps.push(tr('commands.upgrade.dryRunRemoveLegacy'))
+      }
+      steps.push(tr('commands.upgrade.dryRunPlugin'))
+      if (cfg) steps.push(tr('commands.upgrade.dryRunMcp'))
+      out.write(`[${platform.name}] ${steps.join(' → ')}\n`)
+      continue
+    }
+
+    if (opts.syncConfig && cfg && platform.setup) {
+      try {
+        await platform.setup(
+          { serverUrl: cfg.url, dryRun: false, undo: false, check: false, requireTarget: true },
+          {
+            env,
+            out: { write: () => true },
+            cwd,
+            readKey: async () => cfg.key,
+            plain,
+            login: null,
+            hints: false,
+          },
+        )
+      } catch (err) {
+        if (err instanceof KiokuFailure) {
+          out.write(
+            `  ! [${platform.name}] ${tr('commands.upgrade.syncConfigWarn', {
+              reason: err.message,
+            })}\n`,
+          )
+        } else {
+          throw err
+        }
+      }
+    }
+
+    let reinstallAfterLegacy = false
+    if (legacy?.legacySource) {
+      const removed = await removeLegacySource(id, legacy, { env, cwd }).catch(() => null)
+      if (removed?.removed) {
+        reinstallAfterLegacy = true
+        for (const note of removed.notes) out.write(`  ✓ ${note}\n`)
+      } else if (removed) {
+        for (const note of removed.notes) out.write(`  ! ${note}\n`)
+      }
+    }
+
+    const res = await installFn(id, { env, cwd, upgrade: !reinstallAfterLegacy })
     if (res.status === 'failed') failed = true
-    out.write(`[${PLATFORMS[id].name}] ${res.message}\n`)
+    out.write(`[${platform.name}] ${res.message}\n`)
     if (res.commands?.length && res.status === 'manual') {
       for (const cmd of res.commands) out.write(`  ${cmd}\n`)
     }
-    const cfg = await PLATFORMS[id].readConfig?.(env).catch(() => null)
+    if (cache) {
+      const { row } = await scanLocalPlatform(id, { env, cwd, url: cfg?.url ?? null })
+      const updated = applyUpdateCacheToRow(row, cache)
+      if (updated.pluginUpdate?.requiresCliUpgrade) needsCliHint = true
+    }
     if (cfg) {
       try {
         const tools = await fetchMcpTools(cfg, undefined, locale)
@@ -462,6 +1041,22 @@ export async function upgradeCommand(
         )
       }
     }
+  }
+
+  if (opts.dryRun) {
+    out.write(`${tr('common.clean.dryRunDone')}\n`)
+    return 0
+  }
+  if (needsCliHint && !isDevCliRuntime()) {
+    const cmd = cliUpgradeHintCommand(cliUpdate?.channel)
+    const target = cliUpdate?.target
+    out.write(
+      `! ${
+        target
+          ? tr('commands.upgrade.cliBehindHintWithVer', { target: plain(target), cmd })
+          : tr('commands.upgrade.cliBehindHint', { cmd })
+      }\n`,
+    )
   }
   return failed ? 1 : 0
 }
@@ -550,10 +1145,14 @@ export async function localCommand(
     env = process.env,
     out = process.stdout,
     probeHealth = probeLocalHealth,
+    composeStateFn = composeState,
+    setupDoneFn = setupDone,
   }: {
     env?: Env
     out?: Writer & { isTTY?: boolean }
     probeHealth?: typeof probeLocalHealth
+    composeStateFn?: typeof composeState
+    setupDoneFn?: typeof setupDone
   } = {},
 ): Promise<number> {
   const locale = resolveCliLocale(env)
@@ -563,12 +1162,12 @@ export async function localCommand(
   const theme = createTheme({ stream: out, env })
 
   if (action === 'status') {
-    const state = await composeState(dir, env)
+    const state = await composeStateFn(dir, env)
     const probe = state === 'running' ? await probeHealth(LOCAL_URL, locale) : null
     const olderGen = Boolean(probe && probe.generation !== null && probe.generation < SUPPORTED_API)
     const newerGen = Boolean(probe && probe.generation !== null && probe.generation > SUPPORTED_API)
     const isUp = probe?.state === 'ok' && probe.generation === SUPPORTED_API
-    const inited = isUp ? await setupDone(LOCAL_URL, locale) : false
+    const inited = isUp ? await setupDoneFn(LOCAL_URL, locale) : false
     const healthLine = olderGen
       ? tr('commands.local.statusOlderGen', {
           version: plain(probe?.version) || tr('commands.local.versionUnknown'),
@@ -588,6 +1187,13 @@ export async function localCommand(
         : state === 'stopped'
           ? tr('commands.local.containerStopped')
           : tr('commands.local.containerNone')
+    const buildText = isUp && probe?.version ? formatServerBuild(probe.version, probe.commit) : null
+    const buildDate = isUp ? formatBuiltDate(probe?.builtAt) : null
+    const versionDisplay = buildText
+      ? buildDate
+        ? `${buildText} · ${buildDate}`
+        : buildText
+      : null
     const box = renderBox({
       title: tr('commands.local.boxTitle'),
       theme,
@@ -597,6 +1203,9 @@ export async function localCommand(
             tr('commands.local.fieldDir', { dir: plain(dir) }),
             tr('commands.local.fieldContainer', { state: containerState }),
             tr('commands.local.fieldHealth', { health: healthLine }),
+            ...(versionDisplay
+              ? [tr('commands.local.fieldVersion', { version: versionDisplay })]
+              : []),
             ...(isUp
               ? [
                   tr('commands.local.fieldInit', {

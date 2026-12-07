@@ -99,7 +99,7 @@ describe('opencode / gemini / agy 接入与检查', () => {
 
     const undone = await run(setup, ['opencode', '--undo'])
     expect(undone.code).toBe(0)
-    expect(JSON.parse(readFileSync(join(dir, 'opencode', 'opencode.json'), 'utf8'))).toEqual({})
+    expect(existsSync(join(dir, 'opencode', 'opencode.json'))).toBe(false)
     expect(existsSync(join(dir, 'kioku', 'opencode.json'))).toBe(false)
 
     // 坏配置在 --undo 时也应先报错且不动文件
@@ -349,5 +349,132 @@ describe('opencode / gemini / agy 接入与检查', () => {
       expect((await run(doctor, ['agy'])).text).toContain(item.agyMcp)
       expect((await run(setup, ['agy', '--undo'])).code).toBe(0)
     }
+  })
+
+  it('精确撤销：Gemini 保留原有 save_memory 并清理自定义状态目录；AGY 清理 antigravity-cli 与恢复 plugins.kioku；OpenCode 覆盖 jsonc/项目配置与缓存提示', async () => {
+    // Gemini：原已有 save_memory，--undo 保留；清理 KIOKU_GEMINI_STATE
+    whoFamily = 'gemini'
+    const customState = join(dir, 'custom-gemini-state')
+    mkdirSync(customState, { recursive: true })
+    writeFileSync(join(customState, 'turn.json'), '{}')
+    const gemSettings = join(dir, 'gemini-home', '.gemini', 'settings.json')
+    mkdirSync(join(dir, 'gemini-home', '.gemini'), { recursive: true })
+    writeFileSync(gemSettings, JSON.stringify({ excludeTools: ['save_memory', 'other_tool'] }))
+    const gemEnv = { ...env, KIOKU_GEMINI_STATE: customState }
+    await setup(['gemini', '--server-url', base], {
+      env: gemEnv,
+      cwd: dir,
+      out: { write: () => {} },
+      readKey: async () => KEY,
+      login: null,
+    })
+    await setup(['gemini', '--undo'], {
+      env: gemEnv,
+      cwd: dir,
+      out: { write: () => {} },
+    })
+    expect(JSON.parse(readFileSync(gemSettings, 'utf8'))).toEqual({
+      excludeTools: ['save_memory', 'other_tool'],
+    })
+    expect(existsSync(customState)).toBe(false)
+
+    // AGY：antigravity-cli 旧目录清理，且 ensureAgyPluginEnabled 修改的 plugins.kioku 还原
+    whoFamily = 'agy'
+    const homeRoot = join(dir, 'agy-home-2')
+    const agyEnv = { HOME: homeRoot, USERPROFILE: homeRoot, KIOKU_CONFIG_DIR: join(dir, 'kioku-2') }
+    const agyCfgDir = join(homeRoot, '.gemini', 'config')
+    mkdirSync(agyCfgDir, { recursive: true })
+    writeFileSync(
+      join(agyCfgDir, 'config.json'),
+      JSON.stringify({ plugins: { kioku: { enabled: false } } }),
+    )
+    const legacyCliMcp = join(homeRoot, '.gemini', 'antigravity-cli', 'mcp_config.json')
+    mkdirSync(join(homeRoot, '.gemini', 'antigravity-cli'), { recursive: true })
+    writeFileSync(
+      legacyCliMcp,
+      JSON.stringify({
+        mcpServers: { kioku: { url: 'http://127.0.0.1:9/v1/mcp' }, keep: { url: 'k' } },
+      }),
+    )
+    const { ensureAgyPluginEnabled } = await import('../agy.ts')
+    expect(await ensureAgyPluginEnabled(agyEnv)).toBe(true)
+    expect(JSON.parse(readFileSync(join(agyCfgDir, 'config.json'), 'utf8'))).toEqual({
+      plugins: { kioku: { enabled: true } },
+    })
+    await setup(['agy', '--server-url', base], {
+      env: agyEnv,
+      cwd: dir,
+      out: { write: () => {} },
+      readKey: async () => KEY,
+      login: null,
+    })
+    let agyDryText = ''
+    await setup(['agy', '--undo', '--dry-run'], {
+      env: agyEnv,
+      cwd: dir,
+      out: { write: (c) => (agyDryText += c) },
+    })
+    expect(agyDryText).toContain('plugins.kioku')
+    expect(JSON.parse(readFileSync(join(agyCfgDir, 'config.json'), 'utf8'))).toEqual({
+      plugins: { kioku: { enabled: true } },
+    })
+    await setup(['agy', '--undo'], {
+      env: agyEnv,
+      cwd: dir,
+      out: { write: () => {} },
+    })
+    expect(JSON.parse(readFileSync(join(agyCfgDir, 'config.json'), 'utf8'))).toEqual({
+      plugins: { kioku: { enabled: false } },
+    })
+    expect(JSON.parse(readFileSync(legacyCliMcp, 'utf8'))).toEqual({
+      mcpServers: { keep: { url: 'k' } },
+    })
+    expect(existsSync(join(agyCfgDir, 'mcp_config.json'))).toBe(false)
+
+    // OpenCode：用户 jsonc、项目 opencode.json 与缓存目录残留提示
+    whoFamily = 'opencode'
+    const ocDir = join(dir, 'oc-jsonc-cfg')
+    const ocWork = join(dir, 'oc-jsonc-work')
+    const ocCacheRoot = join(dir, 'oc-cache')
+    const ocCachePkg = join(
+      ocCacheRoot,
+      'opencode',
+      'node_modules',
+      '@kioku-memory',
+      'plugin-opencode',
+    )
+    mkdirSync(ocDir, { recursive: true })
+    mkdirSync(ocWork, { recursive: true })
+    mkdirSync(ocCachePkg, { recursive: true })
+    writeFileSync(
+      join(ocDir, 'opencode.jsonc'),
+      '{\n  // comment\n  "plugin": ["@kioku-memory/plugin-opencode", "other-plugin",],\n}\n',
+    )
+    writeFileSync(
+      join(ocWork, 'opencode.json'),
+      JSON.stringify({ plugin: ['@kioku-memory/plugin-opencode'] }),
+    )
+    const ocEnv = {
+      ...env,
+      OPENCODE_CONFIG_DIR: ocDir,
+      XDG_CACHE_HOME: ocCacheRoot,
+    }
+    expect(await PLATFORMS.opencode.status({ env: ocEnv, cwd: ocWork })).toEqual({
+      plugin: true,
+      memory: 'none',
+    })
+    let ocUndoText = ''
+    expect(
+      await setup(['opencode', '--undo'], {
+        env: ocEnv,
+        cwd: ocWork,
+        out: { write: (c) => (ocUndoText += c) },
+      }),
+    ).toBe(0)
+    expect(JSON.parse(readFileSync(join(ocDir, 'opencode.jsonc'), 'utf8'))).toEqual({
+      plugin: ['other-plugin'],
+    })
+    expect(JSON.parse(readFileSync(join(ocWork, 'opencode.json'), 'utf8'))).toEqual({})
+    expect(ocUndoText).toContain(ocCachePkg)
   })
 })
