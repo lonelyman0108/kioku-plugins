@@ -9,7 +9,7 @@ Update this document in the same PR whenever repository or platform settings cha
 | Hosting | GitHub, public; license in `LICENSE` |
 | Merge strategy | Squash-only, defaulting commit title to PR title and body to PR description; delete branch automatically on merge |
 | Auto-merge | Enabled (`scripts/pr.sh` runs `gh pr merge --auto`) |
-| Actions token permissions | Read-only by default; `release.yml` explicitly declares `contents: write` and `id-token: write` (for npm OIDC Trusted Publishing); `edge.yml` separates `publish` (`id-token: write`) and `release` (`contents: write`) jobs |
+| Actions token permissions | Read-only by default; `release.yml` explicitly declares `contents: write` and `id-token: write` (for npm OIDC Trusted Publishing) |
 | Commit email | GitHub noreply address (configured in local `git config user.email`) with "Keep my email addresses private" enabled |
 
 One-time merge configuration:
@@ -61,7 +61,6 @@ JSON
 | `ci.yml` | `windows-2025` | `test-windows`: runs JS test suites on Windows (non-required) |
 | `e2e.yml` | `ubuntu-24.04`, `windows-2025` | Installs real platforms for end-to-end checks (non-required); runs on plugin/core/e2e PRs, Mondays, and manual dispatch |
 | `release.yml` | `ubuntu-24.04` | Triggered on `v*` tag push; publishes npm packages via OIDC (`scripts/ci/publish-npm.sh`) and creates the GitHub Release (`scripts/ci/release-page.sh`) |
-| `edge.yml` | `ubuntu-24.04` | Triggered after `main` CI passes (or on manual dispatch): `publish` (`id-token: write`) publishes the npm `edge` dist-tag via OIDC, then `release` (`contents: write`) runs `scripts/ci/edge-release.sh` to update the rolling `edge` Pre-release and `refs/tags/edge` |
 
 ## Local Credentials
 
@@ -73,8 +72,8 @@ JSON
 
 | Target | Location | Notes |
 |---|---|---|
-| npm Registry (`@kioku-memory`) | `@kioku-memory/cli`, `@kioku-memory/openclaw`, `@kioku-memory/plugin-opencode` | Published via OIDC Trusted Publishing (`latest` from `release.yml`, `edge` from `edge.yml`) |
-| GitHub Releases | `https://github.com/lonelyman0108/kioku-plugins/releases` | Versioned releases from `release.yml` (`v*` tags) and rolling `edge` Pre-release from `edge.yml` (`refs/tags/edge`) |
+| npm Registry (`@kioku-memory`) | `@kioku-memory/cli`, `@kioku-memory/openclaw`, `@kioku-memory/plugin-opencode` | Published via OIDC Trusted Publishing (`latest` from `release.yml`) |
+| GitHub Releases | `https://github.com/lonelyman0108/kioku-plugins/releases` | Versioned releases from `release.yml` (`v*` tags) |
 | Repository-installed plugins | This repository's `main` branch | Claude Code, Codex, Gemini CLI, Antigravity, pi, Hermes, DeepSeek Harness, and ZCode plugins install directly from GitHub |
 
 ## External Dependency Expirations
@@ -99,13 +98,13 @@ No rebuild drills recorded yet. After running a recovery or repository rebuild d
 | Packages | `@kioku-memory/cli` (`packages/cli`), `@kioku-memory/openclaw` (`plugins/openclaw`), `@kioku-memory/plugin-opencode` (`plugins/opencode`) |
 | Authentication | Trusted Publishing (OIDC); no npm token and no corresponding repository secret |
 
-Configure two GitHub Actions Trusted Publishers under **Settings › Trusted Publisher** on npmjs.com for each package (one for stable releases via `release.yml`, and one for main-branch previews via `edge.yml`):
+Configure a GitHub Actions Trusted Publisher under **Settings › Trusted Publisher** on npmjs.com for each package:
 
 | Field | Value |
 |---|---|
 | Organization or user | Owner of this repository |
 | Repository | Name of this repository |
-| Workflow filename | `release.yml` (first publisher), `edge.yml` (second publisher) |
+| Workflow filename | `release.yml` |
 | Environment name | Leave blank |
 | Allowed actions | Enable `npm publish` (leaving only the default `npm stage publish` prevents the workflow from publishing) |
 
@@ -116,4 +115,4 @@ node scripts/sync-core.mjs --check
 cd <package-dir> && npm publish --access public
 ```
 
-After Trusted Publishing is configured, `release.yml` publishes stable releases (`latest`) and `edge.yml` publishes `edge` previews whenever `main` CI succeeds. Trusted Publishing requires npm 11.5.1+ and Node.js 22.14+ on GitHub-hosted runners; `scripts/ci/publish-npm.sh` installs a pinned npm version when the runner's bundled npm is older.
+After Trusted Publishing is configured, `release.yml` publishes stable releases (`latest`) on `v*` tag pushes. Trusted Publishing requires npm 11.5.1+ and Node.js 22.14+ on GitHub-hosted runners; `scripts/ci/publish-npm.sh` installs a pinned npm version when the runner's bundled npm is older.

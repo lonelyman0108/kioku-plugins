@@ -17,7 +17,7 @@
 | `docs/adr/NNNN-<slug>.md` | 简体中文 | 长期架构决策的背景、取舍与状态（生效 / 已被取代）；历史决策正文保持不可变（模板见 [docs/adr/0000-template.md](adr/0000-template.md)） | 实时更新的逐命令参考与平台安装手册 |
 | `docs/plans/YYYY-MM-DD-<slug>.md` | 简体中文 | 单一主题进行中的分阶段任务、临时决策摘要、手动步骤与验证记录（模板见 [docs/plans/template.md](plans/template.md)） | 长期架构规范、已完成后的常驻文档 |
 | `docs/archive/`（含 [docs/archive/README.md](archive/README.md)） | 简体中文 | 已完成或已被取代的历史计划快照，仅供回溯上下文 | **绝不作为现行系统事实源** |
-| [CONTRIBUTING.md](../CONTRIBUTING.md) | 简体中文 | 人类贡献者的分支策略、提交与 PR 标题规范、门禁清单、受管文件机制与正式/Edge 发版流程 | 平台适配避坑清单、各插件使用手册 |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | 简体中文 | 人类贡献者的分支策略、提交与 PR 标题规范、门禁清单、受管文件机制与正式发版流程 | 平台适配避坑清单、各插件使用手册 |
 | [AGENTS.md](../AGENTS.md)（`CLAUDE.md` 仅单行引用） | 简体中文 | Agent 协作必需的约束、禁区、目录约定、多语言与跨系统/各平台已知代码陷阱（控制在 300 行内） | 一次性进度（归 `docs/plans/`）、需求/阶段/工单等流程编号 |
 | [CHANGELOG.md](../CHANGELOG.md) | 简体中文 | 按版本汇总的用户可见变更，供发版流程生成 GitHub Release 说明 | 开发中细碎提交记录 |
 
