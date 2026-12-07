@@ -1515,30 +1515,47 @@ export function fitPriorityKeycaps(
   return hasOverflow ? ` ${body}  ${overflowToken}` : ` ${body}`
 }
 
-function primaryEnterLabel(
+interface PrimaryEnterHint {
+  label: string
+  opensMenu: boolean
+}
+
+function primaryEnterHint(
   state: TuiState,
   row: PlatformRow | null,
   ready: boolean,
   locale: Locale,
-): string {
+): PrimaryEnterHint | null {
   const tr = tFor(locale)
-  if (!state.url && !state.server) return tr('tui.key.configureServer')
-  if (!row) return tr('tui.key.menu')
+  if (!state.url && !state.server) return { label: tr('tui.key.configureServer'), opensMenu: false }
+  if (!row) return null
   if (ready) {
-    if (row.connection === 'invalid') return tr('tui.key.reauth')
-    if (row.connection === 'broken') return tr('tui.key.repair')
-    if (hasRemovableRealConflict(row)) return tr('tui.key.clean')
-    if (hasLegacyFindings(row)) return tr('tui.key.migrate')
-    if (row.pluginUpdate?.status === 'outdated') return tr('tui.key.updatePlugin')
-    if ((row.connection !== 'ok' || row.otherServer) && PLATFORMS[row.id]?.setup) {
-      return tr('tui.key.connect')
+    if (row.connection === 'invalid') return { label: tr('tui.key.reauth'), opensMenu: false }
+    if (row.connection === 'broken') {
+      return PLATFORMS[row.id]?.setup
+        ? { label: tr('tui.key.repair'), opensMenu: false }
+        : { label: tr('tui.key.actions'), opensMenu: true }
     }
-    if (row.connection === 'ok' && row.plugin === false) return tr('tui.key.installPlugin')
-    if (row.connection === 'ok' && row.hasConfigDrift) return tr('tui.key.syncConfig')
-  } else if (hasRemovableRealConflict(row)) {
-    return tr('tui.key.clean')
+    if (hasRemovableRealConflict(row)) return { label: tr('tui.key.clean'), opensMenu: false }
+    if (hasLegacyFindings(row)) return { label: tr('tui.key.migrate'), opensMenu: false }
+    if (row.pluginUpdate?.status === 'outdated') {
+      return { label: tr('tui.key.updatePlugin'), opensMenu: false }
+    }
+    if (row.connection !== 'ok' || row.otherServer) {
+      return PLATFORMS[row.id]?.setup
+        ? { label: tr('tui.key.connect'), opensMenu: false }
+        : { label: tr('tui.key.actions'), opensMenu: true }
+    }
+    if (row.connection === 'ok' && row.plugin === false) {
+      return { label: tr('tui.key.installPlugin'), opensMenu: false }
+    }
+    if (row.connection === 'ok' && row.hasConfigDrift) {
+      return { label: tr('tui.key.syncConfig'), opensMenu: false }
+    }
+    return { label: tr('tui.key.actions'), opensMenu: true }
   }
-  return tr('tui.key.menu')
+  if (hasRemovableRealConflict(row)) return { label: tr('tui.key.clean'), opensMenu: false }
+  return null
 }
 
 function compactKeyOnly(key: string, theme: CliTheme): string {
@@ -1578,6 +1595,7 @@ function renderBottomBar(
   const { visible } = visiblePlatformRows(state)
   const unconfigured = !state.url && !state.server
 
+  const enterHint = unconfigured ? null : primaryEnterHint(state, row, ready, locale)
   const items: PriorityKeycapItem[] = state.multiSelect
     ? [
         { text: theme.keycap('↑↓', tr('tui.key.select')), priority: 5 },
@@ -1596,14 +1614,18 @@ function renderBottomBar(
         ]
       : [
           { text: theme.keycap('↑↓', tr('tui.key.select')), priority: 6 },
-          {
-            text: theme.keycap('Enter', primaryEnterLabel(state, row, ready, locale)),
-            priority: 1,
-          },
+          ...(enterHint ? [{ text: theme.keycap('Enter', enterHint.label), priority: 1 }] : []),
           ...(visible.length > 0
             ? [{ text: theme.keycap('Space', tr('tui.key.multiSelect')), priority: 3 }]
             : []),
-          { text: theme.keycap('m', tr('tui.key.menu')), priority: 2 },
+          ...(!enterHint?.opensMenu
+            ? [
+                {
+                  text: theme.keycap('m', tr(enterHint ? 'tui.key.menu' : 'tui.key.actions')),
+                  priority: enterHint ? 2 : 1,
+                },
+              ]
+            : []),
           { text: theme.keycap('U', tr('tui.key.checkUpdate')), priority: 4 },
           { text: theme.keycap('s', tr('tui.key.server')), priority: 5 },
         ]

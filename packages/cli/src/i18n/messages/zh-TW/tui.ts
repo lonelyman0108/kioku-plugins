@@ -421,7 +421,7 @@ export const tuiMessages = {
   'tui.guidance.noExecutableWarn':
     '未在本機找到可執行程式：若透過編輯器擴充功能使用可忽略；若用戶端已解除安裝，可按 m 開啟操作選單解除安裝設定。',
 
-  'tui.key.select': '選擇',
+  'tui.key.select': '移動',
   'tui.key.configureServer': '設定服務',
   'tui.key.startLocal': '本機啟動',
   'tui.key.migrate': '升級舊版',
@@ -436,6 +436,7 @@ export const tuiMessages = {
   'tui.key.selectAll': '全選',
   'tui.key.batchMenu': '批次操作',
   'tui.key.exitMulti': '離開多選',
+  'tui.key.actions': '操作',
   'tui.key.menu': '更多',
   'tui.key.checkUpdate': '檢查更新',
   'tui.key.batch': '批次',

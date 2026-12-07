@@ -2279,6 +2279,34 @@ describe('runTui 交互工作台状态流', () => {
       expect(rendered).toContain('部分客户端卸载未完成')
     })
 
+    // 正常健康态（claude-code）：Enter 直接打开操作菜单，底栏去重隐藏 m 键帽
+    const plainTheme = createTheme({ color: false })
+    const healthyFooter = stripAnsi(renderTuiFrame(makeState(), 120, 28, plainTheme).at(-1) ?? '')
+    expect(healthyFooter).toContain('[↑↓] 移动')
+    expect(healthyFooter).toContain('[Enter] 操作')
+    expect(healthyFooter).not.toContain('[m]')
+
+    // 有具体主动作（pi 密钥失效）：保留 Enter 主动作与 [m] 更多
+    const actionFooter = stripAnsi(
+      renderTuiFrame(makeState({ selectedId: 'pi' }), 120, 28, plainTheme).at(-1) ?? '',
+    )
+    expect(actionFooter).toContain('[Enter] 重新授权')
+    expect(actionFooter).toContain('[m] 更多')
+
+    // 服务未就绪且无冲突：不显示无效 Enter，m 键帽显示为 [m] 操作
+    const offlineState = makeState({
+      server: {
+        url: 'https://kioku.example.com',
+        reachable: false,
+        version: null,
+        problem: 'offline',
+        needsSetup: false,
+      },
+    })
+    const offlineFooter = stripAnsi(renderTuiFrame(offlineState, 120, 28, plainTheme).at(-1) ?? '')
+    expect(offlineFooter).not.toContain('[Enter]')
+    expect(offlineFooter).toContain('[m] 操作')
+
     // 关闭批量报告弹窗后退出
     ttyIn.emit('keypress', '\x1b', { name: 'escape' })
     expect(await quitWhenIdle(ttyIn, done)).toBe(0)

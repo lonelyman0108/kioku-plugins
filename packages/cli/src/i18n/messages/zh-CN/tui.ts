@@ -418,7 +418,7 @@ export const tuiMessages = {
   'tui.guidance.noExecutableWarn':
     '未在本机找到可执行程序：若通过编辑器扩展使用可忽略；若客户端已卸载，可按 m 打开操作菜单卸载配置。',
 
-  'tui.key.select': '选择',
+  'tui.key.select': '移动',
   'tui.key.configureServer': '配置服务',
   'tui.key.startLocal': '本机启动',
   'tui.key.migrate': '升级旧版',
@@ -433,6 +433,7 @@ export const tuiMessages = {
   'tui.key.selectAll': '全选',
   'tui.key.batchMenu': '批量操作',
   'tui.key.exitMulti': '退出多选',
+  'tui.key.actions': '操作',
   'tui.key.menu': '更多',
   'tui.key.checkUpdate': '检查更新',
   'tui.key.batch': '批量',

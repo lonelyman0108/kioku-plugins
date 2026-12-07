@@ -451,6 +451,7 @@ export const tuiMessages = {
   'tui.key.selectAll': 'All',
   'tui.key.batchMenu': 'Batch',
   'tui.key.exitMulti': 'Done',
+  'tui.key.actions': 'Actions',
   'tui.key.menu': 'More',
   'tui.key.checkUpdate': 'Updates',
   'tui.key.batch': 'Batch',
