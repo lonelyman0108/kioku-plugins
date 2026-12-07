@@ -554,7 +554,7 @@ describe('runTui 交互工作台状态流', () => {
     })
     expect(setupCalls).toContainEqual(['agy', '--undo', '--dry-run'])
     expect(setupCalls).toContainEqual(['agy', '--undo'])
-    expect(stripAnsi(writes.join(''))).toContain('/settings/keys')
+    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('/settings/keys'))
 
     expect(await quitWhenIdle(ttyIn, done)).toBe(0)
   })
