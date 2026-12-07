@@ -2,6 +2,38 @@
 
 ## [未发布]
 
+## [1.1.1] - 2026-12-07
+
+Aligned with Kioku server `v1.1.1` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.1.1`; all repository-installed platform plugins and manifests are synced at `1.1.1` on `main`.
+
+### Features
+
+- **Complete Agent Uninstall & Previous-Value Config Restore**: Added `kioku uninstall <platform...|--all>` (with `--keep-plugin`, `--keep-config`, `--dry-run`, `-y`) to uninstall plugins via native platform CLIs across all 10 platforms before undoing config (also resolving OpenClaw gateway restarts and safe JSON cleanup for desktop-only OpenClaw/ZCode installs, while keeping Hermes `config.yaml` read-only). Extended `kioku disconnect` to support multiple platforms, `--all`, and `--purge`. Added lightweight `~/.config/kioku/setup-state.json` (`0600`, no plaintext secrets) to record `existedBefore` and prior toggle values (including Codex `features.memories`, Claude Code `autoMemoryEnabled`, Gemini `save_memory`, Antigravity `plugins.kioku.enabled`, OpenClaw memory slot & `allowConversationAccess`, and Hermes provider toggles) so uninstall accurately restores Kioku-managed fields and removes newly created empty files without overwriting subsequent user edits (#64).
+- **Multi-Platform Conflict Cleanup**: Extended `kioku clean` to accept multiple platforms and `--all`, unifying external memory tool conflicts, legacy Kioku leftovers, and duplicate self-shadowing `mcp.kioku` entries (`--no-legacy` to opt out), while printing actionable manual steps for warning-only items (#64).
+- **Server Build Display & Plugin Update Checks**: Parsed optional `commit` and `builtAt` from `GET /v1/health` and displayed formatted build versions (`vX.Y.Z (short7)` / `edge (short7)`) across the TUI header, detail pane, `kioku status`, `kioku doctor`, and `kioku local status`. Added lightweight `@kioku-memory/cli` npm `dist-tags` update checks (`12h` success / `1h` failure cache in `update-check.json`, skipped in non-interactive/`--json`/CI/`KIOKU_NO_UPDATE_CHECK` runs), manual force-check (`U` in TUI, `kioku upgrade --check`, `kioku status --check-update`), automatic config sync during `kioku upgrade` (`--no-sync-config` to skip), and zero-subprocess installed-version detection across all 10 platforms (#64).
+- **TUI Overhaul & Responsive Layout**: Added in-place left-rail checkbox multiselect (`Space` / `a`) with single-line summary preview and batch action menu (`Enter`); consolidated left-rail status badges into 7 clear states including `↑ Update` and `! Conflict`; tightened footer shortcuts to priority-filtered verb phrases with `…` overflow; deduplicated `Enter` and `m` on healthy rows (`[Enter] Actions`, keeping `m` active) and omitted inactive `Enter` hints while offline; added unified context menu (`m`) and 3-item copy menu (`c` / `y`, using `<KIOKU_API_KEY>` redacted placeholders); and aligned all remaining plugin manifests with `scripts/bump-version.sh` (#64).
+
+### Bug Fixes
+
+- **Safer Destructive Prompts & Window-Size Rendering**: Changed `danger: true` confirmation modals to default to Cancel with scrollable previews; removed bare `u` single-key uninstall; fixed `onResize` scroll clamping, off-by-one `multiselect` viewport height, and short-terminal modal button clipping across `48×12` to `160×48` in all three locales (#64).
+- **Cleanup, Semver & Adapter Edge Cases**: Fixed `compareSemver` dropping `-edge` prerelease suffixes; resolved Gemini/ZCode managed-bundle cleanup deadlocks; prevented uninstalling shared third-party plugin marketplaces and removing all handwritten Claude Code MCP configs when no plugin is active; fixed Codex inline TOML `{}` counting, `dsh` removing only the first managed block, OpenClaw `plugins.installs` and explicit `false` preservation, Claude Code corrupt profile deletion and skipped-backup messaging, Antigravity `antigravity-cli` legacy path cleanup, OpenCode `.jsonc` version reading and project config handling, and ZCode desktop `v2/config.json` recognition (#64).
+
+---
+
+与 Kioku 服务端 `v1.1.1`（`api: 3`）同步对齐。`@kioku-memory/cli`、`@kioku-memory/openclaw` 与 `@kioku-memory/plugin-opencode` 一并发布至 `1.1.1`，全部 10 个平台插件清单与源码已随主干同步至 `1.1.1`。
+
+### 新功能
+
+- **完整卸载 Agent 配置与精准前值恢复**：新增 `kioku uninstall <平台…|--all>`（支持 `--keep-plugin`、`--keep-config`、`--dry-run`、`-y`），覆盖全部 10 个平台，先卸载插件再撤回配置（含 OpenClaw 网关重启、纯桌面端 OpenClaw/ZCode 安全改写 JSON，Hermes `config.yaml` 保持只读提示）；扩展 `kioku disconnect` 支持多平台、`--all` 与 `--purge`；新增轻量 `~/.config/kioku/setup-state.json`（`0600`、零明文密钥）记录 `existedBefore` 与接入前开关值（含 Codex `features.memories`、Claude Code `autoMemoryEnabled`、Gemini `save_memory`、Antigravity `plugins.kioku.enabled`、OpenClaw 记忆槽位与 `allowConversationAccess`、Hermes provider 开关），卸载时精准还原 Kioku 托管字段并回收新建空文件，不覆盖用户后续改动（#64）。
+- **多平台一键清空冲突**：扩展 `kioku clean` 支持多平台与 `--all`，统一纳入外部记忆工具冲突、旧版 Kioku 遗留与自身重复遮蔽 `mcp.kioku`（`--no-legacy` 可关）；仅含告警型冲突时输出明确手工处理步骤（#64）。
+- **服务端构建版本展示与插件更新检测**：解析 `GET /v1/health` 可选 `commit` 与 `builtAt`，在 TUI 顶栏（窄屏保版本截 host）、右侧详情、`kioku status`、`kioku doctor` 与 `kioku local status` 展示 `vX.Y.Z (short7)` / `edge (short7)` 与构建日期；新增基于 `@kioku-memory/cli` npm `dist-tags` 的轻量更新检测（`update-check.json` 12h 成功 / 1h 失败退避缓存，非交互/`--json`/CI/`KIOKU_NO_UPDATE_CHECK` 不自动联网）、手动强刷（TUI `U`、`kioku upgrade --check`、`kioku status --check-update`）、`kioku upgrade` 默认幂等同步托管配置（`--no-sync-config` 可跳过）及 10 平台纯文件零子进程已装版本读取（#64）。
+- **TUI 交互重构与两档响应适配**：左侧列表支持 `Space` / `a` 原位 `[ ]`/`[x]` 复选框多选与右栏首行单行汇总及批量操作菜单；状态徽标收敛为 7 档并补齐 `↑ 可更新` 与 `! 有冲突`；底栏精简为优先级筛选动词短语并附 `…` 溢出提示，正常健康态自动去重 `m` 键帽（显示 `[Enter] 操作`、`m` 仍可用），离线无主动作时不误显 `Enter`，中文导航键帽统一为「移动」；新增上下文操作菜单（`m`）与 3 项复制菜单（`c` / `y`，配置片段一律使用 `<KIOKU_API_KEY>` 脱敏占位）；扩展 `scripts/bump-version.sh` 统一管理全部 14 份清单与 `uv.lock`（#64）。
+
+### 问题修复
+
+- **高危确认防误触与窗口缩放修复**：将 `danger: true` 确认弹窗改为默认选中「取消」并支持滚动预览；移除易误触的裸 `u` 单键卸载；修复 `onResize` 滚动钳制、`multiselect` 视窗高度差 1 行与矮屏弹窗裁切按钮，覆盖 `48×12` 至 `160×48` 7 档三语渲染验收（#64）。
+- **清理、版本比较与适配器边角修复**：修复 `compareSemver` 丢弃 `-edge` 预发布后缀的问题；解除 Gemini/ZCode 托管插件包死锁残留；避免误删共享第三方插件市场及无插件时误删全部手写 Claude Code MCP；修复 Codex 行内表 `{}` 计数、`dsh` 仅删首段托管块、OpenClaw `plugins.installs` 清理与显式 `false` 保留、Claude Code 损坏配置跳过删除与备份跳过误报、Antigravity `antigravity-cli` 旧路径清理、OpenCode `.jsonc` 版本读取与项目配置处理，以及 ZCode 桌面端 `v2/config.json` 识别（#64）。
+
 ## [1.1.0] - 2026-12-04
 
 Aligned with Kioku server `v1.1.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.1.0`; all repository-installed plugins are synced on `main`.

@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { parseStatusArgs, statusCommand } from '../commands/status.ts'
 import { UsageError, writeProfile } from '../core.ts'
 import type { Env } from '../types.ts'
+import { CLI_VERSION } from '../version.ts'
 
 const KEY = 'kioku_status_test_key'
 
@@ -270,7 +271,7 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
           source: 'network',
           registry: 'https://registry.npmjs.org',
           checkedAt: '2026-12-07T06:30:00.000Z',
-          latest: '1.1.0',
+          latest: CLI_VERSION,
           edge: null,
         }),
       }),
@@ -284,7 +285,7 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
     expect(parsed.server.commit).toBe('f740dd9deadbeef')
     expect(parsed.server.builtAt).toBe('2026-12-07T06:30:00.000Z')
     expect(parsed.updateCheck?.ok).toBe(true)
-    expect(parsed.updateCheck?.latest).toBe('1.1.0')
+    expect(parsed.updateCheck?.latest).toBe(CLI_VERSION)
     expect(parsed.cliUpdate?.status).toBe('up-to-date')
   })
 })

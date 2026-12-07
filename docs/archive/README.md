@@ -14,9 +14,10 @@
 
 ## 已归档计划（按时间顺序）
 
-已完成并合入主干的历史开发计划（共 2 份）：
+已完成并合入主干的历史开发计划（共 3 份）：
 
 | 文件 | 标题 | 状态 | 范围与合入说明 |
 |---|---|---|---|
 | [2026-11-11-multi-platform-plugins.md](plans/2026-11-11-multi-platform-plugins.md) | 多平台插件 计划 | 已完成 | 多平台插件接入、共用核心、浏览器授权与本地记忆迁移（后续已进一步演进为 10 平台与单人扁平架构） |
 | [2026-11-17-conflict-memory-tools-cleanup.md](plans/2026-11-17-conflict-memory-tools-cleanup.md) | 清理冲突记忆工具 计划 | 已完成 | `kioku clean` 与 9 平台 Lore / 常见记忆 MCP 冲突探测与安全卸载 |
+| [2026-12-07-cli-lifecycle-updates-tui.md](plans/2026-12-07-cli-lifecycle-updates-tui.md) | CLI 配置生命周期、版本更新与 TUI 交互改造计划 | 已完成 | `kioku uninstall`、多平台 `clean`、`setup-state.json` 精准前值恢复、`/v1/health` 构建版本展示（联动 `kioku#286`）、npm `dist-tags` 更新检测与 TUI 原位多选/底栏重构（`#64`，随 `v1.1.1` 归档） |
