@@ -1,7 +1,6 @@
 // 检测本机遗留的旧版 Kioku 插件、旧插件市场来源与旧版 MCP 工具清单缓存，并提供清理动作。
 // 只在迁移与诊断时调用：不主动修改与 Kioku 无关的插件或配置
 
-import { readFileSync } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -24,13 +23,8 @@ import { openclawHome } from './openclaw.ts'
 import { OPENCODE_PLUGIN, opencodeHome } from './opencode.ts'
 import { piHome } from './pi.ts'
 import type { Env } from './types.ts'
+import { CLI_VERSION, compareSemver } from './version.ts'
 import { zcodePluginActive } from './zcode.ts'
-
-const CLI_VERSION = (
-  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-    version: string
-  }
-).version
 
 const LEGACY_TOOL_NAMES = new Set([
   'kioku_list',
@@ -69,24 +63,6 @@ async function readJsonOrNull(file: string): Promise<unknown> {
   } catch {
     return null
   }
-}
-
-function compareSemver(a: string, b: string): number {
-  const pa = a
-    .replace(/^v/i, '')
-    .split(/[-+]/)[0]
-    .split('.')
-    .map((n) => Number.parseInt(n, 10) || 0)
-  const pb = b
-    .replace(/^v/i, '')
-    .split(/[-+]/)[0]
-    .split('.')
-    .map((n) => Number.parseInt(n, 10) || 0)
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
-  }
-  return 0
 }
 
 function pointsToOldKiokuRepo(value: unknown): boolean {
@@ -144,7 +120,9 @@ async function isLegacyNpmPluginDir(dir: string): Promise<boolean> {
   const lifecycle = await readTextOrNull(join(dir, 'lib', 'lifecycle.mjs'))
   if (lifecycle !== null) return !lifecycle.includes('deviceKeyOf')
   const pkgJson = (await readJsonOrNull(join(dir, 'package.json'))) as { version?: unknown } | null
-  return typeof pkgJson?.version === 'string' && compareSemver(pkgJson.version, '0.5.1') < 0
+  if (typeof pkgJson?.version !== 'string') return false
+  const cmp = compareSemver(pkgJson.version, '0.5.0')
+  return cmp !== null && cmp <= 0
 }
 
 async function detectOpencodeLegacy(
@@ -400,7 +378,7 @@ export async function detectLegacyPlugin(
       } else if (
         managed &&
         typeof marker?.version === 'string' &&
-        compareSemver(marker.version, CLI_VERSION) < 0
+        (compareSemver(marker.version, CLI_VERSION) ?? 0) < 0
       ) {
         outdatedPlugin = tr('common.legacy.agyVersionOutdated', { version: plain(marker.version) })
       }
@@ -434,7 +412,7 @@ export async function detectLegacyPlugin(
       if (
         marker?.managedBy === '@kioku-memory/cli' &&
         typeof marker.version === 'string' &&
-        compareSemver(marker.version, CLI_VERSION) < 0
+        (compareSemver(marker.version, CLI_VERSION) ?? 0) < 0
       ) {
         outdatedPlugin = tr('common.legacy.zcodeVersionOutdated', {
           version: plain(marker.version),

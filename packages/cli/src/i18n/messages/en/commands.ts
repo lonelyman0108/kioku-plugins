@@ -50,11 +50,12 @@ View or set the display language for Kioku CLI and plugins (saved to config.json
   'commands.common.mcpToolsFailed': 'Unable to fetch MCP tool list ({reason})',
 
   // status.ts
-  'commands.status.usage': `Usage: kioku status [--server-url <url>] [--json]
+  'commands.status.usage': `Usage: kioku status [--server-url <url>] [--check-update] [--json]
 
 Show Kioku server health and local client connection, plugin, and native-memory status.
 
   --server-url <url>  Server URL to inspect
+  --check-update      Check npm registry for newer CLI and plugin versions
   --json              Output structured JSON (never includes access keys)
 `,
   'commands.status.noServerUrl':
@@ -82,6 +83,7 @@ Show Kioku server health and local client connection, plugin, and native-memory 
   'commands.status.boxTitle': 'Kioku Status',
   'commands.status.sectionServer': 'Server',
   'commands.status.sectionClients': 'Local Clients',
+  'commands.status.sectionUpdates': 'Updates',
 
   // manage.ts: connect
   'commands.connect.usage': `Usage: kioku connect [platform...] [--server-url <url>] [--no-browser] [--no-install] [--remove-conflicts]
@@ -106,33 +108,101 @@ and verify whoami and the MCP tool list.
   'commands.connect.verifyHeader': 'Plugins and connectivity verification:',
 
   // manage.ts: disconnect
-  'commands.disconnect.usage': `Usage: kioku disconnect <platform> [--dry-run] [-y|--yes]
+  'commands.disconnect.usage': `Usage: kioku disconnect <platform...|--all> [--purge] [--dry-run] [-y|--yes]
 
-Disconnect a client from Kioku: restore native long-term memory settings,
-remove local credential config files, and clean up kioku-managed plugin files.
+Disconnect one or more clients from Kioku: restore native long-term memory settings and remove
+local credential configs while keeping installed plugins by default.
+Pass --purge (or use kioku uninstall) to uninstall plugins as well.
 
-  <platform>  {platforms}
-  --dry-run   Preview changes without modifying files
-  -y, --yes   Skip interactive confirmation
+  <platform...>  {platforms}
+  --all          Disconnect all clients with Kioku config
+  --purge        Also uninstall installed Kioku plugins
+  --dry-run      Preview changes without modifying files
+  -y, --yes      Skip interactive confirmation
 `,
   'commands.disconnect.tooManyPlatforms': 'Specify only one platform at a time',
-  'commands.disconnect.missingPlatform': 'Specify a platform ({platforms})',
+  'commands.disconnect.missingPlatform': 'Specify at least one platform or --all ({platforms})',
   'commands.disconnect.nonInteractiveRequiresYes':
     'Pass --yes to disconnect outside a terminal; preview first with --dry-run',
   'commands.disconnect.confirmPrompt': 'Disconnect {name} from Kioku? [y/N] ',
   'commands.disconnect.noChanges': 'No changes made',
   'commands.disconnect.removedManagedAgy': 'Removed managed Antigravity plugin directory',
 
+  // manage.ts: uninstall
+  'commands.uninstall.usage': `Usage: kioku uninstall <platform...|--all> [--keep-plugin] [--keep-config] [--dry-run] [-y|--yes]
+
+Uninstall Kioku plugins and configs for one or more clients and restore native long-term memory.
+Issued server access keys are not revoked automatically; .kioku-backup original backups are kept.
+
+  <platform...>  {platforms}
+  --all          Uninstall all clients with Kioku config or plugin installed
+  --keep-plugin  Undo config only; keep installed plugins
+  --keep-config  Uninstall plugins only; keep local config
+  --dry-run      Preview planned actions without modifying files
+  -y, --yes      Skip interactive confirmation
+`,
+  'commands.uninstall.keepBothConflict': '--keep-plugin and --keep-config cannot be combined',
+  'commands.uninstall.missingPlatform': 'Specify at least one platform or --all ({platforms})',
+  'commands.uninstall.noTargets': 'No Kioku config or plugin found to remove',
+  'commands.uninstall.nonInteractiveRequiresYes':
+    'Pass --yes to uninstall outside a terminal; preview first with --dry-run',
+  'commands.uninstall.confirmPrompt': 'Uninstall Kioku plugins and configs for {names}? [y/N] ',
+  'commands.uninstall.dryRunPlugin': '  Uninstall plugin: {name}',
+  'commands.uninstall.revokeKeyWithPrefix':
+    'Access key for {name} ({prefix}) was not revoked automatically; revoke it at {url}',
+  'commands.uninstall.revokeKeyNoPrefix':
+    'Access key for {name} was not revoked automatically; revoke it at {url}',
+  'commands.uninstall.backupHint': 'Original backup files kept: {files}',
+
   // manage.ts: upgrade
-  'commands.upgrade.usage': `Usage: kioku upgrade [platform...]
+  'commands.upgrade.usage': `Usage: kioku upgrade [platform...] [--all] [--check] [--no-sync-config] [--dry-run] [--json]
 
-Upgrade Kioku plugins for connected clients (sync built-in Antigravity / Gemini / ZCode plugins
-or run client plugin update commands) and refresh the local MCP tool list cache.
+Check or upgrade Kioku plugins for connected clients, sync managed configs idempotently by default,
+and refresh the local MCP tool list cache.
 
-  [platform...]  {platforms}; omit to check and update all connected or plugin-installed clients
+  [platform...]     {platforms}; omit to check/update all connected or plugin-installed clients
+  --all             Include all supported platforms
+  --check           Force-check npm registry for newer CLI/plugin versions without installing
+  --no-sync-config  Skip syncing managed client configs during upgrade
+  --dry-run         Preview planned steps without modifying files
+  --json            Output structured JSON (requires --check)
 `,
   'commands.upgrade.noTargets': 'No connected clients or installed Kioku plugins found',
   'commands.upgrade.noMcpTools': 'No MCP tools returned',
+  'commands.upgrade.jsonRequiresCheck': '--json requires --check',
+  'commands.upgrade.neverChecked': 'never checked',
+  'commands.upgrade.checkedJustNow': 'just now',
+  'commands.upgrade.checkedMinutesAgo': '{count}m ago',
+  'commands.upgrade.checkedHoursAgo': '{count}h ago',
+  'commands.upgrade.errTimeout': 'request timed out',
+  'commands.upgrade.errAborted': 'request aborted',
+  'commands.upgrade.errRedirect': 'registry redirected (HTTP {status}); refused to follow',
+  'commands.upgrade.errHttp': 'registry returned HTTP {status}',
+  'commands.upgrade.errInvalidResponse': 'invalid registry response',
+  'commands.upgrade.errInvalidRegistry': 'invalid registry URL',
+  'commands.upgrade.errNetwork': 'network error',
+  'commands.upgrade.checkHeader': 'Version check ({time}):',
+  'commands.upgrade.checkFailed': 'Update check failed: {reason}',
+  'commands.upgrade.cliOutdated': 'CLI update available: v{current} → v{target}',
+  'commands.upgrade.cliUpToDate': 'CLI is up to date (v{current})',
+  'commands.upgrade.cliAhead': 'CLI is ahead of published version (v{current})',
+  'commands.upgrade.cliUnknown': 'CLI v{current} (remote version unavailable)',
+  'commands.upgrade.cliUpgradeCmd': 'Upgrade CLI: {cmd}',
+  'commands.upgrade.cliBehindHint': 'Bundled plugins ship with the CLI; upgrade CLI first: {cmd}',
+  'commands.upgrade.cliBehindHintWithVer': 'CLI update available (v{target}): {cmd}',
+  'commands.upgrade.itemOutdated': 'v{installed} → v{target} (update available)',
+  'commands.upgrade.itemUpToDate': 'v{installed} (up to date)',
+  'commands.upgrade.itemAhead': 'v{installed} (ahead)',
+  'commands.upgrade.itemNotInstalled': 'plugin not installed',
+  'commands.upgrade.itemUnknown': 'version unknown',
+  'commands.upgrade.itemLegacy': 'legacy plugin or cache detected',
+  'commands.upgrade.itemDrift': 'managed config needs sync',
+  'commands.upgrade.allUpToDate': 'CLI and detected plugins are all up to date',
+  'commands.upgrade.dryRunSyncConfig': 'sync managed config',
+  'commands.upgrade.dryRunRemoveLegacy': 'remove legacy plugin source',
+  'commands.upgrade.dryRunPlugin': 'update or install plugin',
+  'commands.upgrade.dryRunMcp': 'refresh MCP tool list and verify handshake',
+  'commands.upgrade.syncConfigWarn': 'Managed config sync did not complete: {reason}',
 
   // manage.ts: open
   'commands.open.usage': `Usage: kioku open [--server-url <url>]
@@ -174,6 +244,7 @@ Run and manage a local Kioku server with Docker Compose (listens on 127.0.0.1:{p
   'commands.local.containerStopped': 'Stopped',
   'commands.local.containerNone': 'Not created',
   'commands.local.fieldHealth': 'Health: {health}',
+  'commands.local.fieldVersion': 'Version: {version}',
   'commands.local.fieldInit': 'Setup: {state}',
   'commands.local.initDone': 'Completed',
   'commands.local.initPending': 'Pending first admin creation',
@@ -765,4 +836,100 @@ Actions:
   'commands.cred.interactive.realmsEmptyInvalid': 'Enter valid realm tags, or press Enter to skip',
   'commands.cred.interactive.realmsInvalid': 'Invalid realm tag: {value}',
   'commands.cred.interactive.realmsTooMany': 'At most {max} allowed realms',
+
+  // clean.ts
+  'commands.clean.usage': `Usage: kioku clean [platform...] [--all] [--tool <tool>] [--no-legacy] [--dry-run] [-y|--yes]
+
+Detect and clean conflicting memory tools, legacy Kioku plugin sources/caches,
+and duplicate shadowing MCP entries. Only client-side configs are modified; server data is untouched.
+
+  [platform...]  {platforms} (multiple allowed; scans all when omitted)
+  --all          Explicitly scan all platforms (cannot be combined with platform names)
+  --tool <tool>  Filter to a specific tool: {tools}
+  --no-legacy    Skip legacy Kioku plugin source and stale tool cache checks
+  --dry-run      Preview findings without modifying files
+  -y, --yes      Skip interactive confirmation and proceed
+`,
+  'commands.clean.allConflictWithPlatform': 'Cannot combine --all with explicit platform names',
+  'commands.clean.noneFoundPlatforms': '{names}: no conflicting memory tools or legacy items found',
+  'commands.clean.manualStepsHeader': 'Manual action required:',
+  'commands.clean.manualStepLine': '  - [{platform}] {tool}: {summary} → {action}',
+  'commands.clean.manualStepDefault': 'Inspect and remove this entry manually',
+  'commands.clean.legacyCacheSummary': 'Legacy MCP tool list cache ({file})',
+  'commands.clean.legacyCacheCleared': 'Cleared legacy tool list cache for {name}',
+  'commands.clean.legacyCacheGone': 'Tool list cache for {name} is already absent',
+  'commands.clean.legacyDshHint':
+    'Run dsh plugin --profile <profile> remove to remove the old source, then reinstall',
+  'commands.clean.legacyOutdatedHint':
+    'Run kioku upgrade {id} or kioku migrate {id} to update the plugin',
+  'commands.clean.legacyRemovedDefault': 'Removed legacy plugin source for {name}',
+  'commands.clean.legacyRemoveFailed': 'Could not remove legacy source for {name}: {detail}',
+  'commands.clean.selfShadowOpencode':
+    'Manual {label} in {file} shadows the MCP server registered by the plugin',
+  'commands.clean.selfShadowPi':
+    'Manual {label} in {file} shadows the MCP server registered by the extension',
+  'commands.clean.selfShadowAgyLegacy':
+    'Duplicate legacy {label} remains in old Antigravity config {file}',
+  'commands.clean.selfShadowClaude':
+    'Manual {label} in {file} duplicates the MCP server bundled in the plugin',
+
+  // installer.ts: uninstallPlugin
+  'commands.uninstall.pluginAbsent': 'Kioku plugin is not installed for {name}',
+  'commands.uninstall.agyRemoved': 'Removed managed Antigravity plugin directory',
+  'commands.uninstall.agyConfigCleared': 'Cleared plugins.kioku entry in Antigravity config',
+  'commands.uninstall.agyManualDir':
+    'Found unmanaged Antigravity plugin directory; left untouched: {dir}',
+  'commands.uninstall.opencodeRemoved': 'Removed Kioku plugin from {count} OpenCode config file(s)',
+  'commands.uninstall.opencodeRemovedWithCache':
+    'Removed Kioku plugin from {count} OpenCode config file(s) and cleared local cache',
+  'commands.uninstall.opencodeCacheRemoved': 'Cleared OpenCode local plugin cache directory',
+  'commands.uninstall.opencodeJsoncNote': 'Rewriting JSONC stripped comments and trailing commas',
+  'commands.uninstall.claudeDone': 'Uninstalled Claude Code plugin',
+  'commands.uninstall.claudeFailed':
+    'Could not auto-uninstall Claude Code plugin; run inside a session:',
+  'commands.uninstall.claudeNoCmd': 'claude command not found; run inside a Claude Code session:',
+  'commands.uninstall.claudeNoCmdApp':
+    'claude CLI not found (for desktop app or IDE extension, run inside a session):',
+  'commands.uninstall.codexDone': 'Uninstalled Codex plugin',
+  'commands.uninstall.codexFailed': 'Could not auto-uninstall Codex plugin; run manually:',
+  'commands.uninstall.codexNoCmd': 'codex command not found; run manually:',
+  'commands.uninstall.geminiDone': 'Uninstalled Gemini CLI extension',
+  'commands.uninstall.geminiDoneWithCache':
+    'Uninstalled Gemini CLI extension and cleaned managed directory ({dir})',
+  'commands.uninstall.geminiCacheOnly': 'Cleaned managed Gemini CLI extension directory ({dir})',
+  'commands.uninstall.geminiFailed': 'Could not auto-uninstall Gemini CLI extension; run manually:',
+  'commands.uninstall.geminiNoCmd': 'gemini command not found; run manually:',
+  'commands.uninstall.geminiProjectNote':
+    'Project-level extension directory {dir} must be removed manually',
+  'commands.uninstall.zcodeDone': 'Uninstalled ZCode plugin',
+  'commands.uninstall.zcodeDoneWithCache':
+    'Uninstalled ZCode plugin and cleaned managed directory ({dir})',
+  'commands.uninstall.zcodeDesktopDone':
+    'zcode CLI not found; removed plugin registration from local config files. Restart ZCode desktop to apply',
+  'commands.uninstall.zcodeDesktopDoneWithCache':
+    'zcode CLI not found; removed plugin registration from local config files and cleaned managed directory ({dir}). Restart ZCode desktop to apply',
+  'commands.uninstall.zcodeCacheOnly': 'Cleaned managed ZCode plugin directory ({dir})',
+  'commands.uninstall.zcodeFailed': 'Could not auto-uninstall ZCode plugin; run manually:',
+  'commands.uninstall.openclawDone': 'Uninstalled OpenClaw plugin{note}',
+  'commands.uninstall.openclawDesktopDone':
+    'openclaw CLI not found; cleaned local openclaw.json registration and extension directory. Restart OpenClaw desktop or gateway to apply',
+  'commands.uninstall.openclawFailed': 'Could not auto-uninstall OpenClaw plugin; run manually:',
+  'commands.uninstall.piDone': 'Uninstalled pi extension',
+  'commands.uninstall.piFailed': 'Could not auto-uninstall pi extension; run manually:',
+  'commands.uninstall.piNoCmd': 'pi command not found; run manually:',
+  'commands.uninstall.piProjectNote':
+    'Project config {file} still references the kioku extension; remove manually if desired',
+  'commands.uninstall.hermesDone': 'Uninstalled Hermes memory provider',
+  'commands.uninstall.hermesFailed':
+    'Could not auto-uninstall Hermes memory provider; run manually:',
+  'commands.uninstall.hermesNoCmd':
+    'hermes command not found; config.yaml left read-only. Run manually:',
+  'commands.uninstall.hermesNoCmdDesktop':
+    'hermes command not found; config.yaml left read-only. If using Hermes desktop only, remove the plugin and update memory settings in the app',
+  'commands.uninstall.dshDone': 'Uninstalled plugin from DeepSeek Harness ({profiles})',
+  'commands.uninstall.dshFailed':
+    'Could not auto-uninstall DeepSeek Harness plugin ({profiles}){doneNote}{lockHint}',
+  'commands.uninstall.dshNoCmd': 'dsh command not found; run manually:',
+  'commands.uninstall.dshNoCmdDesktop':
+    'dsh command not found; quit DeepSeek Harness desktop before uninstalling the desktop profile and run:',
 } as const satisfies Record<keyof typeof zhCN, string>

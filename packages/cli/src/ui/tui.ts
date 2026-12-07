@@ -3,6 +3,13 @@
 
 import { emitKeypressEvents } from 'node:readline'
 
+import { fetchMcpTools, type ServerProbe } from '../api.ts'
+import { scanCleanItems } from '../clean.ts'
+import {
+  cliUpgradeHintCommand,
+  formatCheckedAtText,
+  formatUpdateCheckError,
+} from '../commands/manage.ts'
 import { migrateCommand, planMigration, type MigrationPlan } from '../commands/migrate.ts'
 import { conflictToolsText, formatConflicts, removeConflicts } from '../conflicts.ts'
 import { connectPlatforms, pluginSteps, resultsText } from '../connect.ts'
@@ -13,6 +20,7 @@ import {
   plain,
   serverUrlProblem,
   shownUrl,
+  writeToolCache,
 } from '../core.ts'
 import { doctor } from '../doctor.ts'
 import { rememberServerUrl } from '../identity.ts'
@@ -30,12 +38,12 @@ import {
 } from '../i18n/index.ts'
 import { pendingOf, planImport, writeImport } from '../import.ts'
 import {
-  CLI_VERSION,
   formatHandshakeLines,
   installPlugin,
-  removeManagedAgyPlugin,
+  uninstallPlugin,
   verifyConnectionHandshake,
 } from '../installer.ts'
+import { removeLegacySource } from '../legacy.ts'
 import {
   LOCAL_PORT,
   LOCAL_URL,
@@ -55,24 +63,41 @@ import {
 } from '../local.ts'
 import { openBrowser, type DeviceAuthPrompt } from '../login.ts'
 import {
-  canDisable,
+  applyUpdateCacheToRow,
+  buildRedactedConfigSnippet,
   connectCandidates,
   connectionText,
   defaultServerUrl,
+  detectBackupFiles,
   effectivePresence,
+  formatBuiltDate,
   formatPlatformSurfaces,
+  hasKiokuFootprint,
+  isNonLegacyConflict,
   migrationCandidates,
   scanLocalPlatform,
   serverEnvHint,
   serverHealth,
   verifyPlatformRemote,
   type PanelServer,
-  type PanelState,
   type PlatformRow,
 } from '../panel.ts'
 import { getPlatformInstallGuide, PLATFORMS } from '../platforms.ts'
 import { setup } from '../setup.ts'
 import type { Env, Reader, TargetConfig } from '../types.ts'
+import {
+  checkUpdates,
+  readUpdateCache,
+  shouldAutoCheckUpdates,
+  type UpdateCheckError,
+} from '../updateCheck.ts'
+import {
+  CLI_VERSION,
+  compareCliUpdate,
+  formatServerBuild,
+  isDevCliRuntime,
+  type CliUpdateComparison,
+} from '../version.ts'
 import { bufferOut } from '../wizard.ts'
 import { copyToClipboard } from './clipboard.ts'
 import {
@@ -109,6 +134,29 @@ export interface ClientLogRecord {
   isMasterKeyNotice?: boolean
 }
 
+export type TuiMenuEntry =
+  | {
+      kind: 'section'
+      label: string
+      danger?: boolean
+    }
+  | {
+      kind: 'item'
+      value: string
+      label: string
+      hint?: string
+      shortcut?: string
+      danger?: boolean
+    }
+
+export interface TuiUpdateState {
+  checkedAt: string | null
+  latest: string | null
+  edge: string | null
+  error?: UpdateCheckError
+  checking?: boolean
+}
+
 export type TuiModal =
   | {
       kind: 'text'
@@ -128,6 +176,15 @@ export type TuiModal =
       noLabel: string
       value: boolean
       danger?: boolean
+      scroll?: number
+    }
+  | {
+      kind: 'menu'
+      title: string
+      prompt?: string
+      entries: TuiMenuEntry[]
+      cursor: number
+      scroll: number
     }
   | {
       kind: 'multiselect'
@@ -199,6 +256,9 @@ export interface TuiState {
   platforms: PlatformRow[]
   selectedId: string
   showUninstalled: boolean
+  multiSelect?: boolean
+  checkedIds?: string[]
+  updateCheck?: TuiUpdateState | null
   listScroll: number
   detailScroll: number
   spinnerFrame: number
@@ -219,15 +279,22 @@ const DEFAULT_DEPS = {
   connectPlatforms,
   pluginSteps,
   installPlugin,
+  uninstallPlugin,
+  removeLegacySource,
   verifyConnectionHandshake,
-  removeManagedAgyPlugin,
+  fetchMcpTools,
   setup,
   doctor,
   planMigration,
   migrateCommand,
   planImport,
   writeImport,
+  scanCleanItems,
   removeConflicts,
+  readUpdateCache,
+  checkUpdates,
+  shouldAutoCheckUpdates: (env: Env = process.env): boolean =>
+    shouldAutoCheckUpdates(env) && !process.env.VITEST,
   loadConfig,
   open: openBrowser,
   copy: copyToClipboard,
@@ -249,11 +316,108 @@ const DEFAULT_DEPS = {
 
 export type TuiDeps = typeof DEFAULT_DEPS
 
+export interface TuiLayout {
+  cols: number
+  rows: number
+  wide: boolean
+  compact: boolean
+  bodyRows: number
+  leftWidth: number
+  rightWidth: number
+  listHeight: number
+  detailHeight: number
+  itemSlots: number
+  splitCol?: number
+}
+
+// 仅保留 2 档离散断点：cols >= 84（双栏 vs 上下堆叠）与 cols < 68（紧凑 chrome）
+export function computeLayout(
+  cols: number,
+  rows: number,
+  displayRowCount: number,
+  hasToggle: boolean,
+  multiSelect = false,
+): TuiLayout {
+  const safeCols = Math.max(48, cols)
+  const safeRows = Math.max(12, rows)
+  const wide = safeCols >= 84
+  const compact = safeCols < 68
+  const bodyRows = Math.max(4, safeRows - 4)
+  if (wide) {
+    const leftWidth = Math.min(38, Math.max(28, Math.floor(safeCols * 0.34)))
+    const rightWidth = safeCols - leftWidth - 3
+    const itemSlots = Math.max(1, bodyRows - 2 - (hasToggle ? 1 : 0))
+    return {
+      cols: safeCols,
+      rows: safeRows,
+      wide,
+      compact,
+      bodyRows,
+      leftWidth,
+      rightWidth,
+      listHeight: bodyRows,
+      detailHeight: bodyRows,
+      itemSlots,
+      splitCol: leftWidth + 1,
+    }
+  }
+  const ratio = multiSelect ? 0.55 : 0.45
+  const listHeight = Math.min(
+    Math.max(4, Math.floor(bodyRows * ratio)),
+    Math.max(4, displayRowCount + 2 + (hasToggle ? 1 : 0)),
+  )
+  const detailHeight = Math.max(2, bodyRows - listHeight - 1)
+  const itemSlots = Math.max(1, listHeight - 2 - (hasToggle ? 1 : 0))
+  return {
+    cols: safeCols,
+    rows: safeRows,
+    wide,
+    compact,
+    bodyRows,
+    leftWidth: safeCols,
+    rightWidth: safeCols,
+    listHeight,
+    detailHeight,
+    itemSlots,
+  }
+}
+
+type ListDisplayEntry = { kind: 'row'; row: PlatformRow } | { kind: 'divider'; count: number }
+
 function isPrimaryRow(row: PlatformRow): boolean {
   return (
     effectivePresence(row) === 'installed' ||
     row.connection !== 'none' ||
     Boolean(row.conflicts?.length)
+  )
+}
+
+function hasLegacyFindings(row: PlatformRow): boolean {
+  return Boolean(
+    !row.otherServer &&
+    (row.legacyPlugin?.legacySource ||
+      row.legacyPlugin?.outdatedPlugin ||
+      row.legacyPlugin?.staleToolCache),
+  )
+}
+
+function hasRemovableRealConflict(row: PlatformRow): boolean {
+  return Boolean(row.conflicts?.some((c) => c.removable && isNonLegacyConflict(c)))
+}
+
+function hasWarningRealConflict(row: PlatformRow): boolean {
+  return Boolean(row.conflicts?.some((c) => !c.removable && isNonLegacyConflict(c)))
+}
+
+function isRowUpdatable(row: PlatformRow): boolean {
+  return hasLegacyFindings(row) || row.pluginUpdate?.status === 'outdated'
+}
+
+function isRowBatchUpgradable(row: PlatformRow): boolean {
+  return Boolean(
+    row.pluginUpdate?.status === 'outdated' ||
+    row.plugin === true ||
+    (row.connection === 'ok' && (row.plugin === false || row.hasConfigDrift)),
   )
 }
 
@@ -265,10 +429,44 @@ export function visiblePlatformRows(state: TuiState): {
   const primary = state.platforms.filter(isPrimaryRow)
   const uninstalled = state.platforms.filter((row) => !isPrimaryRow(row))
   return {
-    visible: state.showUninstalled ? state.platforms : primary,
+    visible: state.showUninstalled ? [...primary, ...uninstalled] : primary,
     primaryCount: primary.length,
     uninstalledCount: uninstalled.length,
   }
+}
+
+function buildListDisplayEntries(state: TuiState): {
+  entries: ListDisplayEntry[]
+  visible: PlatformRow[]
+  primaryCount: number
+  uninstalledCount: number
+} {
+  const primary = state.platforms.filter(isPrimaryRow)
+  const uninstalled = state.platforms.filter((row) => !isPrimaryRow(row))
+  const entries: ListDisplayEntry[] = primary.map((row) => ({ kind: 'row', row }))
+  if (state.showUninstalled && uninstalled.length > 0) {
+    if (primary.length > 0) entries.push({ kind: 'divider', count: uninstalled.length })
+    for (const row of uninstalled) entries.push({ kind: 'row', row })
+  }
+  return {
+    entries,
+    visible: state.showUninstalled ? [...primary, ...uninstalled] : primary,
+    primaryCount: primary.length,
+    uninstalledCount: uninstalled.length,
+  }
+}
+
+function checkedRowsOf(state: TuiState): PlatformRow[] {
+  const ids = new Set(state.checkedIds ?? [])
+  if (!ids.size) return []
+  const { visible } = visiblePlatformRows(state)
+  return visible.filter((row) => ids.has(row.id))
+}
+
+function cliUpdateOf(state: TuiState): CliUpdateComparison | null {
+  const upd = state.updateCheck
+  if (!upd || (!upd.latest && !upd.edge)) return null
+  return compareCliUpdate(state.version, { latest: upd.latest, edge: upd.edge })
 }
 
 function selectedRowOf(state: TuiState): PlatformRow | null {
@@ -311,6 +509,37 @@ function horizontalRule(cols: number, junctionChar?: string, junctionCol?: numbe
   return `${'─'.repeat(junctionCol)}${junctionChar}${'─'.repeat(cols - junctionCol - 1)}`
 }
 
+function formatTopBarServerRight(
+  url: string,
+  version: string | null | undefined,
+  commit: string | null | undefined,
+  rightBudget: number,
+  compact: boolean,
+  theme: CliTheme,
+): string {
+  const fullUrl = shownUrl(url)
+  const bareHost = fullUrl.replace(/^https?:\/\//i, '')
+  const buildText = version ? formatServerBuild(version, commit, compact) : ''
+  if (!buildText) {
+    const label = displayWidth(fullUrl) + 2 <= rightBudget ? fullUrl : bareHost
+    return truncateWidth(`${theme.ok('●')} ${label}`, rightBudget)
+  }
+  const suffix = ` · ${buildText}`
+  const suffixW = displayWidth(suffix)
+  if (2 + displayWidth(fullUrl) + suffixW <= rightBudget) {
+    return `${theme.ok('●')} ${fullUrl}${theme.muted(suffix)}`
+  }
+  if (2 + displayWidth(bareHost) + suffixW <= rightBudget) {
+    return `${theme.ok('●')} ${bareHost}${theme.muted(suffix)}`
+  }
+  // 优先保留服务端构建版本（含 edge 短 SHA），仅截断 host
+  const hostBudget = rightBudget - 2 - suffixW
+  if (hostBudget >= 8) {
+    return `${theme.ok('●')} ${truncateWidth(bareHost, hostBudget)}${theme.muted(suffix)}`
+  }
+  return truncateWidth(`${theme.ok('●')} ${theme.muted(buildText)}`, rightBudget)
+}
+
 function renderTopBar(
   state: TuiState,
   cols: number,
@@ -319,43 +548,71 @@ function renderTopBar(
   splitCol?: number,
 ): [string, string] {
   const tr = tFor(locale)
+  const compact = cols < 68
+  const wide = cols >= 84
   const stamp = theme.brandStamp(tr('tui.brandStamp'))
-  const ver = cols >= 62 ? ` ${theme.muted(`v${plain(state.version)}`)}` : ''
-  const left = ` ${stamp}  ${theme.bold('kioku-plugins')}${ver}`
-
-  let right: string
-  const { server } = state
-  const spinner = SPINNER_FRAMES[state.spinnerFrame % SPINNER_FRAMES.length]
-  if (!server) {
-    right = state.url
-      ? `${theme.accent(spinner)} ${shownUrl(state.url)}`
-      : cols >= 68
-        ? `${theme.warn(tr('tui.topBar.unsetWide'))}${theme.muted(tr('tui.topBar.unsetWideHint'))}`
-        : `${theme.warn(tr('tui.topBar.unsetNarrow'))}${theme.muted(tr('tui.topBar.unsetNarrowHint'))}`
-  } else if (server.checking) {
-    right = `${theme.accent(spinner)} ${shownUrl(server.url)}${theme.muted(tr('tui.topBar.connecting'))}`
-  } else if (!server.reachable) {
-    right = `${theme.error('✗')} ${shownUrl(server.url)} · ${theme.error(
-      tr('tui.topBar.unreachable', { problem: server.problem ?? tr('tui.topBar.unknownError') }),
-    )}`
-  } else if (server.problem) {
-    right = `${theme.error('!')} ${shownUrl(server.url)} · ${theme.error(server.problem)}`
-  } else if (server.needsSetup) {
-    right = `${theme.warn('!')} ${shownUrl(server.url)} · ${theme.warn(tr('tui.topBar.needsSetup'))}`
-  } else {
-    const verNote = server.version ? ` ${plain(server.version)}` : ''
-    right = `${theme.ok('●')} ${shownUrl(server.url)}${theme.muted(verNote)}`
-  }
+  const cliCmp = cliUpdateOf(state)
+  const cliVer = !compact ? ` ${theme.muted(`v${plain(state.version)}`)}` : ''
+  const cliUpdNote =
+    !compact && cliCmp?.status === 'outdated' && cliCmp.target
+      ? wide
+        ? ` ${theme.warn(`(↑v${plain(cliCmp.target)})`)}`
+        : ` ${theme.warn('↑')}`
+      : ''
+  const left = ` ${stamp}  ${theme.bold('kioku')}${cliVer}${cliUpdNote}`
 
   const leftW = displayWidth(left)
   const rightBudget = Math.max(12, cols - leftW - 3)
-  const rightShown = truncateWidth(right, rightBudget)
+  let rightShown: string
+  const { server } = state
+  const spinner = SPINNER_FRAMES[state.spinnerFrame % SPINNER_FRAMES.length]
+  if (!server) {
+    const raw = state.url
+      ? `${theme.accent(spinner)} ${shownUrl(state.url)}`
+      : !compact
+        ? `${theme.warn(tr('tui.topBar.unsetWide'))}${theme.muted(tr('tui.topBar.unsetWideHint'))}`
+        : `${theme.warn(tr('tui.topBar.unsetNarrow'))}${theme.muted(tr('tui.topBar.unsetNarrowHint'))}`
+    rightShown = truncateWidth(raw, rightBudget)
+  } else if (server.checking) {
+    rightShown = truncateWidth(
+      `${theme.accent(spinner)} ${shownUrl(server.url)}${theme.muted(tr('tui.topBar.connecting'))}`,
+      rightBudget,
+    )
+  } else if (!server.reachable) {
+    rightShown = truncateWidth(
+      `${theme.error('✗')} ${shownUrl(server.url)} · ${theme.error(
+        tr('tui.topBar.unreachable', { problem: server.problem ?? tr('tui.topBar.unknownError') }),
+      )}`,
+      rightBudget,
+    )
+  } else if (server.problem) {
+    rightShown = truncateWidth(
+      `${theme.error('!')} ${shownUrl(server.url)} · ${theme.error(server.problem)}`,
+      rightBudget,
+    )
+  } else if (server.needsSetup) {
+    rightShown = truncateWidth(
+      `${theme.warn('!')} ${shownUrl(server.url)} · ${theme.warn(tr('tui.topBar.needsSetup'))}`,
+      rightBudget,
+    )
+  } else {
+    rightShown = formatTopBarServerRight(
+      server.url,
+      server.version,
+      server.commit,
+      rightBudget,
+      compact,
+      theme,
+    )
+  }
+
   const gap = Math.max(1, cols - leftW - displayWidth(rightShown) - 1)
   const topLine = theme.barSurface(fitWidth(`${left}${' '.repeat(gap)}${rightShown}`, cols))
   const ruleLine = theme.hairline(horizontalRule(cols, '┬', splitCol))
   return [topLine, ruleLine]
 }
 
+// 7 档单列安全符号状态徽标（禁 emoji）
 function rowBadge(
   row: PlatformRow,
   spinnerFrame: number,
@@ -368,57 +625,54 @@ function rowBadge(
     const txt = tr('tui.badge.checking')
     return { icon: theme.accent(spinner), status: txt, coloredStatus: theme.muted(txt) }
   }
-  if (row.connection === 'invalid' || row.connection === 'broken') {
-    const txt = connectionText(row, locale)
+  if (row.connection === 'broken') {
+    const txt = tr('tui.badge.broken')
     return { icon: theme.error('✗'), status: txt, coloredStatus: theme.error(txt) }
   }
-  if (row.conflicts?.some((c) => c.removable)) {
-    const txt = row.connection === 'ok' ? tr('tui.badge.conflict') : connectionText(row, locale)
+  if (row.connection === 'invalid') {
+    const txt = tr('tui.badge.invalid')
+    return { icon: theme.error('✗'), status: txt, coloredStatus: theme.error(txt) }
+  }
+  if (hasRemovableRealConflict(row)) {
+    const txt = tr('tui.badge.conflict')
     return { icon: theme.error('!'), status: txt, coloredStatus: theme.error(txt) }
   }
-  const presence = effectivePresence(row)
-  if (row.connection === 'ok') {
-    if (row.otherServer) {
-      const txt = tr('tui.badge.otherServer')
-      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
-    }
-    if (presence === 'absent') {
-      const txt = tr('tui.badge.clientAbsent')
-      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
-    }
-    if (presence === 'config-only') {
-      const txt = tr('tui.badge.noExecutable')
-      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
-    }
-    if (row.plugin === false) {
-      const txt = tr('tui.badge.pluginMissing')
-      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
-    }
-    if (row.memory === 'on') {
-      const txt = tr('tui.badge.memoryOn')
-      return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
-    }
-    const txt = tr('tui.badge.connected')
-    return { icon: theme.ok('●'), status: txt, coloredStatus: theme.ok(txt) }
+  if (isRowUpdatable(row)) {
+    const txt = tr('tui.badge.updatable')
+    return { icon: theme.warn('↑'), status: txt, coloredStatus: theme.warn(txt) }
   }
-  if (row.connection === 'manual') {
-    if (row.plugin) {
-      const txt = tr('tui.badge.pluginEnabled')
-      return { icon: theme.ok('•'), status: txt, coloredStatus: theme.ok(txt) }
-    }
+  const presence = effectivePresence(row)
+  const runtimeMismatch = Boolean(
+    row.who && PLATFORMS[row.id] && row.who.key.runtimeFamily !== PLATFORMS[row.id].runtimeFamily,
+  )
+  const needsAttention =
+    (row.connection === 'ok' &&
+      (row.otherServer ||
+        presence !== 'installed' ||
+        row.plugin === false ||
+        row.memory === 'on' ||
+        row.hasConfigDrift ||
+        runtimeMismatch)) ||
+    hasWarningRealConflict(row) ||
+    row.connection === 'unknown'
+  if (needsAttention) {
+    const txt = tr('tui.badge.attention')
+    return { icon: theme.warn('!'), status: txt, coloredStatus: theme.warn(txt) }
+  }
+  if (row.connection === 'ok') {
+    const txt = tr('tui.badge.connected')
+    return { icon: theme.ok('✓'), status: txt, coloredStatus: theme.ok(txt) }
+  }
+  if (row.connection === 'manual' && row.plugin) {
+    const txt = tr('tui.badge.pluginEnabled')
+    return { icon: theme.ok('✓'), status: txt, coloredStatus: theme.ok(txt) }
+  }
+  if (presence === 'installed') {
     const txt = tr('tui.badge.notConnected')
     return { icon: theme.muted('○'), status: txt, coloredStatus: theme.muted(txt) }
   }
-  if (row.connection === 'unknown') {
-    const txt = tr('tui.badge.unknown')
-    return { icon: theme.muted('?'), status: txt, coloredStatus: theme.muted(txt) }
-  }
-  if (row.connection === 'none' && presence === 'config-only') {
-    const txt = tr('tui.badge.configOnly')
-    return { icon: theme.muted('○'), status: txt, coloredStatus: theme.muted(txt) }
-  }
-  const txt = connectionText(row, locale)
-  return { icon: theme.muted('○'), status: txt, coloredStatus: theme.muted(txt) }
+  const txt = presence === 'config-only' ? tr('tui.badge.configOnly') : tr('tui.badge.absent')
+  return { icon: theme.muted('·'), status: txt, coloredStatus: theme.muted(txt) }
 }
 
 function renderClientList(
@@ -429,34 +683,63 @@ function renderClientList(
   locale: Locale,
 ): string[] {
   const tr = tFor(locale)
-  const { visible, primaryCount, uninstalledCount } = visiblePlatformRows(state)
-  const selectedIdx = Math.max(
+  const { entries, visible, primaryCount, uninstalledCount } = buildListDisplayEntries(state)
+  const isMulti = Boolean(state.multiSelect)
+  const checkedSet = new Set(state.checkedIds ?? [])
+  const selectedRowIdx = Math.max(
     0,
     visible.findIndex((row) => row.id === state.selectedId),
+  )
+  const selectedId = visible[selectedRowIdx]?.id ?? ''
+  const selectedEntryIdx = Math.max(
+    0,
+    entries.findIndex((entry) => entry.kind === 'row' && entry.row.id === selectedId),
   )
   const hasToggle = uninstalledCount > 0
   const itemSlots = Math.max(1, height - 2 - (hasToggle ? 1 : 0))
 
   let scroll = Math.max(0, state.listScroll)
-  if (selectedIdx < scroll) scroll = selectedIdx
-  if (selectedIdx >= scroll + itemSlots) scroll = selectedIdx - itemSlots + 1
-  scroll = Math.max(0, Math.min(scroll, Math.max(0, visible.length - itemSlots)))
+  if (selectedEntryIdx < scroll) scroll = selectedEntryIdx
+  if (selectedEntryIdx >= scroll + itemSlots) scroll = selectedEntryIdx - itemSlots + 1
+  scroll = Math.max(0, Math.min(scroll, Math.max(0, entries.length - itemSlots)))
 
-  const connectedCount = state.platforms.filter(
-    (p) => p.connection === 'ok' && !p.otherServer,
-  ).length
-  const pager = visible.length > itemSlots ? ` · ${selectedIdx + 1}/${visible.length}` : ''
-  const titleLeft = ` ${theme.bold(tr('tui.list.title'))}`
-  const stats =
-    primaryCount > 0
-      ? connectedCount > 0
-        ? `${theme.ok(String(connectedCount))}${theme.muted(
-            tr('tui.list.connectedSuffix', { total: primaryCount, pager }),
-          )}`
-        : theme.muted(tr('tui.list.connectedZero', { total: primaryCount, pager }))
-      : theme.muted(tr('tui.list.noneDetected', { pager }))
-  const headGap = Math.max(1, width - displayWidth(titleLeft) - displayWidth(stats) - 1)
-  const headerLine = fitWidth(`${titleLeft}${' '.repeat(headGap)}${stats}`, width)
+  let headerLine: string
+  if (isMulti) {
+    const checkedCount = visible.filter((r) => checkedSet.has(r.id)).length
+    const titleLeft = ` ${theme.bold(tr('tui.list.multiTitle', { checked: checkedCount, total: visible.length }))}`
+    const exitHint = theme.muted(tr('tui.list.multiExitHint'))
+    const headGap = Math.max(1, width - displayWidth(titleLeft) - displayWidth(exitHint) - 1)
+    headerLine = fitWidth(`${titleLeft}${' '.repeat(headGap)}${exitHint}`, width)
+  } else {
+    const connectedCount = state.platforms.filter(
+      (p) => p.connection === 'ok' && !p.otherServer,
+    ).length
+    const updateCount = state.platforms.filter(isRowUpdatable).length
+    const issueCount = state.platforms.filter(
+      (p) => p.connection === 'invalid' || p.connection === 'broken' || hasRemovableRealConflict(p),
+    ).length
+    const pager = entries.length > itemSlots ? ` · ${selectedRowIdx + 1}/${visible.length}` : ''
+    const titleLeft = ` ${theme.bold(tr('tui.list.title'))}`
+    const extraParts: string[] = []
+    if (updateCount > 0) extraParts.push(theme.warn(`↑${updateCount}`))
+    if (issueCount > 0) extraParts.push(theme.error(`!${issueCount}`))
+    const baseStats =
+      primaryCount > 0
+        ? connectedCount > 0
+          ? `${theme.ok(String(connectedCount))}${theme.muted(
+              tr('tui.list.connectedSuffix', { total: primaryCount, pager: '' }),
+            )}`
+          : theme.muted(tr('tui.list.connectedZero', { total: primaryCount, pager: '' }))
+        : theme.muted(tr('tui.list.noneDetected', { pager: '' }))
+    const statsFull = [baseStats, ...extraParts].join(theme.muted(' · ')) + theme.muted(pager)
+    const statsBudget = Math.max(6, width - displayWidth(titleLeft) - 2)
+    const stats =
+      displayWidth(statsFull) <= statsBudget
+        ? statsFull
+        : truncateWidth(`${baseStats}${theme.muted(pager)}`, statsBudget)
+    const headGap = Math.max(1, width - displayWidth(titleLeft) - displayWidth(stats) - 1)
+    headerLine = fitWidth(`${titleLeft}${' '.repeat(headGap)}${stats}`, width)
+  }
 
   const lines: string[] = [headerLine, theme.hairline('─'.repeat(width))]
 
@@ -471,17 +754,31 @@ function renderClientList(
       lines.push(' '.repeat(width))
     }
   } else {
-    const slice = visible.slice(scroll, scroll + itemSlots)
+    const slice = entries.slice(scroll, scroll + itemSlots)
     for (let i = 0; i < slice.length; i++) {
-      const row = slice[i]
-      const active = scroll + i === selectedIdx
+      const entry = slice[i]
+      if (entry.kind === 'divider') {
+        const label = tr('tui.list.uninstalledDivider', { count: entry.count })
+        const rest = Math.max(1, width - displayWidth(label) - 4)
+        lines.push(fitWidth(theme.muted(` ── ${label} ${'─'.repeat(rest)}`), width))
+        continue
+      }
+      const { row } = entry
+      const active = row.id === selectedId
       const pointer = active ? (theme.color ? `${theme.accent('┃')} ` : '› ') : '  '
       const badge = rowBadge(row, state.spinnerFrame, theme, locale)
       const statusW = displayWidth(badge.status)
-      const nameBudget = Math.max(6, width - 5 - statusW - 1)
+      // 多选态用 [x]/[ ] 替换行首 1 列状态图标，节省 2 列避免 84/88 列截断客户端名
+      const lead = isMulti
+        ? checkedSet.has(row.id)
+          ? theme.ok('[x]')
+          : theme.muted('[ ]')
+        : badge.icon
+      const overhead = isMulti ? 8 : 6
+      const nameBudget = Math.max(4, width - overhead - statusW)
       const rawName = truncateWidth(row.name, nameBudget)
       const nameShown = active ? theme.bold(rawName) : rawName
-      const leftPart = `${pointer}${badge.icon} ${nameShown}`
+      const leftPart = `${pointer}${lead} ${nameShown}`
       const gap = Math.max(1, width - displayWidth(leftPart) - statusW - 1)
       const rowLine = fitWidth(`${leftPart}${' '.repeat(gap)}${badge.coloredStatus} `, width)
       lines.push(active ? theme.selectedSurface(rowLine) : rowLine)
@@ -548,6 +845,115 @@ function styledResultLine(line: string, theme: CliTheme): string {
   return clean
 }
 
+function buildMultiSelectBody(
+  state: TuiState,
+  width: number,
+  theme: CliTheme,
+  locale: Locale,
+): string[] {
+  const tr = tFor(locale)
+  const sep = tr('common.listSeparator')
+  const checked = checkedRowsOf(state)
+  const ready = isServerReady(state.server)
+  const wrapBudget = Math.max(12, width - 3)
+  const out: string[] = []
+  const pushWrapped = (text: string, prefix = '  ') => {
+    for (const part of wrapWidth(text, Math.max(8, wrapBudget - displayWidth(prefix)))) {
+      out.push(`${prefix}${part}`)
+    }
+  }
+
+  if (!checked.length) {
+    out.push(truncateWidth(` ${theme.muted(tr('tui.multi.summaryEmpty'))}`, width))
+    out.push('')
+    pushWrapped(tr('tui.multi.emptyGuide'))
+    return out
+  }
+
+  const connectable = ready
+    ? checked.filter(
+        (r) =>
+          PLATFORMS[r.id]?.setup &&
+          r.connection !== 'invalid' &&
+          !(r.connection === 'ok' && !r.otherServer),
+      )
+    : []
+  const reauthable = ready ? checked.filter((r) => r.connection === 'invalid') : []
+  const upgradable = checked.filter(isRowBatchUpgradable)
+  const updatableCount = checked.filter(isRowUpdatable).length
+  const migratable = ready ? checked.filter(hasLegacyFindings) : []
+  const conflicted = checked.filter((r) =>
+    r.conflicts?.some((c) => c.removable || isNonLegacyConflict(c)),
+  )
+  const removableConflictCount = checked.filter((r) => r.conflicts?.some((c) => c.removable)).length
+  const uninstallable = checked.filter(hasKiokuFootprint)
+
+  // 第 1 行正文固定放单行汇总，确保 60×18（4 行）与 48×12（1 行）矮屏也能一眼看到勾选结果
+  const summaryParts: string[] = []
+  if (connectable.length + reauthable.length > 0) {
+    summaryParts.push(
+      tr('tui.multi.statConnect', { count: connectable.length + reauthable.length }),
+    )
+  }
+  if (updatableCount > 0) summaryParts.push(tr('tui.multi.statUpdate', { count: updatableCount }))
+  if (conflicted.length > 0)
+    summaryParts.push(tr('tui.multi.statConflict', { count: conflicted.length }))
+  if (!summaryParts.length) summaryParts.push(tr('tui.multi.statDoctor', { count: checked.length }))
+  const firstLine = ` ${theme.bold(
+    tr('tui.multi.summaryLine', { count: checked.length, stats: summaryParts.join(' · ') }),
+  )}`
+  out.push(truncateWidth(firstLine, width))
+
+  out.push('')
+  out.push(sectionHeader(tr('tui.multi.selectedSection'), width, theme))
+  for (const row of checked) {
+    const badge = rowBadge(row, state.spinnerFrame, theme, locale)
+    const verPart =
+      row.pluginUpdate?.status === 'outdated' &&
+      row.pluginUpdate.installed &&
+      row.pluginUpdate.target
+        ? ` · v${plain(row.pluginUpdate.installed)} → v${plain(row.pluginUpdate.target)}`
+        : row.installedVersion
+          ? ` · v${plain(row.installedVersion)}`
+          : ''
+    const surfaceText =
+      effectivePresence(row) === 'installed' ? formatPlatformSurfaces(row, locale) : null
+    const surfacePart = surfaceText ? ` · ${surfaceText}` : ''
+    pushWrapped(
+      `${badge.icon} ${theme.bold(row.name)}  ${badge.coloredStatus}${theme.muted(`${verPart}${surfacePart}`)}`,
+    )
+  }
+
+  out.push('')
+  out.push(sectionHeader(tr('tui.multi.actionsSection'), width, theme))
+  const pushCount = (label: string, rows: PlatformRow[]) => {
+    if (!rows.length) return
+    const previewNames = rows
+      .slice(0, 3)
+      .map((r) => r.name)
+      .join(sep)
+    const more = rows.length > 3 ? '…' : ''
+    pushWrapped(
+      `· ${label}  ${theme.muted(tr('tui.multi.applicable', { count: rows.length, names: `${previewNames}${more}` }))}`,
+    )
+  }
+  pushCount(tr('tui.menu.connect'), [...connectable, ...reauthable])
+  pushCount(tr('tui.menu.upgradeBatch'), upgradable)
+  pushCount(tr('tui.menu.migrate'), migratable)
+  pushCount(tr('tui.menu.doctorBatch'), checked)
+  pushCount(
+    tr('tui.menu.clean'),
+    removableConflictCount > 0
+      ? checked.filter((r) => r.conflicts?.some((c) => c.removable))
+      : conflicted,
+  )
+  pushCount(tr('tui.menu.uninstall'), uninstallable)
+
+  out.push('')
+  pushWrapped(theme.muted(tr('tui.multi.skipNote')))
+  return out
+}
+
 function buildDetailBody(
   state: TuiState,
   row: PlatformRow | null,
@@ -555,6 +961,9 @@ function buildDetailBody(
   theme: CliTheme,
   locale: Locale,
 ): string[] {
+  if (state.multiSelect) {
+    return buildMultiSelectBody(state, width, theme, locale)
+  }
   const tr = tFor(locale)
   const sep = tr('common.listSeparator')
   const wrapBudget = Math.max(12, width - 3)
@@ -610,8 +1019,83 @@ function buildDetailBody(
     return out
   }
 
+  // 版本与更新区块（有版本/插件/更新缓存或旧版提示时展示）
+  const cliCmp = cliUpdateOf(state)
+  const upd = row.pluginUpdate
+  const showUpdateSection = Boolean(
+    row.installedVersion ||
+    row.plugin === true ||
+    upd ||
+    hasLegacyFindings(row) ||
+    state.updateCheck,
+  )
+  if (showUpdateSection) {
+    out.push(sectionHeader(tr('tui.detail.updateSection'), width, theme))
+    let verVal: string
+    if (upd?.status === 'outdated' && upd.installed && upd.target) {
+      verVal = theme.warn(
+        tr('tui.detail.verOutdated', {
+          installed: plain(upd.installed),
+          target: plain(upd.target),
+        }),
+      )
+    } else if (upd?.status === 'up-to-date' && upd.installed) {
+      verVal = theme.ok(tr('tui.detail.verUpToDate', { installed: plain(upd.installed) }))
+    } else if (upd?.status === 'ahead' && upd.installed) {
+      verVal = theme.ok(tr('tui.detail.verAhead', { installed: plain(upd.installed) }))
+    } else if (row.installedVersion) {
+      verVal = `v${plain(row.installedVersion)}`
+    } else if (row.plugin === false) {
+      verVal = theme.warn(tr('tui.detail.pluginNotInstalled'))
+    } else {
+      verVal = theme.muted(tr('tui.detail.unknownPlain'))
+    }
+    out.push(...kvLines(tr('tui.detail.labelPluginVersion'), verVal, width, theme, locale))
+    if ((cliCmp?.status === 'outdated' || upd?.requiresCliUpgrade) && !isDevCliRuntime()) {
+      const cmd = cliUpgradeHintCommand(cliCmp?.channel)
+      const noteText = cliCmp?.target
+        ? tr('tui.detail.cliBehindWithVer', {
+            current: plain(state.version),
+            target: plain(cliCmp.target),
+            cmd,
+          })
+        : tr('tui.detail.cliBehind', { cmd })
+      out.push(
+        ...kvLines(
+          tr('tui.detail.labelCliUpdate'),
+          theme.warn(`! ${noteText}`),
+          width,
+          theme,
+          locale,
+        ),
+      )
+    }
+    const checkedLabel = state.updateCheck?.checking
+      ? theme.muted(tr('tui.update.checkingBusy'))
+      : `${formatCheckedAtText(state.updateCheck?.checkedAt, locale)}${
+          state.updateCheck?.error
+            ? ` · ${theme.warn(formatUpdateCheckError(state.updateCheck.error, locale))}`
+            : ''
+        } · ${theme.muted(tr('tui.detail.checkUpdateHint'))}`
+    out.push(...kvLines(tr('tui.detail.labelLastCheck'), checkedLabel, width, theme, locale))
+    out.push('')
+  }
+
   // 服务与权限区块
   out.push(sectionHeader(tr('tui.detail.serviceSection'), width, theme))
+  if (state.server?.reachable && state.server.version && !row.otherServer) {
+    const build = formatServerBuild(state.server.version, state.server.commit)
+    const builtDate = formatBuiltDate(state.server.builtAt)
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelServerBuild'),
+        builtDate ? `${build} · ${theme.muted(builtDate)}` : build,
+        width,
+        theme,
+        locale,
+      ),
+    )
+  }
   if (row.checking) {
     out.push(
       ...kvLines(
@@ -689,10 +1173,14 @@ function buildDetailBody(
   }
 
   if (row.otherServer && row.url) {
+    const otherBuild = row.otherServerBuild?.version
+      ? ` · ${formatServerBuild(row.otherServerBuild.version, row.otherServerBuild.commit)}`
+      : ''
+    const otherDate = formatBuiltDate(row.otherServerBuild?.builtAt)
     out.push(
       ...kvLines(
         tr('tui.detail.labelConfiguredUrl'),
-        theme.warn(shownUrl(row.url)),
+        `${theme.warn(shownUrl(row.url))}${theme.muted(otherBuild)}${otherDate ? theme.muted(` · ${otherDate}`) : ''}`,
         width,
         theme,
         locale,
@@ -721,7 +1209,11 @@ function buildDetailBody(
     row.hasCli === false ? tr('tui.detail.unknownNoCli') : tr('tui.detail.unknownPlain')
   const pluginText =
     row.plugin === true
-      ? theme.ok(tr('tui.detail.pluginInstalled'))
+      ? theme.ok(
+          row.installedVersion
+            ? `${tr('tui.detail.pluginInstalled')} (v${plain(row.installedVersion)})`
+            : tr('tui.detail.pluginInstalled'),
+        )
       : row.plugin === false
         ? theme.warn(tr('tui.detail.pluginNotInstalled'))
         : theme.muted(noCliNote)
@@ -742,6 +1234,18 @@ function buildDetailBody(
     ...kvLines(tr('tui.detail.labelMemory'), `${memLabel}${reenabled}`, width, theme, locale),
   )
 
+  if (row.hasConfigDrift) {
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelConfigState'),
+        theme.warn(tr('tui.detail.configDriftDesc')),
+        width,
+        theme,
+        locale,
+      ),
+    )
+  }
+
   if (row.legacyPlugin?.legacySource) {
     out.push(
       ...kvLines(
@@ -758,6 +1262,17 @@ function buildDetailBody(
       ...kvLines(
         tr('tui.detail.labelLegacyPlugin'),
         theme.warn(`! ${row.legacyPlugin.outdatedPlugin}`),
+        width,
+        theme,
+        locale,
+      ),
+    )
+  }
+  if (row.legacyPlugin?.staleToolCache) {
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelLegacyCache'),
+        theme.warn(tr('tui.detail.staleCacheDesc')),
         width,
         theme,
         locale,
@@ -784,21 +1299,36 @@ function buildDetailBody(
     )
   }
 
-  if (row.conflicts?.length) {
+  if (row.backupFiles?.length) {
     out.push(
       ...kvLines(
-        tr('tui.detail.labelConflicts'),
-        theme.error(`! ${conflictToolsText(row.conflicts, locale)}`),
+        tr('tui.detail.labelBackup'),
+        theme.muted(row.backupFiles.map((f) => plain(f)).join(sep)),
         width,
         theme,
         locale,
       ),
     )
-    for (const conflict of row.conflicts) {
+  }
+
+  const realConflicts = row.conflicts?.filter(isNonLegacyConflict) ?? []
+  if (realConflicts.length) {
+    const hasAuto = realConflicts.some((c) => c.removable)
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelConflicts'),
+        (hasAuto ? theme.error : theme.warn)(`! ${conflictToolsText(realConflicts, locale)}`),
+        width,
+        theme,
+        locale,
+      ),
+    )
+    for (const conflict of realConflicts) {
       const kind = conflict.removable
         ? tr('tui.detail.conflictRemovable')
         : tr('tui.detail.conflictHint')
-      pushWrapped(`${kind} · ${conflict.summary}`, '    ')
+      const hintSuffix = !conflict.removable && conflict.hint ? ` → ${conflict.hint}` : ''
+      pushWrapped(`${kind} · ${conflict.summary}${hintSuffix}`, '    ')
     }
   }
 
@@ -828,6 +1358,12 @@ function buildDetailBody(
       pushWrapped(tr('tui.guidance.invalid'))
     } else if (row.connection === 'broken') {
       pushWrapped(tr('tui.guidance.broken'))
+    } else if (hasRemovableRealConflict(row)) {
+      pushWrapped(tr('tui.guidance.conflict'))
+    } else if (hasLegacyFindings(row)) {
+      pushWrapped(tr('tui.guidance.legacy'))
+    } else if (row.pluginUpdate?.status === 'outdated') {
+      pushWrapped(tr('tui.guidance.outdated'))
     } else if (row.connection === 'manual') {
       pushWrapped(
         row.plugin ? tr('tui.guidance.manualPluginOn') : tr('tui.guidance.manualPluginOff'),
@@ -843,6 +1379,8 @@ function buildDetailBody(
       )
     } else if (row.plugin === false) {
       pushWrapped(tr('tui.guidance.pluginMissing'))
+    } else if (row.hasConfigDrift) {
+      pushWrapped(tr('tui.guidance.configDrift'))
     } else {
       pushWrapped(tr('tui.guidance.healthy'))
     }
@@ -877,27 +1415,17 @@ function detailMaxScroll(
   theme: CliTheme,
   locale: Locale,
 ): number {
-  const safeCols = Math.max(48, cols)
-  const safeRows = Math.max(12, rows)
-  const bodyRows = Math.max(4, safeRows - 4)
-  let width: number
-  let height: number
-  if (safeCols >= 84) {
-    const leftWidth = Math.min(36, Math.max(28, Math.floor(safeCols * 0.34)))
-    width = safeCols - leftWidth - 3
-    height = bodyRows
-  } else {
-    const { visible } = visiblePlatformRows(state)
-    const listHeight = Math.min(
-      Math.max(4, Math.floor(bodyRows * 0.45)),
-      Math.max(4, visible.length + 3),
-    )
-    width = safeCols
-    height = Math.max(2, bodyRows - listHeight - 1)
-  }
+  const { entries, uninstalledCount } = buildListDisplayEntries(state)
+  const layout = computeLayout(
+    cols,
+    rows,
+    entries.length,
+    uninstalledCount > 0,
+    Boolean(state.multiSelect),
+  )
   const row = selectedRowOf(state)
-  const bodyLines = buildDetailBody(state, row, width, theme, locale)
-  const contentSlots = Math.max(1, height - 2)
+  const bodyLines = buildDetailBody(state, row, layout.rightWidth, theme, locale)
+  const contentSlots = Math.max(1, layout.detailHeight - 2)
   return Math.max(0, bodyLines.length - contentSlots)
 }
 
@@ -915,7 +1443,8 @@ function renderClientDetail(
   const maxScroll = Math.max(0, bodyLines.length - contentSlots)
   const scroll = Math.max(0, Math.min(state.detailScroll, maxScroll))
 
-  const titleBadge = row ? rowBadge(row, state.spinnerFrame, theme, locale) : null
+  const titleBadge =
+    !state.multiSelect && row ? rowBadge(row, state.spinnerFrame, theme, locale) : null
   const scrollNote =
     bodyLines.length > contentSlots
       ? theme.muted(
@@ -924,7 +1453,11 @@ function renderClientDetail(
       : ''
 
   let headerLine: string
-  if (!row || !titleBadge) {
+  if (state.multiSelect) {
+    const count = checkedRowsOf(state).length
+    const left = ` ${theme.bold(tr('tui.multi.headerTitle', { count }))}`
+    headerLine = fitWidth(`${left}${scrollNote}`, width)
+  } else if (!row || !titleBadge) {
     headerLine = fitWidth(` ${theme.bold(tr('tui.detail.overview'))}${scrollNote}`, width)
   } else {
     const rawLeft = ` ${theme.bold(row.name)}  ${theme.muted(row.id)}`
@@ -948,6 +1481,70 @@ function renderClientDetail(
   return lines.slice(0, height)
 }
 
+export interface PriorityKeycapItem {
+  text: string
+  priority: number
+}
+
+// 按优先级筛选底栏键帽，再还原原始视觉顺序；发生溢出时末尾追加 … 提示
+export function fitPriorityKeycaps(
+  items: PriorityKeycapItem[],
+  budget: number,
+  overflowToken = '…',
+): string {
+  const indexed = items.map((item, idx) => ({ ...item, idx, width: displayWidth(item.text) }))
+  const byPriority = [...indexed].sort((a, b) => a.priority - b.priority || a.idx - b.idx)
+  const chosen: typeof indexed = []
+  let used = 1 // 前导空格
+  const ovW = displayWidth(overflowToken)
+  for (const item of byPriority) {
+    const add = (chosen.length ? 2 : 0) + item.width
+    const needOv = chosen.length + 1 < items.length ? 2 + ovW : 0
+    if (used + add + needOv <= budget) {
+      chosen.push(item)
+      used += add
+    }
+  }
+  // 极端窄屏连带 … 放不下任何一项时，尝试放入最高优先级单键帽并截断
+  if (!chosen.length && byPriority.length) {
+    return ` ${truncateWidth(byPriority[0].text, Math.max(1, budget - 1))}`
+  }
+  chosen.sort((a, b) => a.idx - b.idx)
+  const hasOverflow = chosen.length < items.length
+  const body = chosen.map((it) => it.text).join('  ')
+  return hasOverflow ? ` ${body}  ${overflowToken}` : ` ${body}`
+}
+
+function primaryEnterLabel(
+  state: TuiState,
+  row: PlatformRow | null,
+  ready: boolean,
+  locale: Locale,
+): string {
+  const tr = tFor(locale)
+  if (!state.url && !state.server) return tr('tui.key.configureServer')
+  if (!row) return tr('tui.key.menu')
+  if (ready) {
+    if (row.connection === 'invalid') return tr('tui.key.reauth')
+    if (row.connection === 'broken') return tr('tui.key.repair')
+    if (hasRemovableRealConflict(row)) return tr('tui.key.clean')
+    if (hasLegacyFindings(row)) return tr('tui.key.migrate')
+    if (row.pluginUpdate?.status === 'outdated') return tr('tui.key.updatePlugin')
+    if ((row.connection !== 'ok' || row.otherServer) && PLATFORMS[row.id]?.setup) {
+      return tr('tui.key.connect')
+    }
+    if (row.connection === 'ok' && row.plugin === false) return tr('tui.key.installPlugin')
+    if (row.connection === 'ok' && row.hasConfigDrift) return tr('tui.key.syncConfig')
+  } else if (hasRemovableRealConflict(row)) {
+    return tr('tui.key.clean')
+  }
+  return tr('tui.key.menu')
+}
+
+function compactKeyOnly(key: string, theme: CliTheme): string {
+  return theme.color ? theme.keycap(key, '').trimEnd() : `[${key}]`
+}
+
 function renderBottomBar(
   state: TuiState,
   cols: number,
@@ -956,6 +1553,7 @@ function renderBottomBar(
   splitCol?: number,
 ): [string, string] {
   const tr = tFor(locale)
+  const compact = cols < 68
   const spinner = SPINNER_FRAMES[state.spinnerFrame % SPINNER_FRAMES.length]
   let statusRow: string
   if (state.toast) {
@@ -977,73 +1575,163 @@ function renderBottomBar(
 
   const row = selectedRowOf(state)
   const ready = isServerReady(state.server)
-  const { uninstalledCount } = visiblePlatformRows(state)
-  const anyRemovableConflict =
-    Boolean(row?.conflicts?.some((c) => c.removable)) ||
-    state.platforms.some((p) => p.conflicts?.some((c) => c.removable))
-
+  const { visible } = visiblePlatformRows(state)
   const unconfigured = !state.url && !state.server
-  const items: string[] = [theme.keycap('↑↓', tr('tui.key.select'))]
-  if (unconfigured) {
-    items.push(theme.keycap('s', tr('tui.key.configureServer')))
-    items.push(theme.keycap('l', tr('tui.key.startLocal')))
-  }
-  let hasPluginKey = false
-  if (
-    ready &&
-    migrationCandidates({ server: state.server, platforms: state.platforms }).length > 0
-  ) {
-    items.push(theme.keycap('M', tr('tui.key.migrate')))
-  }
-  if (row && ready) {
-    if (row.connection === 'invalid') {
-      items.push(theme.keycap('Enter', tr('tui.key.reauth')))
-    } else if (row.connection !== 'ok' || row.otherServer) {
-      if (PLATFORMS[row.id].setup) items.push(theme.keycap('Enter', tr('tui.key.connect')))
-    } else if (row.plugin === false) {
-      items.push(theme.keycap('p', tr('tui.key.installPlugin')))
-      hasPluginKey = true
-    }
-  }
-  if (ready && connectCandidates(state).length > 0) {
-    items.push(theme.keycap('a', tr('tui.key.batch')))
-  }
-  if (row) {
-    if (!hasPluginKey) items.push(theme.keycap('p', tr('tui.key.plugin')))
-    items.push(theme.keycap('d', tr('tui.key.doctor')))
-  }
-  if (canMigrateRow(row, ready)) items.push(theme.keycap('i', tr('tui.key.import')))
-  if (anyRemovableConflict) items.push(theme.keycap('x', tr('tui.key.clean')))
-  if (canDisableClaudeMemory(row)) items.push(theme.keycap('m', tr('tui.key.claudeMemory')))
-  if (row && canDisable(row)) items.push(theme.keycap('u', tr('tui.key.disconnect')))
-  if (!unconfigured) {
-    items.push(theme.keycap('s', tr('tui.key.server')))
-    if (!state.server || !state.server.reachable || isLocalUrl(state.url)) {
-      items.push(theme.keycap('l', tr('tui.key.docker')))
-    }
-  }
-  if (state.url) items.push(theme.keycap('o', tr('tui.key.web')))
-  if (manualInstallCommands(row).length || state.url) {
-    items.push(theme.keycap('y', tr('tui.key.copy')))
-  }
-  if (uninstalledCount > 0) items.push(theme.keycap('Tab', tr('tui.key.uninstalled')))
-  items.push(theme.keycap('r', tr('tui.key.refresh')))
 
-  const tail =
-    cols >= 68
-      ? ` ${theme.keycap('L', tr('tui.key.lang'))}  ${theme.keycap('?', tr('tui.key.help'))}  ${theme.keycap('q', tr('tui.key.quit'))} `
-      : ` ${theme.keycap('L', tr('tui.key.langShort'))} ${theme.keycap('?', tr('tui.key.help'))} ${theme.keycap('q', tr('tui.key.quit'))} `
+  const items: PriorityKeycapItem[] = state.multiSelect
+    ? [
+        { text: theme.keycap('↑↓', tr('tui.key.select')), priority: 5 },
+        { text: theme.keycap('Space', tr('tui.key.toggleCheck')), priority: 1 },
+        { text: theme.keycap('a', tr('tui.key.selectAll')), priority: 4 },
+        { text: theme.keycap('Enter', tr('tui.key.batchMenu')), priority: 2 },
+        { text: theme.keycap('Esc', tr('tui.key.exitMulti')), priority: 3 },
+      ]
+    : unconfigured
+      ? [
+          { text: theme.keycap('↑↓', tr('tui.key.select')), priority: 6 },
+          { text: theme.keycap('s', tr('tui.key.configureServer')), priority: 1 },
+          { text: theme.keycap('l', tr('tui.key.startLocal')), priority: 3 },
+          { text: theme.keycap('m', tr('tui.key.menu')), priority: 2 },
+          { text: theme.keycap('U', tr('tui.key.checkUpdate')), priority: 4 },
+        ]
+      : [
+          { text: theme.keycap('↑↓', tr('tui.key.select')), priority: 6 },
+          {
+            text: theme.keycap('Enter', primaryEnterLabel(state, row, ready, locale)),
+            priority: 1,
+          },
+          ...(visible.length > 0
+            ? [{ text: theme.keycap('Space', tr('tui.key.multiSelect')), priority: 3 }]
+            : []),
+          { text: theme.keycap('m', tr('tui.key.menu')), priority: 2 },
+          { text: theme.keycap('U', tr('tui.key.checkUpdate')), priority: 4 },
+          { text: theme.keycap('s', tr('tui.key.server')), priority: 5 },
+        ]
+
+  const tail = !compact
+    ? ` ${theme.keycap('L', tr('tui.key.lang'))}  ${theme.keycap('?', tr('tui.key.help'))}  ${theme.keycap('q', tr('tui.key.quit'))} `
+    : ` ${theme.keycap('L', tr('tui.key.langShort'))} ${compactKeyOnly('?', theme)} ${compactKeyOnly('q', theme)} `
   const tailW = displayWidth(tail)
   const budget = Math.max(8, cols - tailW - 1)
-  let bar = ' '
-  for (const item of items) {
-    const piece = bar === ' ' ? item : `  ${item}`
-    if (displayWidth(bar) + displayWidth(piece) > budget) break
-    bar += piece
-  }
+  const bar = fitPriorityKeycaps(items, budget, theme.muted('…'))
   const tailGap = Math.max(1, cols - displayWidth(bar) - tailW)
   const shortcutRow = theme.barSurface(fitWidth(`${bar}${' '.repeat(tailGap)}${tail}`, cols))
   return [statusRow, shortcutRow]
+}
+
+function multiselectMetrics(
+  modal: Extract<TuiModal, { kind: 'multiselect' }>,
+  cols: number,
+  rows: number,
+  locale: Locale,
+): {
+  width: number
+  promptLines: string[]
+  hintLines: string[]
+  maxOpts: number
+  compact: boolean
+} {
+  const tr = tFor(locale)
+  const maxBoxWidth = Math.max(32, cols - 4)
+  const width = Math.min(maxBoxWidth, 68)
+  const innerW = Math.max(16, width - 6)
+  const compact = rows <= 14
+  const promptLines = wrapWidth(modal.prompt, innerW)
+  const hintLines = wrapWidth(tr('tui.modal.multiselectHint'), innerW)
+  const blanks = compact ? 0 : 2
+  const errLines = modal.error ? (compact ? 1 : 2) : 0
+  const outerMargin = compact ? 0 : 2
+  const overhead = 2 + promptLines.length + blanks + errLines + hintLines.length
+  const maxOpts = Math.max(1, rows - outerMargin - overhead)
+  return { width, promptLines, hintLines, maxOpts, compact }
+}
+
+function confirmMetrics(
+  modal: Extract<TuiModal, { kind: 'confirm' }>,
+  cols: number,
+  rows: number,
+  theme: CliTheme,
+  locale: Locale,
+): {
+  width: number
+  wrapped: string[]
+  choiceLines: string[]
+  bodyCap: number
+  needsScroll: boolean
+} {
+  const tr = tFor(locale)
+  const maxBoxWidth = Math.max(32, cols - 4)
+  const width = Math.min(maxBoxWidth, 72)
+  const innerW = Math.max(16, width - 6)
+  const wrapped: string[] = []
+  for (const line of modal.lines) {
+    wrapped.push(...(line ? wrapWidth(line, innerW) : ['']))
+  }
+  const yesBtn = modal.value
+    ? `${modal.danger ? theme.error('●') : theme.ok('●')} ${theme.bold(modal.yesLabel)}`
+    : `${theme.muted('○')} ${modal.yesLabel}`
+  const noBtn = !modal.value
+    ? `${theme.ok('●')} ${theme.bold(modal.noLabel)}`
+    : `${theme.muted('○')} ${modal.noLabel}`
+  const buttons = `${yesBtn}   /   ${noBtn}`
+  const hint = theme.muted(
+    rows <= 14 ? tr('tui.modal.confirmHintCompact') : tr('tui.modal.confirmHint'),
+  )
+  const qLines = wrapWidth(theme.bold(modal.question), innerW)
+  const choiceLines =
+    displayWidth(`${buttons}   ${hint}`) <= innerW
+      ? [...qLines, `${buttons}   ${hint}`]
+      : [...qLines, buttons, ...wrapWidth(hint, innerW)]
+  const outerMargin = rows <= 14 ? 0 : 2
+  const sepLines = wrapped.length ? 1 : 0
+  const baseCap = Math.max(1, rows - outerMargin - 2 - sepLines - choiceLines.length)
+  const needsScroll = wrapped.length > baseCap
+  const bodyCap = needsScroll ? Math.max(1, baseCap - 1) : baseCap
+  return { width, wrapped, choiceLines, bodyCap, needsScroll }
+}
+
+function menuMetrics(
+  modal: Extract<TuiModal, { kind: 'menu' }>,
+  cols: number,
+  rows: number,
+): { width: number; innerW: number; promptLines: string[]; bodyCap: number; compact: boolean } {
+  const maxBoxWidth = Math.max(32, cols - 4)
+  const width = Math.min(maxBoxWidth, 68)
+  const innerW = Math.max(16, width - 6)
+  const compact = rows <= 14
+  const promptLines = modal.prompt ? wrapWidth(modal.prompt, innerW) : []
+  const promptRows = promptLines.length ? promptLines.length + (compact ? 0 : 1) : 0
+  const outerMargin = compact ? 0 : 2
+  // top(1) + prompt + entries + sep(1) + footer(1) + bottom(1)
+  const overhead = 4 + promptRows
+  const bodyCap = Math.max(1, rows - outerMargin - overhead)
+  return { width, innerW, promptLines, bodyCap, compact }
+}
+
+function nextSelectableMenuIndex(entries: TuiMenuEntry[], start: number, delta: 1 | -1): number {
+  const len = entries.length
+  if (!len) return 0
+  for (let step = 1; step <= len; step++) {
+    const idx = (start + delta * step + len) % len
+    if (entries[idx]?.kind === 'item') return idx
+  }
+  return start
+}
+
+function adjustMenuScroll(
+  entries: TuiMenuEntry[],
+  cursor: number,
+  scroll: number,
+  bodyCap: number,
+): number {
+  const maxScroll = Math.max(0, entries.length - bodyCap)
+  let next = Math.max(0, Math.min(scroll, maxScroll))
+  if (cursor < next) {
+    next = cursor > 0 && entries[cursor - 1]?.kind === 'section' ? cursor - 1 : cursor
+  } else if (cursor >= next + bodyCap) {
+    next = cursor - bodyCap + 1
+  }
+  return Math.max(0, Math.min(next, maxScroll))
 }
 
 function buildModalBox(
@@ -1065,71 +1753,115 @@ function buildModalBox(
       showCursor: true,
       theme,
     })
+    const compact = rows <= 14
     const lines = [
-      modal.prompt,
-      '',
+      ...wrapWidth(modal.prompt, innerInputWidth),
+      ...(compact ? [] : ['']),
       `${theme.rule('>')} ${rendered.text}`,
-      ...(modal.error ? ['', theme.error(`! ${modal.error}`)] : []),
-      '',
+      ...(modal.error ? [...(compact ? [] : ['']), theme.error(`! ${modal.error}`)] : []),
+      ...(compact ? [] : ['']),
       theme.muted(tr('tui.modal.textHint')),
     ]
     return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
   }
 
   if (modal.kind === 'confirm') {
-    const width = Math.min(maxBoxWidth, 72)
-    const maxLines = Math.max(3, rows - 10)
-    const wrapped: string[] = []
-    for (const line of modal.lines) {
-      wrapped.push(...wrapWidth(line, width - 6))
-    }
-    const clipped =
-      wrapped.length > maxLines
-        ? [
-            ...wrapped.slice(0, maxLines - 1),
-            theme.muted(tr('tui.modal.omittedLines', { count: wrapped.length - maxLines + 1 })),
-          ]
-        : wrapped
-    const yesBtn = modal.value
-      ? `${modal.danger ? theme.error('●') : theme.ok('●')} ${theme.bold(modal.yesLabel)}`
-      : `${theme.muted('○')} ${modal.yesLabel}`
-    const noBtn = !modal.value
-      ? `${theme.ok('●')} ${theme.bold(modal.noLabel)}`
-      : `${theme.muted('○')} ${modal.noLabel}`
-    const buttons = `${yesBtn}   /   ${noBtn}`
-    const hint = theme.muted(tr('tui.modal.confirmHint'))
-    const choiceLines =
-      displayWidth(`${buttons}   ${hint}`) <= width - 6
-        ? [theme.bold(modal.question), `${buttons}   ${hint}`]
-        : [theme.bold(modal.question), buttons, ...wrapWidth(hint, width - 6)]
-    const sections = [...(clipped.length ? [{ lines: clipped }] : []), { lines: choiceLines }]
+    const { width, wrapped, choiceLines, bodyCap, needsScroll } = confirmMetrics(
+      modal,
+      cols,
+      rows,
+      theme,
+      locale,
+    )
+    const maxScroll = Math.max(0, wrapped.length - bodyCap)
+    const scroll = Math.max(0, Math.min(modal.scroll ?? 0, maxScroll))
+    const visibleBody = needsScroll
+      ? [
+          ...wrapped.slice(scroll, scroll + bodyCap),
+          theme.muted(
+            tr('tui.modal.confirmScrollNote', {
+              range: `${scroll + 1}-${Math.min(wrapped.length, scroll + bodyCap)}/${wrapped.length}`,
+            }),
+          ),
+        ]
+      : wrapped
+    const sections = [
+      ...(visibleBody.length ? [{ lines: visibleBody }] : []),
+      { lines: choiceLines },
+    ]
     return renderBox({ title: modal.title, width, theme, sections })
   }
 
+  if (modal.kind === 'menu') {
+    const { width, innerW, promptLines, bodyCap, compact } = menuMetrics(modal, cols, rows)
+    const scroll = adjustMenuScroll(modal.entries, modal.cursor, modal.scroll, bodyCap)
+    const slice = modal.entries.slice(scroll, scroll + bodyCap)
+    const entryLines = slice.map((entry, idx) => {
+      const realIdx = scroll + idx
+      if (entry.kind === 'section') {
+        const label = entry.danger ? theme.error(entry.label) : theme.muted(entry.label)
+        return ` ${label}`
+      }
+      const active = realIdx === modal.cursor
+      const ptr = active ? (entry.danger ? theme.error('›') : theme.bold('›')) : ' '
+      const shortcutText = entry.shortcut ? `[${entry.shortcut}]` : ''
+      const shortcutW = shortcutText ? displayWidth(shortcutText) + 2 : 0
+      const textBudget = Math.max(8, innerW - 2 - shortcutW)
+      const baseLabel = entry.danger
+        ? active
+          ? theme.bold(theme.error(entry.label))
+          : theme.error(entry.label)
+        : active
+          ? theme.bold(entry.label)
+          : entry.label
+      const hintPart = entry.hint ? theme.muted(` · ${entry.hint}`) : ''
+      const leftShown = truncateWidth(`${baseLabel}${hintPart}`, textBudget)
+      if (!shortcutText) return `${ptr} ${leftShown}`
+      const gap = Math.max(1, innerW - 2 - displayWidth(leftShown) - displayWidth(shortcutText))
+      return `${ptr} ${leftShown}${' '.repeat(gap)}${theme.muted(shortcutText)}`
+    })
+    const scrollable = modal.entries.length > bodyCap
+    const range = `${scroll + 1}-${Math.min(modal.entries.length, scroll + slice.length)}/${modal.entries.length}`
+    const footerRaw = scrollable
+      ? tr('tui.modal.menuScrollFooter', { range })
+      : tr('tui.modal.menuFooter')
+    const headLines = promptLines.length ? [...promptLines, ...(compact ? [] : [''])] : []
+    return renderBox({
+      title: modal.title,
+      width,
+      theme,
+      sections: [
+        { lines: [...headLines, ...entryLines] },
+        { lines: [theme.muted(truncateWidth(footerRaw, innerW))] },
+      ],
+    })
+  }
+
   if (modal.kind === 'multiselect') {
-    const width = Math.min(maxBoxWidth, 68)
-    const maxOpts = Math.max(3, rows - 10)
+    const { width, promptLines, hintLines, maxOpts, compact } = multiselectMetrics(
+      modal,
+      cols,
+      rows,
+      locale,
+    )
     const scroll = Math.max(0, Math.min(modal.scroll, Math.max(0, modal.options.length - maxOpts)))
     const slice = modal.options.slice(scroll, scroll + maxOpts)
     const selectedSet = new Set(modal.selected)
     const optLines = slice.map((opt, idx) => {
       const realIdx = scroll + idx
       const ptr = realIdx === modal.cursor ? theme.bold('›') : ' '
-      const box = selectedSet.has(opt.value) ? theme.ok('[✓]') : theme.muted('[ ]')
+      const box = selectedSet.has(opt.value) ? theme.ok('[x]') : theme.muted('[ ]')
       const label = realIdx === modal.cursor ? theme.bold(opt.label) : opt.label
       const hint = opt.hint ? theme.muted(` (${opt.hint})`) : ''
       return `${ptr} ${box} ${label}${hint}`
     })
-    const hintLines = wrapWidth(tr('tui.modal.multiselectHint'), Math.max(16, width - 6)).map(
-      (line) => theme.muted(line),
-    )
     const lines = [
-      modal.prompt,
-      '',
+      ...promptLines,
+      ...(compact ? [] : ['']),
       ...optLines,
-      ...(modal.error ? ['', theme.error(`! ${modal.error}`)] : []),
-      '',
-      ...hintLines,
+      ...(modal.error ? [...(compact ? [] : ['']), theme.error(`! ${modal.error}`)] : []),
+      ...(compact ? [] : ['']),
+      ...hintLines.map((line) => theme.muted(line)),
     ]
     return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
   }
@@ -1137,6 +1869,7 @@ function buildModalBox(
   if (modal.kind === 'language') {
     const width = Math.min(maxBoxWidth, 56)
     const innerTextWidth = Math.max(16, width - 6)
+    const compact = rows <= 14
     const optLines = modal.options.map((opt, idx) => {
       const active = idx === modal.cursor
       const ptr = active ? theme.bold('›') : ' '
@@ -1152,7 +1885,13 @@ function buildModalBox(
     const footerLines = wrapWidth(tr('tui.languageFooter'), innerTextWidth).map((line) =>
       theme.muted(line),
     )
-    const lines = [modal.prompt, '', ...optLines, '', ...footerLines]
+    const lines = [
+      modal.prompt,
+      ...(compact ? [] : ['']),
+      ...optLines,
+      ...(compact ? [] : ['']),
+      ...footerLines,
+    ]
     return renderBox({ title: modal.title, width, theme, sections: [{ lines }] })
   }
 
@@ -1175,31 +1914,42 @@ function buildModalBox(
       maxBoxWidth,
       Math.max(58, displayWidth(openLine) + 6, innerWidth + 24, displayWidth(footerLeft) + 14),
     )
+    const contentW = Math.max(16, width - 4)
+    const compact = rows <= 14
     const urlLines =
-      displayWidth(openLine) <= width - 4 ? [openLine] : wrapWidth(openLine, width - 4)
+      displayWidth(openLine) <= contentW
+        ? [openLine]
+        : compact
+          ? [truncateWidth(cleanUrl, contentW)]
+          : wrapWidth(openLine, contentW)
     const codeBoxTop = `${theme.rule('┌')}${theme.rule('─'.repeat(innerWidth))}${theme.rule('┐')}`
     const codeBoxMidLeft = `${theme.rule('│')}  ${theme.bold(truncateWidth(spaced, innerWidth - 4))}  ${theme.rule('│')}`
     const codeBoxBot = `${theme.rule('└')}${theme.rule('─'.repeat(innerWidth))}${theme.rule('┘')}`
-    const inlineStatus = displayWidth(`${codeBoxMidLeft}  ${statusTag}`) <= width - 4
-    const codeLines = inlineStatus
-      ? [codeBoxTop, `${codeBoxMidLeft}  ${statusTag}`, codeBoxBot]
-      : [codeBoxTop, codeBoxMidLeft, codeBoxBot, statusTag]
-    const inlineFooter = displayWidth(footerLeft) + 2 + displayWidth(clock) <= width - 4
+    const inlineStatus = displayWidth(`${codeBoxMidLeft}  ${statusTag}`) <= contentW
+    const codeLines = compact
+      ? [`${theme.bold(spaced)}  ${statusTag}`]
+      : inlineStatus
+        ? [codeBoxTop, `${codeBoxMidLeft}  ${statusTag}`, codeBoxBot]
+        : [codeBoxTop, codeBoxMidLeft, codeBoxBot, statusTag]
+    const inlineFooter = displayWidth(footerLeft) + 2 + displayWidth(clock) <= contentW
     const footerLines = inlineFooter
       ? [
-          `${footerLeft}${' '.repeat(Math.max(2, width - 4 - displayWidth(footerLeft) - displayWidth(clock)))}${clock}`,
+          `${footerLeft}${' '.repeat(Math.max(2, contentW - displayWidth(footerLeft) - displayWidth(clock)))}${clock}`,
         ]
-      : [
-          ...wrapWidth(footerLeft, Math.max(16, width - 4)),
-          `${' '.repeat(Math.max(0, width - 4 - displayWidth(clock)))}${clock}`,
-        ]
+      : compact
+        ? [truncateWidth(`[o] [c] [Esc]  ${clock}`, contentW)]
+        : [
+            ...wrapWidth(footerLeft, contentW),
+            `${' '.repeat(Math.max(0, contentW - displayWidth(clock)))}${clock}`,
+          ]
+    const spacer = compact ? [] : ['']
     return renderBox({
       title: modal.title,
       width,
       theme,
       sections: [
         {
-          lines: [...codeLines, '', ...urlLines, '', ...footerLines],
+          lines: [...codeLines, ...spacer, ...urlLines, ...spacer, ...footerLines],
         },
       ],
     })
@@ -1290,9 +2040,10 @@ function buildModalBox(
     return renderBox({ title: modal.title, width, theme, sections: [{ lines: compactLines }] })
   }
 
-  // help / report
+  // help / report（动态算高防矮屏裁切）
   const maxWidth = modal.kind === 'report' ? Math.min(maxBoxWidth, 92) : Math.min(maxBoxWidth, 76)
-  const maxLines = Math.max(5, rows - 6)
+  const outerMargin = rows <= 14 ? 0 : 4
+  const maxLines = Math.max(3, rows - outerMargin - 2)
   const wrapped: string[] = []
   for (const line of modal.lines) {
     wrapped.push(...(line ? wrapWidth(line, Math.max(16, maxWidth - 6)) : ['']))
@@ -1306,7 +2057,7 @@ function buildModalBox(
       sections: [{ lines: wrapped }],
     })
   }
-  const bodyCap = Math.max(3, maxLines - 2)
+  const bodyCap = Math.max(1, maxLines - 2)
   const maxScroll = Math.max(0, wrapped.length - bodyCap)
   const scroll = Math.max(0, Math.min(modal.scroll ?? 0, maxScroll))
   const visibleSlice = wrapped.slice(scroll, scroll + bodyCap)
@@ -1359,42 +2110,39 @@ export function renderTuiFrame(
   theme: CliTheme = createTheme({ color: true }),
   locale: Locale = state.locale ?? getLocale(),
 ): string[] {
-  const safeCols = Math.max(48, cols)
-  const safeRows = Math.max(12, rows)
-  const wide = safeCols >= 84
-  const leftWidth = wide ? Math.min(36, Math.max(28, Math.floor(safeCols * 0.34))) : safeCols
-  const splitCol = wide ? leftWidth + 1 : undefined
-  const [top0, top1] = renderTopBar(state, safeCols, theme, locale, splitCol)
-  const [bot0, bot1] = renderBottomBar(state, safeCols, theme, locale, splitCol)
-  const bodyRows = Math.max(4, safeRows - 4)
+  const { entries, uninstalledCount } = buildListDisplayEntries(state)
+  const layout = computeLayout(
+    cols,
+    rows,
+    entries.length,
+    uninstalledCount > 0,
+    Boolean(state.multiSelect),
+  )
+  const [top0, top1] = renderTopBar(state, layout.cols, theme, locale, layout.splitCol)
+  const [bot0, bot1] = renderBottomBar(state, layout.cols, theme, locale, layout.splitCol)
 
   const bodyLines: string[] = []
-  if (wide) {
-    const rightWidth = safeCols - leftWidth - 3
-    const leftPane = renderClientList(state, leftWidth, bodyRows, theme, locale)
-    const rightPane = renderClientDetail(state, rightWidth, bodyRows, theme, locale)
+  if (layout.wide) {
+    const leftPane = renderClientList(state, layout.leftWidth, layout.bodyRows, theme, locale)
+    const rightPane = renderClientDetail(state, layout.rightWidth, layout.bodyRows, theme, locale)
     const sep = theme.hairline(' │ ')
     const cross = theme.hairline('─┼─')
-    for (let i = 0; i < bodyRows; i++) {
+    for (let i = 0; i < layout.bodyRows; i++) {
       bodyLines.push(
-        `${fitWidth(leftPane[i] ?? '', leftWidth)}${i === 1 ? cross : sep}${fitWidth(rightPane[i] ?? '', rightWidth)}`,
+        `${fitWidth(leftPane[i] ?? '', layout.leftWidth)}${i === 1 ? cross : sep}${fitWidth(rightPane[i] ?? '', layout.rightWidth)}`,
       )
     }
   } else {
-    const { visible } = visiblePlatformRows(state)
-    const listHeight = Math.min(
-      Math.max(4, Math.floor(bodyRows * 0.45)),
-      Math.max(4, visible.length + 3),
-    )
-    const detailHeight = Math.max(2, bodyRows - listHeight - 1)
-    bodyLines.push(...renderClientList(state, safeCols, listHeight, theme, locale))
-    bodyLines.push(theme.hairline('─'.repeat(safeCols)))
-    bodyLines.push(...renderClientDetail(state, safeCols, detailHeight, theme, locale))
+    bodyLines.push(...renderClientList(state, layout.cols, layout.listHeight, theme, locale))
+    bodyLines.push(theme.hairline('─'.repeat(layout.cols)))
+    bodyLines.push(...renderClientDetail(state, layout.cols, layout.detailHeight, theme, locale))
   }
 
-  const base = [top0, top1, ...bodyLines.slice(0, bodyRows), bot0, bot1]
-  while (base.length < safeRows) base.push(' '.repeat(safeCols))
-  return state.modal ? overlayModal(base, state.modal, safeCols, safeRows, theme, locale) : base
+  const base = [top0, top1, ...bodyLines.slice(0, layout.bodyRows), bot0, bot1]
+  while (base.length < layout.rows) base.push(' '.repeat(layout.cols))
+  return state.modal
+    ? overlayModal(base, state.modal, layout.cols, layout.rows, theme, locale)
+    : base
 }
 
 type KeypressInput = Reader & {
@@ -1440,6 +2188,9 @@ export async function runTui({
     platforms: [],
     selectedId: '',
     showUninstalled: false,
+    multiSelect: false,
+    checkedIds: [],
+    updateCheck: null,
     listScroll: 0,
     detailScroll: 0,
     spinnerFrame: 0,
@@ -1457,12 +2208,16 @@ export async function runTui({
   let onboardingPrompted = false
   let modalHandler: ((str: string, key: LineInputKey) => void) | null = null
   let spinTimer: ReturnType<typeof setInterval> | null = null
+  let autoUpdateAbort: AbortController | null = null
 
   const syncSpinner = () => {
     const active =
       !settled &&
       Boolean(
-        state.busyLabel || state.server?.checking || state.platforms.some((row) => row.checking),
+        state.busyLabel ||
+        state.server?.checking ||
+        state.updateCheck?.checking ||
+        state.platforms.some((row) => row.checking),
       )
     if (active && !spinTimer) {
       spinTimer = setInterval(() => {
@@ -1487,13 +2242,23 @@ export async function runTui({
     paint()
   }
 
+  const currentDistTags = (): { latest?: string | null; edge?: string | null } | null => {
+    const upd = state.updateCheck
+    if (!upd || (!upd.latest && !upd.edge)) return null
+    return { latest: upd.latest, edge: upd.edge }
+  }
+
   const syncSelected = () => {
     const { visible } = visiblePlatformRows(state)
+    const visibleIds = new Set(visible.map((row) => row.id))
+    if (state.checkedIds?.length) {
+      state.checkedIds = state.checkedIds.filter((id) => visibleIds.has(id))
+    }
     if (!visible.length) {
       state.selectedId = ''
       return
     }
-    if (!visible.some((row) => row.id === state.selectedId)) {
+    if (!visibleIds.has(state.selectedId)) {
       state.selectedId = visible[0].id
       state.detailScroll = 0
     }
@@ -1515,14 +2280,27 @@ export async function runTui({
     state.server = url ? { url, reachable: false, problem: null, checking: true } : null
 
     const ids = Object.keys(PLATFORMS)
-    const locals = await Promise.all(
-      ids.map((id) => deps.scanLocalPlatform(id, { env: scanEnv, cwd, url })),
-    )
+    const [locals, cached] = await Promise.all([
+      Promise.all(ids.map((id) => deps.scanLocalPlatform(id, { env: scanEnv, cwd, url }))),
+      deps.readUpdateCache(scanEnv).catch(() => null),
+    ])
     if (gen !== scanGen) return
 
-    state.platforms = locals.map(({ row }) =>
-      state.pendingById[row.id] ? { ...row, pending: state.pendingById[row.id] } : row,
-    )
+    if (cached && (cached.checkedAt || cached.latest || cached.edge)) {
+      state.updateCheck = {
+        checkedAt: cached.checkedAt ?? null,
+        latest: cached.latest ?? null,
+        edge: cached.edge ?? null,
+        checking: false,
+      }
+    }
+    const distTags = currentDistTags()
+    state.platforms = locals.map(({ row }) => {
+      const withUpdate = applyUpdateCacheToRow(row, distTags, state.version)
+      return state.pendingById[row.id]
+        ? { ...withUpdate, pending: state.pendingById[row.id] }
+        : withUpdate
+    })
     initialScanDone = true
     syncSelected()
     paint()
@@ -1550,21 +2328,62 @@ export async function runTui({
       )
     }
 
+    const probeCache = new Map<string, Promise<ServerProbe>>()
     for (const { row, config } of locals) {
       if (!config) continue
       tasks.push(
-        deps.verifyPlatformRemote(row, config, scanLocale).then((verified) => {
-          if (gen !== scanGen) return
-          const idx = state.platforms.findIndex((p) => p.id === row.id)
-          if (idx >= 0) {
-            state.platforms[idx] = state.pendingById[row.id]
-              ? { ...verified, pending: state.pendingById[row.id] }
-              : verified
-            paint()
-          }
-        }),
+        deps
+          .verifyPlatformRemote(row, config, { env: scanEnv, locale: scanLocale, probeCache })
+          .then((verified) => {
+            if (gen !== scanGen) return
+            const idx = state.platforms.findIndex((p) => p.id === row.id)
+            if (idx >= 0) {
+              const withUpdate = applyUpdateCacheToRow(verified, currentDistTags(), state.version)
+              state.platforms[idx] = state.pendingById[row.id]
+                ? { ...withUpdate, pending: state.pendingById[row.id] }
+                : withUpdate
+              paint()
+            }
+          }),
       )
     }
+
+    if (deps.shouldAutoCheckUpdates(scanEnv)) {
+      autoUpdateAbort?.abort()
+      const controller = new AbortController()
+      autoUpdateAbort = controller
+      state.updateCheck = {
+        checkedAt: state.updateCheck?.checkedAt ?? null,
+        latest: state.updateCheck?.latest ?? null,
+        edge: state.updateCheck?.edge ?? null,
+        checking: true,
+      }
+      paint()
+      // 后台非阻塞检查更新，避免拖住 refreshAll 或阻塞键盘交互
+      void deps
+        .checkUpdates({ env: scanEnv, force: false, signal: controller.signal })
+        .then((res) => {
+          if (settled || gen !== scanGen) return
+          state.updateCheck = {
+            checkedAt: res.checkedAt,
+            latest: res.latest,
+            edge: res.edge,
+            ...(res.error ? { error: res.error } : {}),
+            checking: false,
+          }
+          const nextTags = currentDistTags()
+          state.platforms = state.platforms.map((row) =>
+            applyUpdateCacheToRow(row, nextTags, state.version),
+          )
+          paint()
+        })
+        .catch(() => {
+          if (settled || gen !== scanGen) return
+          if (state.updateCheck) state.updateCheck = { ...state.updateCheck, checking: false }
+          paint()
+        })
+    }
+
     await Promise.all(tasks)
   }
 
@@ -1629,7 +2448,7 @@ export async function runTui({
     question,
     yesLabel = tr()('tui.modal.defaultYes'),
     noLabel = tr()('tui.modal.defaultNo'),
-    initialValue = true,
+    initialValue,
     danger = false,
   }: {
     title: string
@@ -1641,15 +2460,16 @@ export async function runTui({
     danger?: boolean
   }): Promise<boolean> =>
     new Promise((resolve) => {
-      const modal: TuiModal = {
+      const modal: Extract<TuiModal, { kind: 'confirm' }> = {
         kind: 'confirm',
         title,
         lines,
         question,
         yesLabel,
         noLabel,
-        value: initialValue,
+        value: initialValue ?? !danger,
         danger,
+        scroll: 0,
       }
       state.modal = modal
       paint()
@@ -1664,6 +2484,34 @@ export async function runTui({
           finish(false)
           return
         }
+        if (
+          key.name === 'up' ||
+          str === 'k' ||
+          key.name === 'down' ||
+          str === 'j' ||
+          key.name === 'pageup' ||
+          str === '[' ||
+          key.name === 'pagedown' ||
+          str === ']'
+        ) {
+          const { wrapped, bodyCap, needsScroll } = confirmMetrics(
+            modal,
+            viewport.cols,
+            viewport.rows,
+            theme,
+            activeLocale,
+          )
+          if (needsScroll) {
+            const maxScroll = Math.max(0, wrapped.length - bodyCap)
+            const cur = Math.max(0, Math.min(modal.scroll ?? 0, maxScroll))
+            if (key.name === 'up' || str === 'k') modal.scroll = Math.max(0, cur - 1)
+            else if (key.name === 'down' || str === 'j') modal.scroll = Math.min(maxScroll, cur + 1)
+            else if (key.name === 'pageup' || str === '[') modal.scroll = Math.max(0, cur - bodyCap)
+            else modal.scroll = Math.min(maxScroll, cur + bodyCap)
+            paint()
+          }
+          return
+        }
         if (key.name === 'left' || key.name === 'right' || key.name === 'tab' || str === ' ') {
           modal.value = !modal.value
           paint()
@@ -1672,6 +2520,68 @@ export async function runTui({
         else if (key.name === 'return' || key.name === 'enter') finish(modal.value)
       }
     })
+
+  const openMenuModal = ({
+    title,
+    prompt,
+    entries,
+  }: {
+    title: string
+    prompt?: string
+    entries: TuiMenuEntry[]
+  }): Promise<string | null> => {
+    const firstIdx = entries.findIndex((entry) => entry.kind === 'item')
+    if (firstIdx < 0) return Promise.resolve(null)
+    return new Promise((resolve) => {
+      const modal: Extract<TuiModal, { kind: 'menu' }> = {
+        kind: 'menu',
+        title,
+        ...(prompt ? { prompt } : {}),
+        entries,
+        cursor: firstIdx,
+        scroll: 0,
+      }
+      state.modal = modal
+      paint()
+      const finish = (value: string | null) => {
+        modalHandler = null
+        state.modal = null
+        paint()
+        resolve(value)
+      }
+      modalHandler = (str, key) => {
+        if (key.name === 'escape' || (key.ctrl && (key.name === 'c' || key.name === 'd'))) {
+          finish(null)
+          return
+        }
+        const { bodyCap } = menuMetrics(modal, viewport.cols, viewport.rows)
+        if (key.name === 'up' || str === 'k') {
+          modal.cursor = nextSelectableMenuIndex(entries, modal.cursor, -1)
+          modal.scroll = adjustMenuScroll(entries, modal.cursor, modal.scroll, bodyCap)
+          paint()
+        } else if (key.name === 'down' || str === 'j') {
+          modal.cursor = nextSelectableMenuIndex(entries, modal.cursor, 1)
+          modal.scroll = adjustMenuScroll(entries, modal.cursor, modal.scroll, bodyCap)
+          paint()
+        } else if (key.name === 'pageup' || str === '[') {
+          let target = Math.max(0, modal.cursor - bodyCap)
+          while (target < entries.length && entries[target]?.kind !== 'item') target++
+          if (entries[target]?.kind === 'item') modal.cursor = target
+          modal.scroll = adjustMenuScroll(entries, modal.cursor, modal.scroll, bodyCap)
+          paint()
+        } else if (key.name === 'pagedown' || str === ']') {
+          let target = Math.min(entries.length - 1, modal.cursor + bodyCap)
+          while (target >= 0 && entries[target]?.kind !== 'item') target--
+          if (entries[target]?.kind === 'item') modal.cursor = target
+          modal.scroll = adjustMenuScroll(entries, modal.cursor, modal.scroll, bodyCap)
+          paint()
+        } else if (key.name === 'return' || key.name === 'enter') {
+          const picked = entries[modal.cursor]
+          if (picked?.kind === 'item') finish(picked.value)
+        }
+      }
+    })
+  }
 
   const openMultiselectModal = ({
     title,
@@ -1689,7 +2599,7 @@ export async function runTui({
     if (!options.length) return Promise.resolve([])
     return new Promise((resolve) => {
       const selected = new Set(initialValues)
-      const modal: TuiModal = {
+      const modal: Extract<TuiModal, { kind: 'multiselect' }> = {
         kind: 'multiselect',
         title,
         prompt,
@@ -1713,13 +2623,13 @@ export async function runTui({
         }
         if (key.name === 'up' || str === 'k') {
           modal.cursor = (modal.cursor - 1 + options.length) % options.length
-          const maxOpts = Math.max(3, viewport.rows - 9)
+          const { maxOpts } = multiselectMetrics(modal, viewport.cols, viewport.rows, activeLocale)
           if (modal.cursor < modal.scroll) modal.scroll = modal.cursor
           else if (modal.cursor >= modal.scroll + maxOpts) modal.scroll = modal.cursor - maxOpts + 1
           paint()
         } else if (key.name === 'down' || str === 'j') {
           modal.cursor = (modal.cursor + 1) % options.length
-          const maxOpts = Math.max(3, viewport.rows - 9)
+          const { maxOpts } = multiselectMetrics(modal, viewport.cols, viewport.rows, activeLocale)
           if (modal.cursor < modal.scroll) modal.scroll = modal.cursor
           else if (modal.cursor >= modal.scroll + maxOpts) modal.scroll = modal.cursor - maxOpts + 1
           paint()
@@ -1835,8 +2745,9 @@ export async function runTui({
       paint()
       modalHandler = (str, key) => {
         const boxW = Math.min(Math.max(32, viewport.cols - 4), 92)
-        const maxLines = Math.max(5, viewport.rows - 6)
-        const bodyCap = Math.max(3, maxLines - 2)
+        const outerMargin = viewport.rows <= 14 ? 0 : 4
+        const maxLines = Math.max(3, viewport.rows - outerMargin - 2)
+        const bodyCap = Math.max(1, maxLines - 2)
         const total = wrappedModalLines(modal.lines, boxW).length
         const maxScroll = Math.max(0, total - bodyCap)
         if (key.name === 'up' || str === 'k') {
@@ -1877,16 +2788,17 @@ export async function runTui({
           tr()('tui.help.sectionKeys'),
           tr()('tui.help.lineNav'),
           tr()('tui.help.lineEnter'),
-          tr()('tui.help.lineBatch'),
+          tr()('tui.help.lineMulti'),
+          tr()('tui.help.lineMenu'),
+          tr()('tui.help.lineCopy'),
+          tr()('tui.help.lineCheckUpdate'),
           tr()('tui.help.lineMigrate'),
           tr()('tui.help.linePlugin'),
           tr()('tui.help.lineDoctor'),
           tr()('tui.help.lineImport'),
           tr()('tui.help.lineClean'),
-          tr()('tui.help.lineMemory'),
-          tr()('tui.help.lineDisable'),
           tr()('tui.help.lineServerLocal'),
-          tr()('tui.help.lineOpenCopy'),
+          tr()('tui.help.lineOpen'),
           tr()('tui.help.lineTabScroll'),
           tr()('tui.help.lineLang'),
           tr()('tui.help.lineEsc'),
@@ -1902,11 +2814,12 @@ export async function runTui({
       paint()
       modalHandler = (str, key) => {
         const boxW = Math.min(Math.max(32, viewport.cols - 4), 76)
-        const maxLines = Math.max(5, viewport.rows - 6)
+        const outerMargin = viewport.rows <= 14 ? 0 : 4
+        const maxLines = Math.max(3, viewport.rows - outerMargin - 2)
         const total = wrappedModalLines(modal.lines, boxW).length
         const needsScroll = total > maxLines
         if (needsScroll) {
-          const bodyCap = Math.max(3, maxLines - 2)
+          const bodyCap = Math.max(1, maxLines - 2)
           const maxScroll = Math.max(0, total - bodyCap)
           const cur = Math.max(0, Math.min(modal.scroll ?? 0, maxScroll))
           if (key.name === 'up' || str === 'k') {
@@ -2505,8 +3418,673 @@ export async function runTui({
     await refreshAll()
   }
 
+  const actionCheckUpdatesInternal = async () => {
+    state.busyLabel = tr()('tui.update.checkingBusy')
+    state.updateCheck = {
+      checkedAt: state.updateCheck?.checkedAt ?? null,
+      latest: state.updateCheck?.latest ?? null,
+      edge: state.updateCheck?.edge ?? null,
+      checking: true,
+    }
+    paint()
+    const res = await deps.checkUpdates({ env: activeEnv, force: true })
+    state.updateCheck = {
+      checkedAt: res.checkedAt,
+      latest: res.latest,
+      edge: res.edge,
+      ...(res.error ? { error: res.error } : {}),
+      checking: false,
+    }
+    const nextTags = currentDistTags()
+    state.platforms = state.platforms.map((row) =>
+      applyUpdateCacheToRow(row, nextTags, state.version),
+    )
+    state.busyLabel = null
+    if (!res.ok && res.error) {
+      setToast(
+        'warn',
+        tr()('tui.update.failedToast', { reason: formatUpdateCheckError(res.error, activeLocale) }),
+      )
+      return
+    }
+    const outdatedRows = state.platforms.filter(isRowUpdatable)
+    const cliCmp = cliUpdateOf(state)
+    const cliOutdated = cliCmp?.status === 'outdated' && Boolean(cliCmp.target)
+    if (outdatedRows.length && cliOutdated) {
+      setToast(
+        'warn',
+        tr()('tui.update.foundBothToast', {
+          count: outdatedRows.length,
+          cliVersion: plain(cliCmp.target!),
+        }),
+      )
+    } else if (outdatedRows.length) {
+      setToast('warn', tr()('tui.update.foundPluginsToast', { count: outdatedRows.length }))
+    } else if (cliOutdated) {
+      setToast('warn', tr()('tui.update.foundCliToast', { cliVersion: plain(cliCmp.target!) }))
+    } else {
+      setToast('ok', tr()('tui.update.allUpToDateToast', { version: plain(state.version) }))
+    }
+  }
+
+  const actionCheckUpdates = () => doAction(actionCheckUpdatesInternal)
+
+  const actionUpgradeIds = async (
+    ids: string[],
+    {
+      syncConfig = true,
+      confirmAlways = false,
+    }: { syncConfig?: boolean; confirmAlways?: boolean } = {},
+  ) => {
+    const rows = ids
+      .map((id) => state.platforms.find((p) => p.id === id))
+      .filter((r): r is PlatformRow => Boolean(r))
+    if (!rows.length) return
+    const needConfirm =
+      confirmAlways || rows.length > 1 || rows.some((r) => r.plugin === true || r.hasConfigDrift)
+    if (needConfirm) {
+      const previewLines = rows.map((row) => {
+        const upd = row.pluginUpdate
+        const detail =
+          upd?.status === 'outdated' && upd.installed && upd.target
+            ? `v${plain(upd.installed)} → v${plain(upd.target)}`
+            : row.plugin === false
+              ? tr()('tui.key.installPlugin')
+              : row.hasConfigDrift
+                ? tr()('tui.key.syncConfig')
+                : tr()('tui.upgrade.previewRefresh')
+        return `· ${row.name}  ${detail}`
+      })
+      if (syncConfig) {
+        previewLines.push('', tr()('tui.upgrade.previewSyncNote'))
+      }
+      const ok = await openConfirmModal({
+        title:
+          rows.length === 1
+            ? tr()('tui.plugin.upgradeTitle', { name: rows[0].name })
+            : tr()('tui.upgrade.batchTitle', { count: rows.length }),
+        lines: previewLines,
+        question: tr()('tui.plugin.confirmQuestion'),
+      })
+      if (!ok) return
+    }
+
+    const summaryLines: string[] = []
+    let hadFailure = false
+    let hadManual = false
+    let lastSingleRes: { status: string; message: string } | null = null
+    for (const row of rows) {
+      state.busyLabel =
+        row.plugin === false
+          ? tr()('tui.plugin.installingBusy', { name: row.name })
+          : tr()('tui.plugin.upgradingBusy', { name: row.name })
+      paint()
+      const lines: string[] = []
+      const savedCfg = await PLATFORMS[row.id].readConfig?.(activeEnv).catch(() => null)
+      if (
+        syncConfig &&
+        savedCfg &&
+        row.connection === 'ok' &&
+        !row.otherServer &&
+        PLATFORMS[row.id].setup
+      ) {
+        const syncBuf = bufferOut()
+        try {
+          const syncCode = await deps.setup([row.id, '--server-url', savedCfg.url, '--no-check'], {
+            env: activeEnv,
+            out: syncBuf,
+            cwd,
+            readKey: async () => savedCfg.key,
+            login: null,
+            skipConflicts: true,
+            hints: false,
+          })
+          if (syncCode === 0) {
+            lines.push(`✓ ${tr()('tui.upgrade.configSynced')}`)
+          } else {
+            hadFailure = true
+            lines.push(
+              `! ${tr()('commands.upgrade.syncConfigWarn', {
+                reason: syncBuf.text().trim() || `exit ${syncCode}`,
+              })}`,
+            )
+          }
+        } catch (err) {
+          if (err instanceof KiokuFailure) {
+            lines.push(`! ${tr()('commands.upgrade.syncConfigWarn', { reason: err.message })}`)
+          } else {
+            throw err
+          }
+        }
+      }
+      const hadLegacySource = Boolean(row.legacyPlugin?.legacySource)
+      if (hadLegacySource && row.legacyPlugin) {
+        const legacyRes = await deps
+          .removeLegacySource(row.id, row.legacyPlugin, { env: activeEnv, cwd })
+          .catch(() => null)
+        if (legacyRes?.removed) {
+          for (const note of legacyRes.notes) lines.push(`✓ ${note}`)
+          if (!legacyRes.notes.length) lines.push(`✓ ${tr()('tui.wizard.migrateStepRemoveLegacy')}`)
+        } else if (legacyRes?.notes.length) {
+          for (const note of legacyRes.notes) lines.push(`! ${note}`)
+        }
+        if (legacyRes?.manualCommands.length) {
+          lines.push(...legacyRes.manualCommands.map((cmd) => `  ${cmd}`))
+        }
+      }
+      const res = await deps.installPlugin(row.id, {
+        env: activeEnv,
+        cwd,
+        upgrade: row.plugin === true && !hadLegacySource,
+      })
+      lastSingleRes = res
+      if (res.status === 'failed') hadFailure = true
+      if (res.status === 'manual') hadManual = true
+      lines.push(
+        `${res.status === 'failed' ? '✗' : res.status === 'manual' ? '!' : '✓'} ${res.message}`,
+      )
+      if (res.commands?.length && res.status === 'manual') {
+        lines.push(
+          '',
+          tr()('tui.connect.manualRunHeader'),
+          ...res.commands.map((cmd) => `  ${cmd}`),
+        )
+        if (res.after) lines.push('', res.after)
+      }
+      const cfg = await PLATFORMS[row.id].readConfig?.(activeEnv).catch(() => null)
+      if (cfg) {
+        try {
+          const tools = await deps.fetchMcpTools(cfg, undefined, activeLocale)
+          if (Array.isArray(tools) && tools.length && row.id === 'openclaw') {
+            await writeToolCache(
+              'openclaw',
+              { url: cfg.url, key: cfg.key, tools },
+              activeEnv,
+            ).catch(() => {})
+            lines.push(`✓ ${tr()('commands.common.mcpToolsRefreshed', { count: tools.length })}`)
+          }
+        } catch {
+          // 工具列表刷新失败不阻断握手校验
+        }
+        const handshake = await deps.verifyConnectionHandshake(row.id, cfg, { env: activeEnv })
+        lines.push(...formatHandshakeLines(handshake, activeLocale))
+      }
+      const cliCmp = cliUpdateOf(state)
+      if (
+        (cliCmp?.status === 'outdated' || row.pluginUpdate?.requiresCliUpgrade) &&
+        !isDevCliRuntime()
+      ) {
+        lines.push(
+          `! ${tr()('tui.detail.cliBehind', { cmd: cliUpgradeHintCommand(cliCmp?.channel) })}`,
+        )
+      }
+      state.resultsById[row.id] = { title: tr()('tui.wizard.pluginConnectivityTitle'), lines }
+      if (rows.length > 1) summaryLines.push(row.name, ...lines, '')
+    }
+    await refreshAll()
+    if (rows.length === 1 && lastSingleRes) {
+      setToast(
+        lastSingleRes.status === 'failed'
+          ? 'error'
+          : lastSingleRes.status === 'manual'
+            ? 'warn'
+            : 'ok',
+        lastSingleRes.message,
+      )
+    } else {
+      setToast(
+        hadFailure ? 'error' : hadManual ? 'warn' : 'ok',
+        hadFailure || hadManual
+          ? tr()('tui.upgrade.batchPartialToast')
+          : tr()('tui.upgrade.batchDoneToast', { count: rows.length }),
+      )
+      await openReportModal(tr()('tui.wizard.pluginConnectivityTitle'), summaryLines)
+    }
+  }
+
+  const openWebConsole = () => {
+    if (!state.url) {
+      setToast('warn', tr()('tui.action.openNeedServer'))
+      return
+    }
+    const row = selectedRowOf(state)
+    const target =
+      row?.connection === 'ok' && !row.otherServer && row.who?.key?.id
+        ? `${shownUrl(state.url)}/settings/keys`
+        : shownUrl(state.url)
+    deps.open(target)
+    setToast('ok', tr()('tui.action.openedBrowser', { url: target }))
+  }
+
+  const actionCopyMenuInternal = async (row: PlatformRow | null) => {
+    const cmds = row ? PLATFORMS[row.id].install.commands.filter((cmd) => cmd !== row.id) : []
+    const guide = row ? getPlatformInstallGuide(row.id, activeLocale) : null
+    const entries: TuiMenuEntry[] = []
+    if (row) {
+      entries.push({
+        kind: 'item',
+        value: 'snippet',
+        label: tr()('tui.copy.itemSnippet'),
+        hint: tr()('tui.copy.itemSnippetHint', { name: row.name }),
+      })
+      entries.push({
+        kind: 'item',
+        value: 'commands',
+        label: tr()('tui.copy.itemCommands'),
+        hint: cmds.length
+          ? (guide?.where ?? tr()('tui.copy.itemCommandsHint'))
+          : tr()('tui.copy.itemCommandsNone'),
+      })
+    }
+    entries.push({
+      kind: 'item',
+      value: 'url',
+      label: tr()('tui.copy.itemUrl'),
+      hint: state.url ? shownUrl(state.url) : tr()('tui.copy.itemUrlUnset'),
+    })
+    const picked = await openMenuModal({
+      title: tr()('tui.copy.modalTitle'),
+      prompt: row
+        ? tr()('tui.copy.promptForClient', { name: row.name })
+        : tr()('tui.copy.promptDefault'),
+      entries,
+    })
+    if (!picked) return
+    if (picked === 'snippet' && row) {
+      const snippet = buildRedactedConfigSnippet(row.id, row.url ?? state.url)
+      const res = await deps.copy(snippet, { out, env: activeEnv })
+      setToast(
+        res.ok ? 'ok' : 'warn',
+        res.ok
+          ? tr()('tui.copy.copiedSnippetToast', { name: row.name })
+          : tr()('tui.action.copyFailed'),
+      )
+      return
+    }
+    if (picked === 'commands' && row) {
+      if (!cmds.length) {
+        setToast('info', tr()('tui.copy.noStandaloneCommands', { name: row.name }))
+        return
+      }
+      const res = await deps.copy(cmds.join(' && '), { out, env: activeEnv })
+      setToast(
+        res.ok ? 'ok' : 'warn',
+        res.ok
+          ? guide?.where
+            ? tr()('tui.copy.copiedCommandsWhereToast', { where: guide.where })
+            : tr()('tui.action.copiedCommands')
+          : tr()('tui.action.copyFailed'),
+      )
+      return
+    }
+    if (!state.url) {
+      setToast('info', tr()('tui.action.nothingToCopy'))
+      return
+    }
+    const res = await deps.copy(shownUrl(state.url), { out, env: activeEnv })
+    setToast(
+      res.ok ? 'ok' : 'warn',
+      res.ok ? tr()('tui.action.copiedServerUrl') : tr()('tui.action.copyFailed'),
+    )
+  }
+
+  const actionCopyMenu = () => doAction(() => actionCopyMenuInternal(selectedRowOf(state)))
+
+  const exitMultiSelect = () => {
+    state.multiSelect = false
+    state.checkedIds = []
+    state.detailScroll = 0
+    clampListScroll()
+  }
+
+  const actionDoctorIds = async (ids: string[]) => {
+    if (!ids.length) return
+    const lines: string[] = []
+    let anyIssue = false
+    for (const id of ids) {
+      const name = PLATFORMS[id]?.name ?? id
+      state.busyLabel = tr()('tui.doctor.busyOne', { name })
+      paint()
+      const buf = bufferOut()
+      const code = await deps.doctor([id], { env: activeEnv, out: buf, cwd })
+      if (code !== 0) anyIssue = true
+      if (lines.length) lines.push('')
+      lines.push(...buf.text().split('\n'))
+    }
+    state.busyLabel = null
+    setToast(
+      anyIssue ? 'warn' : 'ok',
+      anyIssue ? tr()('tui.doctor.issuesToast') : tr()('tui.doctor.passedToast'),
+    )
+    await openReportModal(tr()('tui.doctor.reportAllTitle'), lines)
+  }
+
+  const actionMenuInternal = async () => {
+    const row = selectedRowOf(state)
+    const ready = isServerReady(state.server)
+    const entries: TuiMenuEntry[] = []
+
+    if (row) {
+      entries.push({ kind: 'section', label: tr()('tui.menu.sectionClient', { name: row.name }) })
+      if (ready && row.connection === 'invalid') {
+        entries.push({ kind: 'item', value: 'reauth', label: tr()('tui.menu.reauth') })
+      } else if (ready && row.connection === 'broken' && PLATFORMS[row.id].setup) {
+        entries.push({ kind: 'item', value: 'connect', label: tr()('tui.menu.repair') })
+      } else if (ready && (row.connection !== 'ok' || row.otherServer) && PLATFORMS[row.id].setup) {
+        entries.push({ kind: 'item', value: 'connect', label: tr()('tui.menu.connect') })
+      }
+      if (ready && hasLegacyFindings(row)) {
+        entries.push({
+          kind: 'item',
+          value: 'migrate',
+          label: tr()('tui.menu.migrate'),
+          shortcut: 'M',
+        })
+      } else if (row.pluginUpdate?.status === 'outdated') {
+        entries.push({
+          kind: 'item',
+          value: 'upgrade',
+          label: tr()('tui.menu.updatePlugin'),
+          hint:
+            row.pluginUpdate.installed && row.pluginUpdate.target
+              ? `v${plain(row.pluginUpdate.installed)} → v${plain(row.pluginUpdate.target)}`
+              : undefined,
+          shortcut: 'p',
+        })
+      } else if (row.plugin === false) {
+        entries.push({
+          kind: 'item',
+          value: 'plugin',
+          label: tr()('tui.menu.installPlugin'),
+          shortcut: 'p',
+        })
+      } else if (row.connection === 'ok' && !row.otherServer && row.hasConfigDrift) {
+        entries.push({
+          kind: 'item',
+          value: 'upgrade',
+          label: tr()('tui.menu.syncConfig'),
+          shortcut: 'p',
+        })
+      } else {
+        entries.push({
+          kind: 'item',
+          value: 'plugin',
+          label: tr()('tui.menu.reinstallPlugin'),
+          shortcut: 'p',
+        })
+      }
+      entries.push({
+        kind: 'item',
+        value: 'doctor-one',
+        label: tr()('tui.menu.doctorOne'),
+        shortcut: 'd',
+      })
+      if (PLATFORMS[row.id].source && canMigrateRow(row, ready)) {
+        entries.push({
+          kind: 'item',
+          value: 'import',
+          label: tr()('tui.menu.import'),
+          shortcut: 'i',
+        })
+      }
+      if (canDisableClaudeMemory(row)) {
+        entries.push({
+          kind: 'item',
+          value: 'claude-memory',
+          label: tr()('tui.menu.claudeMemory'),
+        })
+      }
+      entries.push({
+        kind: 'item',
+        value: 'copy',
+        label: tr()('tui.menu.copy'),
+        shortcut: 'c',
+      })
+    }
+
+    entries.push({ kind: 'section', label: tr()('tui.menu.sectionService') })
+    entries.push({
+      kind: 'item',
+      value: 'check-update',
+      label: tr()('tui.menu.checkUpdate'),
+      shortcut: 'U',
+    })
+    entries.push({
+      kind: 'item',
+      value: 'doctor-all',
+      label: tr()('tui.menu.doctorAll'),
+      shortcut: 'D',
+    })
+    entries.push({
+      kind: 'item',
+      value: 'server',
+      label: state.url ? tr()('tui.menu.switchServer') : tr()('tui.menu.configureServer'),
+      shortcut: 's',
+    })
+    if (!state.url || isLocalUrl(state.url) || !state.server?.reachable) {
+      entries.push({
+        kind: 'item',
+        value: 'local',
+        label: tr()('tui.menu.startLocal'),
+        shortcut: 'l',
+      })
+    }
+    if (state.url) {
+      entries.push({
+        kind: 'item',
+        value: 'open',
+        label: tr()('tui.menu.openWeb'),
+        shortcut: 'o',
+      })
+    }
+
+    const rowHasConflict = Boolean(
+      row?.conflicts?.some((c) => c.removable || isNonLegacyConflict(c)),
+    )
+    const anyConflict = state.platforms.some((p) =>
+      p.conflicts?.some((c) => c.removable || isNonLegacyConflict(c)),
+    )
+    const canUninstallRow = Boolean(row && hasKiokuFootprint(row))
+    if (rowHasConflict || anyConflict || canUninstallRow) {
+      entries.push({ kind: 'section', label: tr()('tui.menu.sectionDanger'), danger: true })
+      if (rowHasConflict || anyConflict) {
+        entries.push({
+          kind: 'item',
+          value: 'clean',
+          label: tr()('tui.menu.clean'),
+          shortcut: 'x',
+          danger: true,
+        })
+      }
+      if (canUninstallRow) {
+        entries.push({
+          kind: 'item',
+          value: 'uninstall',
+          label: tr()('tui.menu.uninstall'),
+          danger: true,
+        })
+      }
+    }
+
+    const picked = await openMenuModal({
+      title: row ? tr()('tui.menu.titleWithClient', { name: row.name }) : tr()('tui.menu.title'),
+      entries,
+    })
+    if (!picked) return
+    switch (picked) {
+      case 'reauth':
+        if (row) await connectIds([row.id], { reauth: true })
+        break
+      case 'connect':
+        if (row) await connectIds([row.id])
+        break
+      case 'migrate':
+        if (row) await migrateLegacyInternal([row.id])
+        break
+      case 'upgrade':
+        if (row) await actionUpgradeIds([row.id], { syncConfig: true, confirmAlways: true })
+        break
+      case 'plugin':
+        if (row) await actionPluginInternal(row)
+        break
+      case 'doctor-one':
+        await runDoctorInternal(false)
+        break
+      case 'doctor-all':
+        await runDoctorInternal(true)
+        break
+      case 'import':
+        await runImportInternal()
+        break
+      case 'claude-memory':
+        await runClaudeMemoryInternal()
+        break
+      case 'copy':
+        await actionCopyMenuInternal(row)
+        break
+      case 'check-update':
+        await actionCheckUpdatesInternal()
+        break
+      case 'server':
+        await runServerSetup()
+        break
+      case 'local':
+        await runLocalSetup()
+        break
+      case 'open':
+        openWebConsole()
+        break
+      case 'clean':
+        await actionCleanInternal(rowHasConflict && row ? [row.id] : undefined)
+        break
+      case 'uninstall':
+        if (row) await actionUninstallInternal([row.id])
+        break
+    }
+  }
+
+  const actionMenu = () => doAction(actionMenuInternal)
+
+  const actionBatchMenuInternal = async () => {
+    const checked = checkedRowsOf(state)
+    if (!checked.length) {
+      setToast('info', tr()('tui.multi.noneCheckedToast'))
+      return
+    }
+    const ready = isServerReady(state.server)
+    const connectTargets = ready
+      ? checked.filter(
+          (r) =>
+            PLATFORMS[r.id]?.setup &&
+            r.connection !== 'invalid' &&
+            !(r.connection === 'ok' && !r.otherServer),
+        )
+      : []
+    const reauthTargets = ready ? checked.filter((r) => r.connection === 'invalid') : []
+    const upgradeTargets = checked.filter(isRowBatchUpgradable)
+    const migrateTargets = ready ? checked.filter(hasLegacyFindings) : []
+    const cleanTargets = checked.filter((r) =>
+      r.conflicts?.some((c) => c.removable || isNonLegacyConflict(c)),
+    )
+    const uninstallTargets = checked.filter(hasKiokuFootprint)
+
+    const entries: TuiMenuEntry[] = []
+    if (connectTargets.length) {
+      entries.push({
+        kind: 'item',
+        value: 'connect',
+        label: tr()('tui.menu.connect'),
+        hint: tr()('tui.multi.countHint', { count: connectTargets.length }),
+      })
+    }
+    if (reauthTargets.length) {
+      entries.push({
+        kind: 'item',
+        value: 'reauth',
+        label: tr()('tui.menu.reauth'),
+        hint: tr()('tui.multi.countHint', { count: reauthTargets.length }),
+      })
+    }
+    if (upgradeTargets.length) {
+      entries.push({
+        kind: 'item',
+        value: 'upgrade',
+        label: tr()('tui.menu.upgradeBatch'),
+        hint: tr()('tui.multi.countHint', { count: upgradeTargets.length }),
+      })
+    }
+    if (migrateTargets.length) {
+      entries.push({
+        kind: 'item',
+        value: 'migrate',
+        label: tr()('tui.menu.migrate'),
+        hint: tr()('tui.multi.countHint', { count: migrateTargets.length }),
+      })
+    }
+    entries.push({
+      kind: 'item',
+      value: 'doctor',
+      label: tr()('tui.menu.doctorBatch'),
+      hint: tr()('tui.multi.countHint', { count: checked.length }),
+    })
+    if (cleanTargets.length || uninstallTargets.length) {
+      entries.push({ kind: 'section', label: tr()('tui.menu.sectionDanger'), danger: true })
+      if (cleanTargets.length) {
+        entries.push({
+          kind: 'item',
+          value: 'clean',
+          label: tr()('tui.menu.clean'),
+          hint: tr()('tui.multi.countHint', { count: cleanTargets.length }),
+          danger: true,
+        })
+      }
+      if (uninstallTargets.length) {
+        entries.push({
+          kind: 'item',
+          value: 'uninstall',
+          label: tr()('tui.menu.uninstall'),
+          hint: tr()('tui.multi.countHint', { count: uninstallTargets.length }),
+          danger: true,
+        })
+      }
+    }
+
+    const picked = await openMenuModal({
+      title: tr()('tui.multi.menuTitle', { count: checked.length }),
+      prompt: tr()('tui.multi.skipNote'),
+      entries,
+    })
+    if (!picked) return
+    if (picked === 'connect') {
+      await connectIds(connectTargets.map((r) => r.id))
+    } else if (picked === 'reauth') {
+      await connectIds(
+        reauthTargets.map((r) => r.id),
+        { reauth: true },
+      )
+    } else if (picked === 'upgrade') {
+      await actionUpgradeIds(
+        upgradeTargets.map((r) => r.id),
+        { syncConfig: true, confirmAlways: true },
+      )
+    } else if (picked === 'migrate') {
+      await migrateLegacyInternal(migrateTargets.map((r) => r.id))
+    } else if (picked === 'doctor') {
+      await actionDoctorIds(checked.map((r) => r.id))
+    } else if (picked === 'clean') {
+      await actionCleanInternal(cleanTargets.map((r) => r.id))
+    } else if (picked === 'uninstall') {
+      await actionUninstallInternal(uninstallTargets.map((r) => r.id))
+    }
+    exitMultiSelect()
+  }
+
   const actionEnter = () =>
     doAction(async () => {
+      if (state.multiSelect) {
+        await actionBatchMenuInternal()
+        return
+      }
       if (!initialScanDone) {
         setToast('info', tr()('tui.action.scanningWait'))
         return
@@ -2517,10 +4095,18 @@ export async function runTui({
           await runOnboardingInternal(row?.name)
           return
         }
+        if (hasRemovableRealConflict(row)) {
+          await actionCleanInternal([row.id])
+          return
+        }
         setToast('warn', tr()('tui.action.setServerFirst'))
         return
       }
       if (!row) return
+      if (!isServerReady(state.server) && hasRemovableRealConflict(row)) {
+        await actionCleanInternal([row.id])
+        return
+      }
       if (state.server.checking) {
         setToast('info', tr()('tui.action.connectingWait'))
         return
@@ -2541,109 +4127,41 @@ export async function runTui({
         await connectIds([row.id], { reauth: true })
         return
       }
-      if (row.connection === 'ok' && !row.otherServer) {
-        if (row.plugin === false) {
-          await actionPluginInternal(row)
-        } else {
-          setToast('info', tr()('tui.action.alreadyConnected', { name: row.name }))
-        }
+      if (row.connection === 'broken') {
+        if (PLATFORMS[row.id].setup) await connectIds([row.id])
+        else await actionMenuInternal()
         return
       }
-      if (!PLATFORMS[row.id].setup) {
-        setToast('info', tr()('tui.action.manualSetupNeeded', { name: row.name }))
+      if (hasRemovableRealConflict(row)) {
+        await actionCleanInternal([row.id])
         return
       }
-      await connectIds([row.id])
-    })
-
-  const actionBatchConnect = () =>
-    doAction(async () => {
-      if (!isServerReady(state.server)) {
-        setToast('warn', tr()('tui.action.needServerReady'))
+      if (hasLegacyFindings(row)) {
+        await migrateLegacyInternal([row.id])
         return
       }
-      const panelState: PanelState = { server: state.server, platforms: state.platforms }
-      const candidates = connectCandidates(panelState)
-      if (!candidates.length) {
-        setToast('info', tr()('tui.action.noConnectCandidates'))
+      if (row.pluginUpdate?.status === 'outdated') {
+        await actionUpgradeIds([row.id], { syncConfig: true, confirmAlways: true })
         return
       }
-      const picked = await openMultiselectModal({
-        title: tr()('tui.action.batchTitle'),
-        prompt: tr()('tui.action.batchPrompt'),
-        options: candidates.map((row) => {
-          const presence = effectivePresence(row)
-          const surfaces = row.surfaces ?? []
-          let hint: string | undefined
-          if (presence === 'installed') {
-            if (surfaces.length > 1) {
-              hint = formatPlatformSurfaces(row, activeLocale) ?? undefined
-            } else if (row.installKind === 'ide' || surfaces[0] === 'ide') {
-              hint =
-                row.cmdSource === 'embedded'
-                  ? tr()('tui.action.hintIdeEmbedded')
-                  : tr()('tui.action.hintIde')
-            } else if (row.installKind === 'desktop' || surfaces[0] === 'desktop') {
-              hint =
-                row.cmdSource === 'embedded'
-                  ? tr()('tui.action.hintDesktopEmbedded')
-                  : tr()('tui.action.hintDesktop')
-            } else if (row.detectedByEnv && !surfaces.length) {
-              hint = tr()('tui.action.hintCurrentSession')
-            }
-          } else {
-            hint =
-              presence === 'config-only'
-                ? tr()('tui.wizard.hintConfigOnly')
-                : tr()('tui.action.hintNotDetected')
-          }
-          return {
-            value: row.id,
-            label: row.name,
-            ...(hint ? { hint } : {}),
-          }
-        }),
-        initialValues: candidates
-          .filter((r) => effectivePresence(r) === 'installed')
-          .map((r) => r.id),
-      })
-      if (!picked || !picked.length) return
-      await connectIds(picked)
+      if (row.connection !== 'ok' || row.otherServer) {
+        if (PLATFORMS[row.id].setup) await connectIds([row.id])
+        else await actionMenuInternal()
+        return
+      }
+      if (row.plugin === false) {
+        await actionPluginInternal(row)
+        return
+      }
+      if (row.hasConfigDrift) {
+        await actionUpgradeIds([row.id], { syncConfig: true, confirmAlways: true })
+        return
+      }
+      await actionMenuInternal()
     })
 
   const actionPluginInternal = async (row: PlatformRow) => {
-    const upgrade = row.plugin === true
-    if (upgrade) {
-      const ok = await openConfirmModal({
-        title: tr()('tui.plugin.upgradeTitle', { name: row.name }),
-        lines: [tr()('tui.plugin.upgradeLine')],
-        question: tr()('tui.plugin.confirmQuestion'),
-      })
-      if (!ok) return
-    }
-    state.busyLabel = upgrade
-      ? tr()('tui.plugin.upgradingBusy', { name: row.name })
-      : tr()('tui.plugin.installingBusy', { name: row.name })
-    paint()
-    const res = await deps.installPlugin(row.id, { env: activeEnv, cwd, upgrade })
-    const lines: string[] = [
-      `${res.status === 'failed' ? '✗' : res.status === 'manual' ? '!' : '✓'} ${res.message}`,
-    ]
-    if (res.commands?.length && res.status === 'manual') {
-      lines.push('', tr()('tui.connect.manualRunHeader'), ...res.commands.map((cmd) => `  ${cmd}`))
-      if (res.after) lines.push('', res.after)
-    }
-    const cfg = await PLATFORMS[row.id].readConfig?.(activeEnv).catch(() => null)
-    if (cfg) {
-      const handshake = await deps.verifyConnectionHandshake(row.id, cfg, { env: activeEnv })
-      lines.push(...formatHandshakeLines(handshake, activeLocale))
-    }
-    state.resultsById[row.id] = { title: tr()('tui.wizard.pluginConnectivityTitle'), lines }
-    await refreshAll()
-    setToast(
-      res.status === 'failed' ? 'error' : res.status === 'manual' ? 'warn' : 'ok',
-      res.message,
-    )
+    await actionUpgradeIds([row.id], { syncConfig: true, confirmAlways: row.plugin === true })
   }
 
   const actionPlugin = () =>
@@ -2653,286 +4171,442 @@ export async function runTui({
       await actionPluginInternal(row)
     })
 
-  const actionDoctor = (all: boolean) =>
-    doAction(async () => {
-      const row = selectedRowOf(state)
-      if (!all && !row) return
-      state.busyLabel = all
-        ? tr()('tui.doctor.busyAll')
-        : tr()('tui.doctor.busyOne', { name: row!.name })
-      paint()
-      const buf = bufferOut()
-      const exitCode = await deps.doctor([all ? '--all' : row!.id], {
-        env: activeEnv,
-        out: buf,
-        cwd,
-      })
-      state.busyLabel = null
-      const lines = buf.text().split('\n')
-      setToast(
-        exitCode === 0 ? 'ok' : 'warn',
-        exitCode === 0 ? tr()('tui.doctor.passedToast') : tr()('tui.doctor.issuesToast'),
-      )
-      if (all) {
-        await openReportModal(tr()('tui.doctor.reportAllTitle'), lines)
-      } else if (row) {
-        state.resultsById[row.id] = { title: tr()('tui.doctor.reportOneTitle'), lines }
-        state.detailScroll = 0
-      }
+  const runDoctorInternal = async (all: boolean) => {
+    const row = selectedRowOf(state)
+    if (!all && !row) return
+    state.busyLabel = all
+      ? tr()('tui.doctor.busyAll')
+      : tr()('tui.doctor.busyOne', { name: row!.name })
+    paint()
+    const buf = bufferOut()
+    const exitCode = await deps.doctor([all ? '--all' : row!.id], {
+      env: activeEnv,
+      out: buf,
+      cwd,
     })
+    state.busyLabel = null
+    const lines = buf.text().split('\n')
+    setToast(
+      exitCode === 0 ? 'ok' : 'warn',
+      exitCode === 0 ? tr()('tui.doctor.passedToast') : tr()('tui.doctor.issuesToast'),
+    )
+    if (all) {
+      await openReportModal(tr()('tui.doctor.reportAllTitle'), lines)
+    } else if (row) {
+      state.resultsById[row.id] = { title: tr()('tui.doctor.reportOneTitle'), lines }
+      state.detailScroll = 0
+    }
+  }
 
-  const actionImport = () =>
-    doAction(async () => {
-      const row = selectedRowOf(state)
-      if (!row) return
-      const platform = PLATFORMS[row.id]
-      if (!platform.source) {
-        setToast('info', tr()('tui.import.noSource', { name: row.name }))
-        return
-      }
-      if (!isServerReady(state.server)) {
-        setToast('warn', tr()('tui.import.needServer'))
-        return
-      }
-      if (row.otherServer) {
-        setToast('warn', tr()('tui.import.otherServer', { name: row.name }))
-        return
-      }
-      let config: TargetConfig | null = platform.readConfig
-        ? await platform.readConfig(activeEnv)
-        : null
-      if (config && state.url && config.url !== state.url) {
-        setToast(
-          'warn',
-          tr()('tui.import.otherServerUrl', { name: row.name, url: shownUrl(config.url) }),
-        )
-        return
-      }
-      if (!config) {
-        config = await deps.loadConfig(activeEnv).catch(() => null)
-        if ((!config || (state.url && config.url !== state.url)) && state.url) {
-          const secret = await openTextModal({
-            title: tr()('tui.import.keyModalTitle', { name: row.name }),
-            prompt: tr()('tui.wizard.platformKeyPrompt', { name: row.name }),
-            secret: true,
-            validate: (text) => keyFormatError((text ?? '').trim(), activeLocale) ?? undefined,
-          })
-          if (secret === null) return
-          config = { url: state.url, key: secret.trim() }
-        }
-      }
-      if (!config) throw new KiokuFailure(tr()('tui.import.keyMissing', { name: row.name }))
+  const actionDoctor = (all: boolean) => doAction(() => runDoctorInternal(all))
 
-      state.busyLabel = tr()('tui.import.comparingBusy', { name: row.name })
-      paint()
-      const planBuf = bufferOut()
-      const plan = await deps.planImport(
-        config,
-        { from: platform.source },
-        { env: activeEnv, out: planBuf },
+  const runImportInternal = async () => {
+    const row = selectedRowOf(state)
+    if (!row) return
+    const platform = PLATFORMS[row.id]
+    if (!platform.source) {
+      setToast('info', tr()('tui.import.noSource', { name: row.name }))
+      return
+    }
+    if (!isServerReady(state.server)) {
+      setToast('warn', tr()('tui.import.needServer'))
+      return
+    }
+    if (row.otherServer) {
+      setToast('warn', tr()('tui.import.otherServer', { name: row.name }))
+      return
+    }
+    let config: TargetConfig | null = platform.readConfig
+      ? await platform.readConfig(activeEnv)
+      : null
+    if (config && state.url && config.url !== state.url) {
+      setToast(
+        'warn',
+        tr()('tui.import.otherServerUrl', { name: row.name, url: shownUrl(config.url) }),
       )
-      state.busyLabel = null
+      return
+    }
+    if (!config) {
+      config = await deps.loadConfig(activeEnv).catch(() => null)
+      if ((!config || (state.url && config.url !== state.url)) && state.url) {
+        const secret = await openTextModal({
+          title: tr()('tui.import.keyModalTitle', { name: row.name }),
+          prompt: tr()('tui.wizard.platformKeyPrompt', { name: row.name }),
+          secret: true,
+          validate: (text) => keyFormatError((text ?? '').trim(), activeLocale) ?? undefined,
+        })
+        if (secret === null) return
+        config = { url: state.url, key: secret.trim() }
+      }
+    }
+    if (!config) throw new KiokuFailure(tr()('tui.import.keyMissing', { name: row.name }))
 
-      if (plan.empty) {
-        state.pendingById[row.id] = { pending: 0 }
-        state.resultsById[row.id] = {
-          title: tr()('tui.import.compareTitle'),
-          lines: [tr()('tui.import.empty')],
-        }
-        setToast('info', tr()('tui.import.empty'))
-        await refreshAll()
-        return
-      }
-      state.pendingById[row.id] = pendingOf(plan)
-      const planLines = planBuf.text().split('\n').filter(Boolean)
-      state.resultsById[row.id] = { title: tr()('tui.import.planTitle'), lines: planLines }
+    state.busyLabel = tr()('tui.import.comparingBusy', { name: row.name })
+    paint()
+    const planBuf = bufferOut()
+    const plan = await deps.planImport(
+      config,
+      { from: platform.source },
+      { env: activeEnv, out: planBuf },
+    )
+    state.busyLabel = null
 
-      if (!plan.todo.length) {
-        setToast('ok', tr()('tui.import.alreadySynced'))
-        await refreshAll()
-        return
-      }
-      const ok = await openConfirmModal({
-        title: tr()('tui.import.confirmTitle', { name: row.name }),
-        lines: planLines,
-        question: tr()('tui.import.confirmQuestion', { count: plan.todo.length }),
-      })
-      if (!ok) {
-        await refreshAll()
-        return
-      }
-      state.busyLabel = tr()('tui.import.writingBusy', { count: plan.todo.length })
-      paint()
-      const writeBuf = bufferOut()
-      const code = await deps.writeImport(config, plan, { out: writeBuf })
-      delete state.pendingById[row.id]
+    if (plan.empty) {
+      state.pendingById[row.id] = { pending: 0 }
       state.resultsById[row.id] = {
-        title: tr()('tui.import.resultTitle'),
-        lines: writeBuf.text().split('\n').filter(Boolean),
+        title: tr()('tui.import.compareTitle'),
+        lines: [tr()('tui.import.empty')],
       }
-      setToast(
-        code === 0 ? 'ok' : 'warn',
-        code === 0 ? tr()('tui.import.doneToast') : tr()('tui.import.partialToast'),
-      )
+      setToast('info', tr()('tui.import.empty'))
       await refreshAll()
+      return
+    }
+    state.pendingById[row.id] = pendingOf(plan)
+    const planLines = planBuf.text().split('\n').filter(Boolean)
+    state.resultsById[row.id] = { title: tr()('tui.import.planTitle'), lines: planLines }
+
+    if (!plan.todo.length) {
+      setToast('ok', tr()('tui.import.alreadySynced'))
+      await refreshAll()
+      return
+    }
+    const ok = await openConfirmModal({
+      title: tr()('tui.import.confirmTitle', { name: row.name }),
+      lines: planLines,
+      question: tr()('tui.import.confirmQuestion', { count: plan.todo.length }),
     })
+    if (!ok) {
+      await refreshAll()
+      return
+    }
+    state.busyLabel = tr()('tui.import.writingBusy', { count: plan.todo.length })
+    paint()
+    const writeBuf = bufferOut()
+    const code = await deps.writeImport(config, plan, { out: writeBuf })
+    delete state.pendingById[row.id]
+    state.resultsById[row.id] = {
+      title: tr()('tui.import.resultTitle'),
+      lines: writeBuf.text().split('\n').filter(Boolean),
+    }
+    setToast(
+      code === 0 ? 'ok' : 'warn',
+      code === 0 ? tr()('tui.import.doneToast') : tr()('tui.import.partialToast'),
+    )
+    await refreshAll()
+  }
+
+  const actionImport = () => doAction(runImportInternal)
 
   const actionMigrateLegacy = () => doAction(() => migrateLegacyInternal())
 
-  const actionClean = () =>
-    doAction(async () => {
-      const row = selectedRowOf(state)
-      const conflicted = state.platforms.filter((p) => p.conflicts?.some((c) => c.removable))
-      if (!conflicted.length) {
-        setToast('info', tr()('tui.clean.noneFound'))
-        return
-      }
-      let targetIds: string[]
-      if (row?.conflicts?.some((c) => c.removable)) {
-        targetIds = [row.id]
-      } else if (conflicted.length === 1) {
-        targetIds = [conflicted[0].id]
-      } else {
-        const picked = await openMultiselectModal({
-          title: tr()('tui.clean.selectTitle'),
-          prompt: tr()('tui.clean.selectPrompt'),
-          options: conflicted.map((p) => ({
-            value: p.id,
-            label: p.name,
-            hint: conflictToolsText(
-              p.conflicts!.filter((c) => c.removable),
-              activeLocale,
-            ),
-          })),
-          initialValues: conflicted.map((p) => p.id),
-        })
-        if (!picked || !picked.length) return
-        targetIds = picked
-      }
-      const items = state.platforms
-        .filter((p) => targetIds.includes(p.id))
-        .flatMap((p) => p.conflicts!.filter((c) => c.removable))
-      const ok = await openConfirmModal({
-        title: tr()('tui.clean.confirmTitle'),
-        lines: formatConflicts(items, PLATFORMS, activeLocale),
-        question: tr()('tui.wizard.cleanConfirm', { count: items.length }),
-        danger: true,
-      })
-      if (!ok) return
+  const formatWarningLines = (
+    items: Array<{ platform: string; summary: string; hint?: string }>,
+  ): string[] => {
+    const outLines: string[] = []
+    for (const item of items) {
+      const name = PLATFORMS[item.platform]?.name ?? item.platform
+      outLines.push(`! [${name}] ${item.summary}`)
+      if (item.hint) outLines.push(`  → ${item.hint}`)
+    }
+    return outLines
+  }
 
-      state.busyLabel = tr()('tui.clean.busy')
-      paint()
-      const buf = bufferOut()
-      const res = await deps.removeConflicts(items, { env: activeEnv, cwd, out: buf })
-      const failed = res.some((r) => !r.ok)
+  const actionCleanInternal = async (explicitIds?: string[]) => {
+    const row = selectedRowOf(state)
+    state.busyLabel = tr()('tui.clean.scanningBusy')
+    paint()
+    const scanned = await deps.scanCleanItems(explicitIds?.length ? explicitIds : undefined, {
+      env: activeEnv,
+      cwd,
+      includeLegacy: true,
+      includeSelf: true,
+      locale: activeLocale,
+    })
+    state.busyLabel = null
+    if (!scanned.length) {
+      setToast('info', tr()('tui.clean.noneFound'))
+      return
+    }
+    const platformIds = [...new Set(scanned.map((item) => item.platform))]
+    let targetIds: string[]
+    if (explicitIds?.length) {
+      targetIds = explicitIds.filter((id) => platformIds.includes(id))
+    } else if (row && platformIds.includes(row.id)) {
+      targetIds = [row.id]
+    } else if (platformIds.length === 1) {
+      targetIds = [platformIds[0]]
+    } else {
+      const picked = await openMultiselectModal({
+        title: tr()('tui.clean.selectTitle'),
+        prompt: tr()('tui.clean.selectPrompt'),
+        options: platformIds.map((id) => {
+          const group = scanned.filter((item) => item.platform === id)
+          return {
+            value: id,
+            label: PLATFORMS[id]?.name ?? id,
+            hint: conflictToolsText(group, activeLocale),
+          }
+        }),
+        initialValues: platformIds,
+      })
+      if (!picked || !picked.length) return
+      targetIds = picked
+    }
+    const targetItems = scanned.filter((item) => targetIds.includes(item.platform))
+    const removable = targetItems.filter((item) => item.removable)
+    const warnings = targetItems.filter((item) => !item.removable)
+
+    if (!removable.length) {
+      const lines = [tr()('tui.clean.manualOnlyHeader'), ...formatWarningLines(warnings)]
       for (const id of targetIds) {
-        state.resultsById[id] = {
-          title: tr()('tui.clean.resultTitle'),
-          lines: buf.text().split('\n').filter(Boolean),
-        }
+        state.resultsById[id] = { title: tr()('tui.clean.resultTitle'), lines }
       }
-      setToast(
-        failed ? 'error' : 'ok',
-        failed ? tr()('tui.clean.partialFailToast') : tr()('tui.clean.doneToast'),
-      )
-      await refreshAll()
+      if (targetIds.length > 1) {
+        await openReportModal(tr()('tui.clean.resultTitle'), lines)
+      }
+      setToast('warn', tr()('tui.clean.manualOnlyToast', { count: warnings.length }))
+      return
+    }
+
+    const previewLines = [
+      ...formatConflicts(removable, PLATFORMS, activeLocale),
+      ...(warnings.length
+        ? ['', tr()('tui.clean.manualSkippedHeader'), ...formatWarningLines(warnings)]
+        : []),
+    ]
+    const ok = await openConfirmModal({
+      title: tr()('tui.clean.confirmTitle'),
+      lines: previewLines,
+      question: tr()('tui.wizard.cleanConfirm', { count: removable.length }),
+      yesLabel: tr()('tui.clean.yesLabel'),
+      danger: true,
     })
+    if (!ok) return
 
-  const actionClaudeMemory = () =>
-    doAction(async () => {
-      const row = selectedRowOf(state)
-      if (!canDisableClaudeMemory(row)) {
-        setToast('info', tr()('tui.claudeMemory.notNeeded'))
-        return
-      }
-      const preview = bufferOut()
-      await deps.setup(['claude-code', '--dry-run'], {
-        env: activeEnv,
-        out: preview,
-        cwd,
-        login: null,
-        skipConflicts: true,
-      })
-      const planText = preview.text().replace(/\n?[^\n]*[（(]--dry-run[）)]$/, '')
-      const ok = await openConfirmModal({
-        title: tr()('tui.claudeMemory.confirmTitle'),
-        lines: planText.split('\n'),
-        question: tr()('tui.claudeMemory.confirmQuestion'),
-      })
-      if (!ok) return
-      const runBuf = bufferOut()
-      await deps.setup(['claude-code'], {
-        env: activeEnv,
-        out: runBuf,
-        cwd,
-        login: null,
-        skipConflicts: true,
-      })
-      state.resultsById['claude-code'] = {
-        title: tr()('tui.claudeMemory.resultTitle'),
-        lines: runBuf.text().split('\n').filter(Boolean),
-      }
-      setToast('ok', tr()('tui.claudeMemory.doneToast'))
-      await refreshAll()
+    state.busyLabel = tr()('tui.clean.busy')
+    paint()
+    const buf = bufferOut()
+    const res = await deps.removeConflicts(removable, { env: activeEnv, cwd, out: buf })
+    const failed = res.some((r) => !r.ok)
+    const outLines = [
+      ...buf.text().split('\n').filter(Boolean),
+      ...(warnings.length
+        ? ['', tr()('tui.clean.manualRemainingHeader'), ...formatWarningLines(warnings)]
+        : []),
+    ]
+    for (const id of targetIds) {
+      state.resultsById[id] = { title: tr()('tui.clean.resultTitle'), lines: outLines }
+    }
+    if (targetIds.length > 1) {
+      await openReportModal(tr()('tui.clean.resultTitle'), outLines)
+    }
+    setToast(
+      failed ? 'error' : warnings.length ? 'warn' : 'ok',
+      failed
+        ? tr()('tui.clean.partialFailToast')
+        : warnings.length
+          ? tr()('tui.clean.doneWithManualToast', { count: warnings.length })
+          : tr()('tui.clean.doneToast'),
+    )
+    await refreshAll()
+  }
+
+  const actionClean = () => doAction(() => actionCleanInternal())
+
+  const runClaudeMemoryInternal = async () => {
+    const row = selectedRowOf(state)
+    if (!canDisableClaudeMemory(row)) {
+      setToast('info', tr()('tui.claudeMemory.notNeeded'))
+      return
+    }
+    const preview = bufferOut()
+    await deps.setup(['claude-code', '--dry-run'], {
+      env: activeEnv,
+      out: preview,
+      cwd,
+      login: null,
+      skipConflicts: true,
     })
+    const planText = preview.text().replace(/\n?[^\n]*[（(]--dry-run[）)]$/, '')
+    const ok = await openConfirmModal({
+      title: tr()('tui.claudeMemory.confirmTitle'),
+      lines: planText.split('\n'),
+      question: tr()('tui.claudeMemory.confirmQuestion'),
+    })
+    if (!ok) return
+    const runBuf = bufferOut()
+    await deps.setup(['claude-code'], {
+      env: activeEnv,
+      out: runBuf,
+      cwd,
+      login: null,
+      skipConflicts: true,
+    })
+    state.resultsById['claude-code'] = {
+      title: tr()('tui.claudeMemory.resultTitle'),
+      lines: runBuf.text().split('\n').filter(Boolean),
+    }
+    setToast('ok', tr()('tui.claudeMemory.doneToast'))
+    await refreshAll()
+  }
 
-  const actionDisable = () =>
-    doAction(async () => {
-      const row = selectedRowOf(state)
-      if (!row || !canDisable(row)) {
-        setToast('info', tr()('tui.disable.notConnected'))
-        return
+  const actionUninstallInternal = async (ids: string[]) => {
+    const rows = ids
+      .map((id) => state.platforms.find((p) => p.id === id))
+      .filter((r): r is PlatformRow => Boolean(r && hasKiokuFootprint(r)))
+    if (!rows.length) {
+      setToast('info', tr()('tui.disable.notConnected'))
+      return
+    }
+    const sep = tr()('common.listSeparator')
+    const previewLines: string[] = []
+    for (const row of rows) {
+      if (rows.length > 1) previewLines.push(`[${row.name}]`)
+      previewLines.push(tr()('tui.disable.previewPluginStep', { name: row.name }))
+      if (PLATFORMS[row.id].setup) {
+        const preview = bufferOut()
+        await deps.setup([row.id, '--undo', '--dry-run'], {
+          env: activeEnv,
+          out: preview,
+          cwd,
+          login: null,
+          skipConflicts: true,
+          hints: false,
+        })
+        const cleaned = preview
+          .text()
+          .replace(/\n?[^\n]*[（(]--dry-run[）)]$/, '')
+          .split('\n')
+          .filter(Boolean)
+        previewLines.push(...cleaned)
       }
-      const preview = bufferOut()
-      await deps.setup([row.id, '--undo', '--dry-run'], {
-        env: activeEnv,
-        out: preview,
-        cwd,
-        login: null,
-        skipConflicts: true,
-        hints: false,
-      })
-      const lines = preview
-        .text()
-        .replace(/\n?[^\n]*[（(]--dry-run[）)]$/, '')
-        .split('\n')
-      if (row.id === 'agy') {
-        lines.push(tr()('tui.disable.agyExtraLine'))
+      if (row.backupFiles?.length) {
+        previewLines.push(
+          tr()('tui.disable.previewBackupLine', {
+            files: row.backupFiles.map((file) => plain(file)).join(sep),
+          }),
+        )
       }
-      const ok = await openConfirmModal({
-        title: tr()('tui.disable.confirmTitle', { name: row.name }),
-        lines,
-        question:
-          row.memory === 'none'
-            ? tr()('tui.disable.confirmNoMemory', { name: row.name })
-            : tr()('tui.disable.confirmWithMemory', { name: row.name }),
-        yesLabel: tr()('tui.disable.yesLabel'),
-        danger: true,
-      })
-      if (!ok) return
+      if (rows.length > 1) previewLines.push('')
+    }
+    previewLines.push(tr()('tui.disable.previewRevokeNote'))
 
+    const ok = await openConfirmModal({
+      title:
+        rows.length === 1
+          ? tr()('tui.disable.confirmTitle', { name: rows[0].name })
+          : tr()('tui.disable.batchTitle', { count: rows.length }),
+      lines: previewLines,
+      question:
+        rows.length === 1
+          ? rows[0].memory === 'none'
+            ? tr()('tui.disable.confirmNoMemory', { name: rows[0].name })
+            : tr()('tui.disable.confirmWithMemory', { name: rows[0].name })
+          : tr()('tui.disable.batchConfirm', { count: rows.length }),
+      yesLabel: tr()('tui.disable.yesLabel'),
+      danger: true,
+    })
+    if (!ok) return
+
+    const summaryLines: string[] = []
+    let hadFailure = false
+    for (const row of rows) {
       state.busyLabel = tr()('tui.disable.busy', { name: row.name })
       paint()
-      const runBuf = bufferOut()
-      await deps.setup([row.id, '--undo'], {
-        env: activeEnv,
-        out: runBuf,
-        cwd,
-        login: null,
-        skipConflicts: true,
-        hints: false,
-      })
-      if (row.id === 'agy' && (await deps.removeManagedAgyPlugin({ env: activeEnv }))) {
-        runBuf.write(`${tr()('tui.disable.agyRemovedLine')}\n`)
+      const rowLines: string[] = []
+      // 先卸载插件再撤销配置，确保无 CLI 桌面端在清理 setupState 前读取原始配置状态
+      try {
+        const uRes = await deps.uninstallPlugin(row.id, { env: activeEnv, cwd })
+        if (uRes.status === 'failed') hadFailure = true
+        const icon = uRes.status === 'failed' ? '✗' : uRes.status === 'manual' ? '!' : '✓'
+        rowLines.push(`${icon} ${uRes.message}`)
+        if (uRes.commands?.length) {
+          rowLines.push(...uRes.commands.map((cmd) => `  ${cmd}`))
+          if (uRes.after) rowLines.push(uRes.after)
+        }
+        if (uRes.notes?.length) {
+          rowLines.push(...uRes.notes.map((line) => `! ${line}`))
+        }
+      } catch (err) {
+        if (err instanceof KiokuFailure) {
+          hadFailure = true
+          rowLines.push(`✗ ${err.message}`)
+        } else {
+          throw err
+        }
+      }
+      if (PLATFORMS[row.id].setup) {
+        const runBuf = bufferOut()
+        try {
+          const undoCode = await deps.setup([row.id, '--undo'], {
+            env: activeEnv,
+            out: runBuf,
+            cwd,
+            login: null,
+            skipConflicts: true,
+            hints: false,
+          })
+          if (undoCode !== 0) hadFailure = true
+          rowLines.push(...runBuf.text().split('\n').filter(Boolean))
+        } catch (err) {
+          if (err instanceof KiokuFailure) {
+            hadFailure = true
+            rowLines.push(`✗ ${err.message}`)
+          } else {
+            throw err
+          }
+        }
+      }
+      const baseUrl = row.url ?? state.url
+      if (baseUrl && row.connection !== 'none') {
+        const keysUrl = `${shownUrl(baseUrl)}/settings/keys`
+        if (row.who?.key?.prefix) {
+          rowLines.push(
+            `! ${tr()('commands.uninstall.revokeKeyWithPrefix', {
+              name: row.name,
+              prefix: plain(row.who.key.prefix),
+              url: keysUrl,
+            })}`,
+          )
+        } else {
+          rowLines.push(
+            `! ${tr()('commands.uninstall.revokeKeyNoPrefix', {
+              name: row.name,
+              url: keysUrl,
+            })}`,
+          )
+        }
+      }
+      const backups = await detectBackupFiles(row.id, activeEnv).catch(() => [])
+      if (backups.length) {
+        rowLines.push(
+          `· ${tr()('commands.uninstall.backupHint', {
+            files: backups.map((file) => plain(file)).join(sep),
+          })}`,
+        )
       }
       delete state.pendingById[row.id]
-      state.resultsById[row.id] = {
-        title: tr()('tui.disable.resultTitle'),
-        lines: runBuf.text().split('\n').filter(Boolean),
-      }
-      await refreshAll()
-      setToast('ok', tr()('tui.disable.doneToast', { name: row.name }))
-    })
+      state.resultsById[row.id] = { title: tr()('tui.disable.resultTitle'), lines: rowLines }
+      if (rows.length > 1) summaryLines.push(row.name, ...rowLines, '')
+    }
+    await refreshAll()
+    if (rows.length > 1) {
+      setToast(
+        hadFailure ? 'warn' : 'ok',
+        hadFailure
+          ? tr()('tui.disable.batchPartialToast')
+          : tr()('tui.disable.batchDoneToast', { count: rows.length }),
+      )
+      await openReportModal(tr()('tui.disable.resultTitle'), summaryLines)
+    } else {
+      setToast(
+        hadFailure ? 'warn' : 'ok',
+        hadFailure
+          ? tr()('tui.disable.partialToast', { name: rows[0].name })
+          : tr()('tui.disable.doneToast', { name: rows[0].name }),
+      )
+    }
+  }
 
   const awaitLocalSetup = async (dir: string, code: string | null): Promise<boolean> => {
     const lines = code
@@ -3169,22 +4843,31 @@ export async function runTui({
   const actionLocal = () => doAction(runLocalSetup)
 
   const clampListScroll = () => {
-    const { visible, uninstalledCount } = visiblePlatformRows(state)
-    const bodyRows = Math.max(4, viewport.rows - 4)
-    const listHeight =
-      viewport.cols >= 84
-        ? bodyRows
-        : Math.min(Math.max(4, Math.floor(bodyRows * 0.45)), Math.max(4, visible.length + 3))
-    const itemSlots = Math.max(1, listHeight - 2 - (uninstalledCount > 0 ? 1 : 0))
-    const maxScroll = Math.max(0, visible.length - itemSlots)
-    const idx = visible.findIndex((row) => row.id === state.selectedId)
+    const { entries, uninstalledCount } = buildListDisplayEntries(state)
+    const layout = computeLayout(
+      viewport.cols,
+      viewport.rows,
+      entries.length,
+      uninstalledCount > 0,
+      Boolean(state.multiSelect),
+    )
+    const maxScroll = Math.max(0, entries.length - layout.itemSlots)
+    const idx = entries.findIndex(
+      (entry) => entry.kind === 'row' && entry.row.id === state.selectedId,
+    )
     state.listScroll = Math.max(0, Math.min(state.listScroll, maxScroll))
     if (idx >= 0) {
-      if (idx < state.listScroll) state.listScroll = idx
-      else if (idx >= state.listScroll + itemSlots) {
-        state.listScroll = Math.min(maxScroll, idx - itemSlots + 1)
+      if (idx < state.listScroll) {
+        state.listScroll = idx > 0 && entries[idx - 1]?.kind === 'divider' ? idx - 1 : idx
+      } else if (idx >= state.listScroll + layout.itemSlots) {
+        state.listScroll = Math.min(maxScroll, idx - layout.itemSlots + 1)
       }
     }
+  }
+
+  const clampDetailScroll = () => {
+    const cap = detailMaxScroll(state, viewport.cols, viewport.rows, theme, activeLocale)
+    state.detailScroll = Math.max(0, Math.min(state.detailScroll, cap))
   }
 
   const moveSelection = (delta: number) => {
@@ -3213,6 +4896,11 @@ export async function runTui({
       return
     }
     if (key.name === 'escape') {
+      if (state.multiSelect) {
+        exitMultiSelect()
+        paint()
+        return
+      }
       if (state.toast) {
         state.toast = null
         paint()
@@ -3244,6 +4932,7 @@ export async function runTui({
       state.showUninstalled = !state.showUninstalled
       syncSelected()
       clampListScroll()
+      clampDetailScroll()
       paint()
       return
     }
@@ -3259,12 +4948,57 @@ export async function runTui({
       paint()
       return
     }
-    if (key.name === 'return' || key.name === 'enter' || str === 'c') {
-      void actionEnter()
+    if (key.name === 'space' || str === ' ') {
+      const row = selectedRowOf(state)
+      if (!row) return
+      const set = new Set(state.checkedIds ?? [])
+      if (!state.multiSelect) {
+        state.multiSelect = true
+        set.add(row.id)
+      } else if (set.has(row.id)) {
+        set.delete(row.id)
+      } else {
+        set.add(row.id)
+      }
+      state.checkedIds = [...set]
+      state.detailScroll = 0
+      clampListScroll()
+      paint()
       return
     }
     if (str === 'a') {
-      void actionBatchConnect()
+      const { visible } = visiblePlatformRows(state)
+      if (!visible.length) return
+      if (!state.multiSelect) {
+        state.multiSelect = true
+        const installed = visible
+          .filter((row) => effectivePresence(row) === 'installed')
+          .map((row) => row.id)
+        state.checkedIds = installed.length ? installed : visible.map((row) => row.id)
+      } else {
+        const current = new Set(state.checkedIds ?? [])
+        const allChecked = visible.every((row) => current.has(row.id))
+        state.checkedIds = allChecked ? [] : visible.map((row) => row.id)
+      }
+      state.detailScroll = 0
+      clampListScroll()
+      paint()
+      return
+    }
+    if (key.name === 'return' || key.name === 'enter') {
+      void actionEnter()
+      return
+    }
+    if (str === 'm') {
+      void actionMenu()
+      return
+    }
+    if (str === 'c' || str === 'y') {
+      void actionCopyMenu()
+      return
+    }
+    if (str === 'U') {
+      void actionCheckUpdates()
       return
     }
     if (str === 'M') {
@@ -3291,14 +5025,6 @@ export async function runTui({
       void actionClean()
       return
     }
-    if (str === 'm') {
-      void actionClaudeMemory()
-      return
-    }
-    if (str === 'u') {
-      void actionDisable()
-      return
-    }
     if (str === 's') {
       void actionServer()
       return
@@ -3312,34 +5038,7 @@ export async function runTui({
       return
     }
     if (str === 'o') {
-      if (!state.url) setToast('warn', tr()('tui.action.openNeedServer'))
-      else {
-        const row = selectedRowOf(state)
-        const target =
-          row?.connection === 'ok' && !row.otherServer && row.who?.key?.id
-            ? `${shownUrl(state.url)}/settings/keys`
-            : shownUrl(state.url)
-        deps.open(target)
-        setToast('ok', tr()('tui.action.openedBrowser', { url: target }))
-      }
-      return
-    }
-    if (str === 'y') {
-      const row = selectedRowOf(state)
-      const cmds = manualInstallCommands(row)
-      const text = cmds.length ? cmds.join(' && ') : state.url
-      if (!text) {
-        setToast('info', tr()('tui.action.nothingToCopy'))
-        return
-      }
-      void deps.copy(text, { out, env: activeEnv }).then((res) => {
-        if (res.ok)
-          setToast(
-            'ok',
-            cmds.length ? tr()('tui.action.copiedCommands') : tr()('tui.action.copiedServerUrl'),
-          )
-        else setToast('warn', tr()('tui.action.copyFailed'))
-      })
+      openWebConsole()
       return
     }
     if (str === 'r') {
@@ -3370,6 +5069,8 @@ export async function runTui({
     const cleanup = () => {
       if (settled) return false
       settled = true
+      autoUpdateAbort?.abort()
+      autoUpdateAbort = null
       if (spinTimer) {
         clearInterval(spinTimer)
         spinTimer = null
@@ -3412,6 +5113,8 @@ export async function runTui({
     }
 
     const onResize = () => {
+      clampListScroll()
+      clampDetailScroll()
       viewport.resetDiff()
       paint()
     }

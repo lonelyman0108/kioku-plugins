@@ -16,6 +16,12 @@ import {
 import { acceptLanguageHeader, getLocale, tFor, type Locale } from './i18n/index.ts'
 import type { TargetConfig, WhoamiResponse } from './types.ts'
 
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i
+const ISO_TIME_RE =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i
+const RFC2822_TIME_RE =
+  /^[A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+(?:GMT|UTC|[+-]\d{4})$/
+
 export function callMcp(
   target: TargetConfig,
   method: string,
@@ -67,8 +73,29 @@ export interface ServerProbe {
   generation: number | null
   state: 'ok' | 'unavailable' | 'unreachable'
   version: string | null
+  commit?: string | null
+  builtAt?: string | null
   database?: 'failed'
   problem?: string
+}
+
+function parseHealthCommit(value: unknown): string | null | undefined {
+  if (value === null) return null
+  if (typeof value !== 'string') return undefined
+  const raw = value.trim()
+  if (!raw || /[\p{Cc}\u2028\u2029]/u.test(raw)) return undefined
+  const cleaned = plain(raw).trim()
+  return COMMIT_SHA_RE.test(cleaned) ? cleaned.toLowerCase() : undefined
+}
+
+function parseHealthBuiltAt(value: unknown): string | null | undefined {
+  if (value === null) return null
+  if (typeof value !== 'string') return undefined
+  const raw = value.trim()
+  if (!raw || raw.length > 64 || /[\p{Cc}\u2028\u2029]/u.test(raw)) return undefined
+  const cleaned = plain(raw).trim()
+  if (!ISO_TIME_RE.test(cleaned) && !RFC2822_TIME_RE.test(cleaned)) return undefined
+  return Number.isNaN(Date.parse(cleaned)) ? undefined : cleaned
 }
 
 async function readHealth(
@@ -109,20 +136,28 @@ export async function probeServer(url: string, locale: Locale = getLocale()): Pr
   }
   const { status, data } = answer
   const version = typeof data?.version === 'string' && data.version ? plain(data.version) : null
+  const commit = parseHealthCommit(data?.commit)
+  const builtAt = parseHealthBuiltAt(data?.builtAt)
+  const buildMeta = {
+    ...(commit !== undefined ? { commit } : {}),
+    ...(builtAt !== undefined ? { builtAt } : {}),
+  }
   const api = data?.api
   const generation = typeof api === 'number' && Number.isInteger(api) && api > 0 ? api : 1
-  if (status === 200 && data?.status === 'ok') return { generation, state: 'ok', version }
+  if (status === 200 && data?.status === 'ok') {
+    return { generation, state: 'ok', version, ...buildMeta }
+  }
   if (status === 503 && data) {
     const code = errorCodeOf(data)
     if (data.database === 'failed') {
-      return { generation, state: 'unavailable', version, database: 'failed' }
+      return { generation, state: 'unavailable', version, ...buildMeta, database: 'failed' }
     }
     const isKiokuUnavailable =
       data.status === 'unavailable' ||
       data.database === 'unavailable' ||
       code === DATABASE_UNAVAILABLE_CODE
     if (isKiokuUnavailable) {
-      return { generation, state: 'unavailable', version }
+      return { generation, state: 'unavailable', version, ...buildMeta }
     }
   }
   return {

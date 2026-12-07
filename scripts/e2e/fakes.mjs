@@ -335,6 +335,8 @@ export async function startFakeKioku(
         return json(res, 503, {
           status: 'unavailable',
           version: 'e2e',
+          commit: '0000000000000000000000000000000000000000',
+          builtAt: '2026-01-01T00:00:00.000Z',
           api: apiGeneration,
           database: databaseState,
         })
@@ -344,7 +346,13 @@ export async function startFakeKioku(
         200,
         apiGeneration === 1
           ? { status: 'ok', version: '0.5.0' }
-          : { status: 'ok', version: 'e2e', api: apiGeneration },
+          : {
+              status: 'ok',
+              version: 'e2e',
+              commit: '0000000000000000000000000000000000000000',
+              builtAt: '2026-01-01T00:00:00.000Z',
+              api: apiGeneration,
+            },
       )
     }
     if (databaseState === 'unavailable' || databaseState === 'failed') {

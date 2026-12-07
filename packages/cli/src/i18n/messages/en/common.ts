@@ -32,10 +32,11 @@ Memory commands:
   boot        Preview pinned boot memories and recent session summaries
 
 Client & connection management:
-  status      Show server health and local client connection status (--json supported)
+  status      Show server health and local client status (--check-update / --json)
   connect     Guided setup: browser authorization, config write, plugin install, MCP test
-  disconnect  Disconnect a client, restore native memory, and clean up managed plugins
-  upgrade     Upgrade installed plugins and refresh cached MCP tool lists
+  disconnect  Remove config connection for one or more clients (--purge also removes plugin)
+  uninstall   Uninstall plugins and Kioku configs for one or more clients (--all / --dry-run)
+  upgrade     Check or upgrade installed plugins, sync config, refresh MCP cache (--check)
   migrate     Detect and migrate legacy plugin sources, caches, and revoked access keys
   doctor      Diagnose server URL, access key permissions, and client configs (--all / --json)
   clean       Detect and uninstall conflicting memory tools (Lore and common memory MCPs)
@@ -214,6 +215,7 @@ Items with issues start with ✗ and cause exit code 1.
   'common.doctor.address': 'Server URL {url}',
   'common.doctor.addressWithFile': 'Server URL {url} ({file})',
   'common.doctor.keyValid': 'Access key valid: {name} ({prefix}), runtime {family}',
+  'common.doctor.serverBuild': 'Server build: {build}',
   'common.doctor.account': 'Account: {account}',
   'common.doctor.writePermission': 'Write access: {value}',
   'common.doctor.writable': 'Read/write',

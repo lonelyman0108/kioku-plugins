@@ -20,6 +20,15 @@ import {
 import { hasExplicitOrHostHome, userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import {
+  backupFileExists,
+  clearPlatformSetupState,
+  readPlatformSetupState,
+  recordSetupFile,
+  recordSetupValue,
+  removeFileIfCreatedAndEmpty,
+} from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -36,12 +45,13 @@ export function agyConfigFile(env: Env): string {
   return join(agyHome(env), 'config.json')
 }
 
-function legacyAgyMcpFiles(env: Env): string[] {
+export function legacyAgyMcpFiles(env: Env): string[] {
   if (env.AGY_HOME || !hasExplicitOrHostHome(env)) return []
   const home = userHomeOf(env)
   return [
     join(home, '.gemini', 'antigravity', 'mcp_config.json'),
     join(home, '.gemini', 'antigravity-ide', 'mcp_config.json'),
+    join(home, '.gemini', 'antigravity-cli', 'mcp_config.json'),
   ]
 }
 
@@ -77,6 +87,13 @@ export async function ensureAgyPluginEnabled(env: Env): Promise<boolean> {
   await safeWrite(file, serialize(next, loaded.text), loaded.text, {
     backup: !hasInlineSecret(loaded.text),
   })
+  await recordSetupFile('agy', file, true, env).catch(() => {})
+  await recordSetupValue(
+    'agy',
+    'plugins.kioku.enabled',
+    { existed: true, before: current, written: plugins.kioku },
+    env,
+  ).catch(() => {})
   return true
 }
 
@@ -224,15 +241,53 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
       }
     }
 
+    const state = await readPlatformSetupState('agy', env)
+    const pluginRec = state.values['plugins.kioku.enabled']
+    if (pluginRec) {
+      const cfgFile = agyConfigFile(env)
+      const loadedCfg = await readSettings(cfgFile).catch(() => null)
+      const curPlugins = loadedCfg?.settings?.plugins
+      if (
+        loadedCfg &&
+        loadedCfg.text !== null &&
+        isPlainObject(curPlugins) &&
+        Object.hasOwn(curPlugins, 'kioku') &&
+        JSON.stringify(curPlugins.kioku) === JSON.stringify(pluginRec.written)
+      ) {
+        if (options.dryRun) {
+          out.write(`${t('adapters.agy.undoRestorePluginConfigPlan', { file: cfgFile })}\n`)
+        } else {
+          const nextPlugins = { ...curPlugins }
+          if (pluginRec.existed) nextPlugins.kioku = pluginRec.before
+          else delete nextPlugins.kioku
+          const nextCfg = { ...loadedCfg.settings }
+          if (Object.keys(nextPlugins).length) nextCfg.plugins = nextPlugins
+          else delete nextCfg.plugins
+          await safeWrite(cfgFile, serialize(nextCfg, loadedCfg.text), loadedCfg.text, {
+            backup: !hasInlineSecret(loadedCfg.text),
+          }).catch(() => {})
+          out.write(`${t('adapters.agy.undoRestorePluginConfig', { file: cfgFile })}\n`)
+        }
+      }
+    }
+
     if (options.dryRun) {
       out.write(
         `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
       )
     } else {
+      if (await removeFileIfCreatedAndEmpty('agy', file, 'json', env)) {
+        out.write(`${t('adapters.common.emptyFileRemoved', { file })}\n`)
+      }
       if (await removeProfile('agy', env)) {
         out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
       } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
       await rm(join(profileDir(env), 'agy-state'), { recursive: true, force: true }).catch(() => {})
+      if (await backupFileExists(file)) {
+        out.write(`${t('adapters.common.undoBackupHint', { file })}\n`)
+      }
+      await clearPlatformSetupState('agy', env).catch(() => {})
+      await clearDefaultPlatformIf('agy', env).catch(() => {})
       if (io.hints !== false && (await pluginDirInstalled(env, cwd))) {
         out.write(
           `${t('adapters.agy.uninstallHint', { dir: join(agyHome(env), 'plugins', 'kioku') })}\n`,
@@ -270,6 +325,7 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
     const backedUp = await safeWrite(file, serialize(next, text), text, {
       backup: !hasStoredKey(settings) && !hasInlineSecret(text),
     })
+    await recordSetupFile('agy', file, text !== null, env).catch(() => {})
     if (backedUp) out.write(`${t('adapters.common.backupCreated', { file })}\n`)
   }
   out.write(`${t('adapters.agy.setupDone')}\n`)

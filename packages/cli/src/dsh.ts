@@ -9,6 +9,8 @@ import { plain, profileFile, readProfile, removeProfile, writeProfile } from './
 import { detectPlatformPresence, userHomeOf } from './detection.ts'
 import { readSettings } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import { clearPlatformSetupState } from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -59,9 +61,13 @@ export async function setupDsh(options: SetupOptions, io: SetupIo): Promise<numb
       out.write(
         `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
       )
-    } else if (await removeProfile('dsh', env)) {
-      out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
-    } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
+    } else {
+      if (await removeProfile('dsh', env)) {
+        out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+      } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
+      await clearPlatformSetupState('dsh', env).catch(() => {})
+      await clearDefaultPlatformIf('dsh', env).catch(() => {})
+    }
     const profiles = await installedProfiles(env)
     if (profiles.length) {
       for (const name of profiles) {

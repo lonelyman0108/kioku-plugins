@@ -9,8 +9,10 @@ import { fileURLToPath } from 'node:url'
 
 import { plain, profileDir, profileFile, readProfile, removeProfile, writeProfile } from './core.ts'
 import { userHomeOf } from './detection.ts'
-import { type JsonSettings, readSettings } from './files.ts'
+import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import { clearPlatformSetupState } from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -22,6 +24,14 @@ export function zcodeHome(env: Env): string {
 
 export function zcodeConfigFile(env: Env): string {
   return join(zcodeHome(env), 'cli', 'config.json')
+}
+
+export function zcodeDesktopConfigFile(env: Env): string {
+  return join(zcodeHome(env), 'v2', 'config.json') // lint-comments: allow
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
 }
 
 export function bundledZcodeDir(): string {
@@ -61,12 +71,16 @@ function hasEnabledInstalledEntry(installed: JsonSettings | undefined): boolean 
 }
 
 export async function zcodePluginActive(env: Env): Promise<boolean> {
-  const { settings } = await readSettings(zcodeConfigFile(env)).catch(() => ({
-    settings: undefined,
-  }))
-  const maps = enabledMapsOf(settings)
-  if (maps.length) {
-    const entries = maps.flatMap((map) =>
+  const cfgFiles = [zcodeConfigFile(env), zcodeDesktopConfigFile(env)]
+  const allMaps: Record<string, unknown>[] = []
+  for (const cfgFile of cfgFiles) {
+    const { settings } = await readSettings(cfgFile).catch(() => ({
+      settings: undefined,
+    }))
+    allMaps.push(...enabledMapsOf(settings))
+  }
+  if (allMaps.length) {
+    const entries = allMaps.flatMap((map) =>
       Object.entries(map).filter(([id]) => id.toLowerCase().startsWith('kioku@')),
     )
     if (entries.length) return entries.some(([, on]) => on === true)
@@ -80,7 +94,97 @@ export async function zcodePluginActive(env: Env): Promise<boolean> {
   return hasEnabledInstalledEntry(installed)
 }
 
-async function removeManagedZcodeBundleIfUnused(env: Env): Promise<boolean> {
+export async function listZcodeKiokuPluginIds(env: Env): Promise<string[]> {
+  const ids = new Map<string, string>()
+  for (const cfgFile of [zcodeConfigFile(env), zcodeDesktopConfigFile(env)]) {
+    const { settings } = await readSettings(cfgFile).catch(() => ({ settings: undefined }))
+    for (const map of enabledMapsOf(settings)) {
+      for (const id of Object.keys(map)) {
+        const lower = id.toLowerCase()
+        if (lower.startsWith('kioku@') && !ids.has(lower)) ids.set(lower, id)
+      }
+    }
+  }
+  const installedFile = join(zcodeHome(env), 'cli', 'plugins', 'installed_plugins.json')
+  const { settings: installed } = await readSettings(installedFile).catch(() => ({
+    settings: undefined,
+  }))
+  if (installed && typeof installed === 'object') {
+    const container = isPlainObject(installed.plugins) ? installed.plugins : installed
+    for (const id of Object.keys(container)) {
+      const lower = id.toLowerCase()
+      if (lower.startsWith('kioku@') && !ids.has(lower)) ids.set(lower, id)
+    }
+  }
+  return [...ids.values()]
+}
+
+export async function removeZcodePluginFromConfigs(env: Env): Promise<boolean> {
+  let anyChanged = false
+  const stripKioku = (
+    obj: Record<string, unknown>,
+  ): { next: Record<string, unknown>; changed: boolean } => {
+    const copy = { ...obj }
+    let changed = false
+    for (const key of Object.keys(copy)) {
+      if (key.toLowerCase().startsWith('kioku@')) {
+        delete copy[key]
+        changed = true
+      }
+    }
+    return { next: copy, changed }
+  }
+  for (const cfgFile of [zcodeConfigFile(env), zcodeDesktopConfigFile(env)]) {
+    const loaded = await readSettings(cfgFile).catch(() => null)
+    if (!loaded || loaded.text === null) continue
+    const next = { ...loaded.settings }
+    let changed = false
+    if (isPlainObject(next.plugins) && isPlainObject(next.plugins.enabledPlugins)) {
+      const stripped = stripKioku(next.plugins.enabledPlugins)
+      if (stripped.changed) {
+        const nextPlugins = { ...next.plugins }
+        if (Object.keys(stripped.next).length) nextPlugins.enabledPlugins = stripped.next
+        else delete nextPlugins.enabledPlugins
+        if (Object.keys(nextPlugins).length) next.plugins = nextPlugins
+        else delete next.plugins
+        changed = true
+      }
+    }
+    if (isPlainObject(next.enabledPlugins)) {
+      const stripped = stripKioku(next.enabledPlugins)
+      if (stripped.changed) {
+        if (Object.keys(stripped.next).length) next.enabledPlugins = stripped.next
+        else delete next.enabledPlugins
+        changed = true
+      }
+    }
+    if (changed) {
+      await safeWrite(cfgFile, serialize(next, loaded.text), loaded.text, {
+        backup: !hasInlineSecret(loaded.text),
+      })
+      anyChanged = true
+    }
+  }
+  const installedFile = join(zcodeHome(env), 'cli', 'plugins', 'installed_plugins.json')
+  const installed = await readSettings(installedFile).catch(() => null)
+  if (installed && installed.text !== null) {
+    const nested = isPlainObject(installed.settings.plugins)
+    const container = nested
+      ? (installed.settings.plugins as Record<string, unknown>)
+      : installed.settings
+    const stripped = stripKioku(container)
+    if (stripped.changed) {
+      const next = nested ? { ...installed.settings, plugins: stripped.next } : stripped.next
+      await safeWrite(installedFile, serialize(next, installed.text), installed.text, {
+        backup: !hasInlineSecret(installed.text),
+      })
+      anyChanged = true
+    }
+  }
+  return anyChanged
+}
+
+export async function removeManagedZcodeBundleIfUnused(env: Env): Promise<boolean> {
   if (await zcodePluginActive(env)) return false
   const targetDir = join(profileDir(env), 'plugins', 'zcode')
   try {
@@ -122,6 +226,8 @@ export async function setupZcode(options: SetupOptions, io: SetupIo): Promise<nu
       out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
     } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
     await rm(join(profileDir(env), 'zcode-state'), { recursive: true, force: true }).catch(() => {})
+    await clearPlatformSetupState('zcode', env).catch(() => {})
+    await clearDefaultPlatformIf('zcode', env).catch(() => {})
     if (await zcodePluginActive(env)) {
       out.write(`${t('adapters.zcode.undoUninstallHint')}\n`)
     } else if (await removeManagedZcodeBundleIfUnused(env)) {

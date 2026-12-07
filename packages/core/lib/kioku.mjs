@@ -64,6 +64,7 @@ function extractGlobalLang(argv) {
 const FULL_CLI_COMMANDS = new Set([
   'connect',
   'disconnect',
+  'uninstall',
   'migrate',
   'upgrade',
   'status',

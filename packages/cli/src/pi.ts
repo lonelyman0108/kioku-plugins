@@ -8,6 +8,8 @@ import { profileFile, readProfile, removeProfile, writeProfile } from './core.ts
 import { userHomeOf } from './detection.ts'
 import { type JsonSettings, readSettings, readText } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import { backupFileExists, clearPlatformSetupState } from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type { Env, InspectCallbacks, PlatformStatus, SetupIo, SetupOptions } from './types.ts'
 
@@ -36,9 +38,17 @@ export async function setupPi(options: SetupOptions, io: SetupIo): Promise<numbe
       out.write(
         `${t('adapters.common.profileDelete', { profile })}\n${t('adapters.common.dryRunNoWrite')}\n`,
       )
-    } else if (await removeProfile('pi', env)) {
-      out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
-    } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
+    } else {
+      if (await removeProfile('pi', env)) {
+        out.write(`${t('adapters.common.profileDeleted', { profile })}\n`)
+      } else out.write(`${t('adapters.common.profileAlreadyAbsent', { profile })}\n`)
+      const settingsFile = join(piHome(env), 'settings.json')
+      if (await backupFileExists(settingsFile)) {
+        out.write(`${t('adapters.common.undoBackupHint', { file: settingsFile })}\n`)
+      }
+      await clearPlatformSetupState('pi', env).catch(() => {})
+      await clearDefaultPlatformIf('pi', env).catch(() => {})
+    }
     out.write(`${t('adapters.pi.undoUninstallHint', { source: SOURCE })}\n`)
     return 0
   }

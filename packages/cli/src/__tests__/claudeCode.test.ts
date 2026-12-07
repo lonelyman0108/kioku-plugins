@@ -83,7 +83,7 @@ describe('Claude Code 统一授权', () => {
     const settings = JSON.parse(readFileSync(join(dir, 'claude', 'settings.json'), 'utf8'))
     expect(settings.autoMemoryEnabled).toBe(false)
 
-    // undo 同时恢复 settings.json 并删掉 claude-code.json
+    // undo 同时删除新建后变空的 settings.json 并删掉 claude-code.json
     const undoCode = await setup(['claude-code', '--undo'], {
       env,
       cwd: dir,
@@ -91,8 +91,90 @@ describe('Claude Code 统一授权', () => {
     })
     expect(undoCode).toBe(0)
     expect(await readProfile('claude-code', env)).toBeNull()
-    const afterSettings = JSON.parse(readFileSync(join(dir, 'claude', 'settings.json'), 'utf8'))
-    expect(afterSettings.autoMemoryEnabled).toBeUndefined()
+    expect(existsSync(join(dir, 'claude', 'settings.json'))).toBe(false)
+  })
+
+  it('--undo 清理损坏的 claude-code.json、精准恢复原 autoMemoryEnabled 且无备份时不误报', async () => {
+    const settingsPath = join(dir, 'claude', 'settings.json')
+    const profilePath = join(dir, 'kioku', 'claude-code.json')
+    mkdirSync(join(dir, 'claude'), { recursive: true })
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        autoMemoryEnabled: true,
+        env: { CUSTOM_TOKEN: 'Bearer secret_inline_token' },
+      }),
+    )
+
+    let setupText = ''
+    expect(
+      await setup(['claude-code', '--server-url', base], {
+        env,
+        cwd: dir,
+        readKey: async () => KEY,
+        login: null,
+        out: { write: (chunk) => (setupText += String(chunk)) },
+      }),
+    ).toBe(0)
+    expect(existsSync(`${settingsPath}.kioku-backup`)).toBe(false)
+    expect(setupText).not.toContain('已有更早的备份')
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).autoMemoryEnabled).toBe(false)
+
+    // 破坏 claude-code.json 后，--undo --dry-run 仍列出删除，执行 --undo 后删掉损坏文件并恢复 autoMemoryEnabled: true
+    writeFileSync(profilePath, '{ broken json')
+    let dryText = ''
+    expect(
+      await setup(['claude-code', '--undo', '--dry-run'], {
+        env,
+        cwd: dir,
+        out: { write: (chunk) => (dryText += String(chunk)) },
+      }),
+    ).toBe(0)
+    expect(dryText).toContain('claude-code.json')
+    expect(existsSync(profilePath)).toBe(true)
+
+    let undoText = ''
+    expect(
+      await setup(['claude-code', '--undo'], {
+        env,
+        cwd: dir,
+        out: { write: (chunk) => (undoText += String(chunk)) },
+      }),
+    ).toBe(0)
+    expect(existsSync(profilePath)).toBe(false)
+    expect(undoText).not.toContain('.kioku-backup')
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).autoMemoryEnabled).toBe(true)
+  })
+
+  it('接入前已显式设置 autoMemoryEnabled: false 时 --undo 保持停用且不误报已启用', async () => {
+    const settingsPath = join(dir, 'claude', 'settings.json')
+    mkdirSync(join(dir, 'claude'), { recursive: true })
+    writeFileSync(settingsPath, JSON.stringify({ model: 'sonnet', autoMemoryEnabled: false }))
+
+    expect(
+      await setup(['claude-code', '--server-url', base], {
+        env,
+        cwd: dir,
+        readKey: async () => KEY,
+        login: null,
+        out: { write: () => {} },
+      }),
+    ).toBe(0)
+
+    let undoText = ''
+    expect(
+      await setup(['claude-code', '--undo'], {
+        env,
+        cwd: dir,
+        out: { write: (chunk) => (undoText += String(chunk)) },
+      }),
+    ).toBe(0)
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual({
+      model: 'sonnet',
+      autoMemoryEnabled: false,
+    })
+    expect(undoText).toContain('接入前已停用')
+    expect(undoText).not.toContain('已启用')
   })
 
   it('kioku doctor claude-code：优先读 claude-code.json，缺失时回退 CLAUDE_PLUGIN_OPTION_* 与环境变量', async () => {

@@ -20,6 +20,13 @@ import {
 import { resolvePlatformCommand, userHomeOf } from './detection.ts'
 import { readSettings } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import {
+  backupFileExists,
+  clearPlatformSetupState,
+  readPlatformSetupState,
+  recordSetupValue,
+} from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type {
   Env,
@@ -232,9 +239,26 @@ function manual(
   }
 }
 
+export async function readOpenclawRestoreSlot(env: Env): Promise<string> {
+  const setupState = await readPlatformSetupState('openclaw', env)
+  const slotRec = setupState.values[SLOT]
+  if (
+    slotRec?.existed &&
+    typeof slotRec.before === 'string' &&
+    slotRec.before &&
+    slotRec.before !== PLUGIN
+  ) {
+    return slotRec.before
+  }
+  return BUILTIN
+}
+
 async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<number> {
   const t = tFor(resolveCliLocale(env))
   const profile = profileFile('openclaw', env)
+  const setupState = await readPlatformSetupState('openclaw', env)
+  const accessRec = setupState.values[ACCESS]
+  const targetSlot = await readOpenclawRestoreSlot(env)
   const state = await pluginState(env)
   // 只在记忆槽位现在选的是 kioku 时改回去：之后换成了别的插件的话，不去动它
   const ours = Boolean(state && typeof state === 'object' && state.slot)
@@ -242,7 +266,7 @@ async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<nu
   if (state === null) out.write(`${t('adapters.openclaw.undoNoBin')}\n`)
   else {
     out.write(`${t('adapters.openclaw.undoConfigHeader', { access: ACCESS })}\n`)
-    if (ours) out.write(`  ${SLOT} → ${BUILTIN}\n`)
+    if (ours) out.write(`  ${SLOT} → ${targetSlot}\n`)
     else if (state === undefined)
       out.write(`${t('adapters.openclaw.undoSlotUnknown', { slot: SLOT })}\n`)
     else out.write(`${t('adapters.openclaw.undoSlotOther', { slot: SLOT })}\n`)
@@ -258,17 +282,38 @@ async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<nu
   if (state !== null) {
     // 不再允许插件读对话：插件还装着的话，留着这一项它照样拿得到每轮的输入与回复
     const access = await configValue(env, ACCESS)
-    if (access !== '' && !(await removeSetting(env, ACCESS))) {
+    if (accessRec?.existed && accessRec.before === 'false') {
+      if (access === 'true') {
+        if ((await applySetting(env, ACCESS, 'false')) !== 'done') {
+          out.write(`${t('adapters.openclaw.undoAccessUnsetFailed', { access: ACCESS })}\n`)
+        }
+      } else if (access !== 'false' && access !== '' && !(await removeSetting(env, ACCESS))) {
+        out.write(`${t('adapters.openclaw.undoAccessUnsetFailed', { access: ACCESS })}\n`)
+      }
+    } else if (access !== '' && !(await removeSetting(env, ACCESS))) {
       out.write(`${t('adapters.openclaw.undoAccessUnsetFailed', { access: ACCESS })}\n`)
     }
   }
   if (ours) {
-    const result = await applySetting(env, SLOT, BUILTIN)
-    if (result === 'done') out.write(`${t('adapters.openclaw.undoRestored')}\n`)
-    else manual(out, [[SLOT, BUILTIN]], result === 'no-openclaw' ? 'no-openclaw' : 'failed', t)
+    const result = await applySetting(env, SLOT, targetSlot)
+    if (result === 'done') {
+      out.write(
+        `${targetSlot === BUILTIN ? t('adapters.openclaw.undoRestored') : t('adapters.openclaw.undoRestoredSlot', { slot: targetSlot })}\n`,
+      )
+    } else {
+      manual(out, [[SLOT, targetSlot]], result === 'no-openclaw' ? 'no-openclaw' : 'failed', t)
+    }
   } else if (state === undefined) {
-    out.write(`${t('adapters.openclaw.undoSlotCheckFailed', { slot: SLOT, builtin: BUILTIN })}\n`)
+    out.write(
+      `${targetSlot === BUILTIN ? t('adapters.openclaw.undoSlotCheckFailed', { slot: SLOT, builtin: BUILTIN }) : t('adapters.openclaw.undoSlotCheckFailedTarget', { slot: SLOT, target: targetSlot })}\n`,
+    )
   }
+  const cfgFile = join(openclawHome(env), 'openclaw.json')
+  if (await backupFileExists(cfgFile)) {
+    out.write(`${t('adapters.common.undoBackupHint', { file: cfgFile })}\n`)
+  }
+  await clearPlatformSetupState('openclaw', env).catch(() => {})
+  await clearDefaultPlatformIf('openclaw', env).catch(() => {})
   out.write(`${t('adapters.openclaw.undoUninstallHint', { plugin: PLUGIN })}\n`)
   return 0
 }
@@ -308,12 +353,31 @@ export async function setupOpenclaw(options: SetupOptions, io: SetupIo): Promise
   if (!same && !cacheUpdated) await removeToolCache('openclaw', env)
   // 访问密钥这时已经写下了：后面改 OpenClaw 的配置不成也不算失败，把要做的列出来
   const todo: [string, string][] = []
-  let result = await applySetting(env, ACCESS, 'true')
+  const prevAccess = await configValue(env, ACCESS)
+  let result: 'done' | 'no-openclaw' | 'failed' =
+    prevAccess === null ? 'no-openclaw' : await applySetting(env, ACCESS, 'true')
+  if (result === 'done' && prevAccess !== null && prevAccess !== undefined) {
+    await recordSetupValue(
+      'openclaw',
+      ACCESS,
+      { existed: prevAccess !== '', before: prevAccess, written: 'true' },
+      env,
+    ).catch(() => {})
+  }
   if (result !== 'done') todo.push([ACCESS, 'true'])
   const state = result === 'no-openclaw' ? null : await pluginState(env)
   // 槽位只在插件装上之后才选得了；装的时候 OpenClaw 自己会选上，这里只管装好之后被换走的
   if (state && typeof state === 'object' && !state.slot) {
+    const prevSlot = await configValue(env, SLOT)
     result = await applySetting(env, SLOT, PLUGIN)
+    if (result === 'done' && prevSlot !== null && prevSlot !== undefined) {
+      await recordSetupValue(
+        'openclaw',
+        SLOT,
+        { existed: prevSlot !== '', before: prevSlot, written: PLUGIN },
+        env,
+      ).catch(() => {})
+    }
     if (result !== 'done') todo.push([SLOT, PLUGIN])
   }
   if (todo.length) {

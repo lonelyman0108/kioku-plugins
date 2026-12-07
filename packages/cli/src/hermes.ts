@@ -10,6 +10,14 @@ import { KiokuFailure, capture, keyFormatError, plain, serverUrlProblem } from '
 import { resolvePlatformCommand, userHomeOf } from './detection.ts'
 import { readText, safeWrite } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
+import { clearDefaultPlatformIf } from './identity.ts'
+import {
+  clearPlatformSetupState,
+  readPlatformSetupState,
+  recordSetupFile,
+  recordSetupValue,
+  removeFileIfCreatedAndEmpty,
+} from './setupState.ts'
 import { resolveTarget } from './target.ts'
 import type {
   Env,
@@ -119,7 +127,13 @@ async function configValue(env: Env, key: string): Promise<string | null | undef
     return undefined
   }
   if (out === null) return null
-  return out.trim().split(/\r?\n/).at(-1)?.trim() ?? ''
+  return (
+    out
+      .replace(/\r?\n$/, '')
+      .split(/\r?\n/)
+      .at(-1)
+      ?.trim() ?? ''
+  )
 }
 
 const sameValue = (a: string, b: string) => String(a).toLowerCase() === String(b).toLowerCase()
@@ -215,6 +229,48 @@ async function installed(env: Env): Promise<boolean> {
   )
 }
 
+async function buildHermesRestorePlan(
+  env: Env,
+): Promise<{ items: [string, string][]; exact: boolean }> {
+  const setupState = await readPlatformSetupState('hermes', env)
+  const hasRecorded = SETTINGS.some(([key]) => Object.hasOwn(setupState.values, key))
+  if (!hasRecorded) return { items: RESTORED, exact: false }
+
+  const items: [string, string][] = []
+  let differedFromDefault = false
+  for (const [key, defaultVal] of RESTORED) {
+    const rec = setupState.values[key]
+    if (!rec) {
+      items.push([key, defaultVal])
+      continue
+    }
+    if (key === 'memory.provider') {
+      const prev = typeof rec.before === 'string' ? rec.before.trim() : ''
+      const validProvider = /^[A-Za-z0-9._-]+$/.test(prev)
+      const target = rec.existed && validProvider && prev !== 'kioku' ? prev : ''
+      if (target !== defaultVal) differedFromDefault = true
+      items.push([key, target])
+      continue
+    }
+    const current = await configValue(env, key)
+    if (
+      current !== null &&
+      current !== undefined &&
+      current !== '' &&
+      !sameValue(current, String(rec.written))
+    ) {
+      // 用户后续手动修改过该开关，保持现状
+      differedFromDefault = true
+      continue
+    }
+    const prev = typeof rec.before === 'string' ? rec.before.trim() : ''
+    const target = rec.existed && sameValue(prev, 'false') ? 'false' : 'true'
+    if (target !== defaultVal) differedFromDefault = true
+    items.push([key, target])
+  }
+  return { items, exact: differedFromDefault }
+}
+
 async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<number> {
   const t = tFor(resolveCliLocale(env))
   const file = join(hermesHome(env), '.env')
@@ -229,9 +285,10 @@ async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<nu
   // 只在现在选的还是 kioku 时把配置改回去：之后换成了别的记忆提供方的话，不去动它
   const provider = await configValue(env, 'memory.provider')
   const ours = provider === 'kioku'
-  if (ours) {
+  const restorePlan = ours ? await buildHermesRestorePlan(env) : null
+  if (ours && restorePlan) {
     out.write(`${t('adapters.hermes.configSectionHeader')}\n`)
-    for (const [key, value] of RESTORED) {
+    for (const [key, value] of restorePlan.items) {
       out.write(`  ${key} → ${value || t('adapters.hermes.builtinPlaceholder')}\n`)
     }
   } else if (provider === null) {
@@ -245,11 +302,20 @@ async function undo({ dryRun }: SetupOptions, { env, out }: SetupIo): Promise<nu
   }
   // .env 里有访问密钥与别的密钥，不留备份
   if (changed) await safeWrite(file, next, text, { backup: false })
-  if (ours) {
-    const state = await applySettings(env, RESTORED)
-    if (state !== 'done') manual(out, RESTORED, state, t)
-    else out.write(`${t('adapters.hermes.undoRestored')}\n`)
+  if (await removeFileIfCreatedAndEmpty('hermes', file, 'text', env)) {
+    out.write(`${t('adapters.common.emptyFileRemoved', { file })}\n`)
   }
+  if (ours && restorePlan) {
+    const state = await applySettings(env, restorePlan.items)
+    if (state !== 'done') manual(out, restorePlan.items, state, t)
+    else {
+      out.write(
+        `${t(restorePlan.exact ? 'adapters.hermes.undoRestoredExact' : 'adapters.hermes.undoRestored')}\n`,
+      )
+    }
+  }
+  await clearPlatformSetupState('hermes', env).catch(() => {})
+  await clearDefaultPlatformIf('hermes', env).catch(() => {})
   out.write(`${t('adapters.hermes.undoUninstallHint')}\n`)
   return 0
 }
@@ -288,10 +354,27 @@ export async function setupHermes(options: SetupOptions, io: SetupIo): Promise<n
     return 0
   }
   // .env 里有访问密钥与别的密钥，不留备份；新建的只给本人读写（safeWrite 的规矩）
-  if (!same) await safeWrite(file, next, text, { backup: false })
-  // 访问密钥这时已经写下了：后面改 Hermes 的配置不成也不算失败，把要做的列出来
-  const state = await applySettings(env, SETTINGS)
+  if (!same) {
+    await safeWrite(file, next, text, { backup: false })
+    await recordSetupFile('hermes', file, text !== null, env).catch(() => {})
+  }
+  // 访问密钥这时已经写下了：先读取旧值供撤销还原，后面改 Hermes 的配置不成也不算失败，把要做的列出来
+  const prevValues: Array<[string, string, string]> = []
+  const prevProvider = await configValue(env, 'memory.provider')
+  if (prevProvider !== null && prevProvider !== undefined) {
+    prevValues.push(['memory.provider', prevProvider, 'kioku'])
+    for (const [key, written] of SETTINGS.slice(1)) {
+      const prev = await configValue(env, key)
+      if (prev !== null && prev !== undefined) prevValues.push([key, prev, written])
+    }
+  }
+  const state = prevProvider === null ? 'no-hermes' : await applySettings(env, SETTINGS)
   if (state === 'done') {
+    for (const [key, before, written] of prevValues) {
+      await recordSetupValue('hermes', key, { existed: before !== '', before, written }, env).catch(
+        () => {},
+      )
+    }
     out.write(`${t('adapters.hermes.setupDone')}\n`)
   } else {
     out.write(`${t('adapters.common.credentialsWritten')}\n`)

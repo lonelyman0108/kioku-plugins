@@ -49,11 +49,12 @@ export const commandMessages = {
   'commands.common.mcpToolsFailed': '無法取得 MCP 工具清單（{reason}）',
 
   // status.ts
-  'commands.status.usage': `用法：kioku status [--server-url <位址>] [--json]
+  'commands.status.usage': `用法：kioku status [--server-url <位址>] [--check-update] [--json]
 
 檢視 Kioku 服務端連線狀態與本機各用戶端的接入、外掛與內建記憶停用現況。
 
   --server-url <位址>  指定要核對的 Kioku 位址
+  --check-update       向 npm 倉庫核對 CLI 與各外掛最新版本
   --json               以 JSON 格式輸出（不含存取金鑰）
 `,
   'commands.status.noServerUrl':
@@ -81,6 +82,7 @@ export const commandMessages = {
   'commands.status.boxTitle': 'Kioku 狀態',
   'commands.status.sectionServer': '服務端',
   'commands.status.sectionClients': '本機用戶端',
+  'commands.status.sectionUpdates': '更新檢查',
 
   // manage.ts: connect
   'commands.connect.usage': `用法：kioku connect [平台…] [--server-url <位址>] [--no-browser] [--no-install] [--remove-conflicts]
@@ -104,33 +106,98 @@ export const commandMessages = {
   'commands.connect.verifyHeader': '外掛與連線驗證：',
 
   // manage.ts: disconnect
-  'commands.disconnect.usage': `用法：kioku disconnect <平台> [--dry-run] [-y|--yes]
+  'commands.disconnect.usage': `用法：kioku disconnect <平台…|--all> [--purge] [--dry-run] [-y|--yes]
 
-中斷平台與 Kioku 的接入：還原平台內建長期記憶設定、刪除本機憑證設定檔，
-並安全清理由 kioku 託管安裝的外掛檔案。
+中斷一個或多個平台與 Kioku 的設定接入：還原內建長期記憶設定並刪除本機憑證設定，預設保留已安裝外掛。
+若須一併解除安裝外掛，請加上 --purge 或改用 kioku uninstall。
 
-  <平台>     {platforms}
+  <平台…>    {platforms}
+  --all      中斷全部已接入或殘留 Kioku 設定的平台
+  --purge    同時解除安裝已安裝的 Kioku 外掛
   --dry-run  僅預覽要清理的設定，不修改檔案
   -y, --yes  略過互動確認直接執行
 `,
   'commands.disconnect.tooManyPlatforms': '每次只能指定一個平台',
-  'commands.disconnect.missingPlatform': '須指定一個平台（{platforms}）',
+  'commands.disconnect.missingPlatform': '須指定至少一個平台或 --all（{platforms}）',
   'commands.disconnect.nonInteractiveRequiresYes':
     '於非終端機執行時須加上 --yes 才可中斷；可先用 --dry-run 預覽',
   'commands.disconnect.confirmPrompt': '確認中斷 {name} 與 Kioku 的連線？[y/N] ',
   'commands.disconnect.noChanges': '未做更動',
   'commands.disconnect.removedManagedAgy': '已移除託管安裝的 Antigravity 外掛目錄',
 
+  // manage.ts: uninstall
+  'commands.uninstall.usage': `用法：kioku uninstall <平台…|--all> [--keep-plugin] [--keep-config] [--dry-run] [-y|--yes]
+
+完整解除安裝一個或多個平台的 Kioku 外掛與設定，並還原平台內建長期記憶設定。
+已於服務端簽發的存取金鑰不會自動撤銷；首次修改前產生的 .kioku-backup 原始備份檔案會保留。
+
+  <平台…>        {platforms}
+  --all          解除安裝全部已接入或已安裝 Kioku 外掛的平台
+  --keep-plugin  僅撤銷設定，保留外掛
+  --keep-config  僅解除安裝外掛，保留本機設定
+  --dry-run      僅預覽計畫，不修改檔案
+  -y, --yes      略過互動確認直接執行
+`,
+  'commands.uninstall.keepBothConflict': '--keep-plugin 與 --keep-config 不能同時使用',
+  'commands.uninstall.missingPlatform': '須指定至少一個平台或 --all（{platforms}）',
+  'commands.uninstall.noTargets': '找不到須清理的 Kioku 設定或外掛',
+  'commands.uninstall.nonInteractiveRequiresYes':
+    '於非終端機執行時須加上 --yes 才可解除安裝；可先用 --dry-run 預覽',
+  'commands.uninstall.confirmPrompt': '確認解除安裝 {names} 的 Kioku 外掛與設定？[y/N] ',
+  'commands.uninstall.dryRunPlugin': '  解除安裝外掛：{name}',
+  'commands.uninstall.revokeKeyWithPrefix':
+    '{name} 的存取金鑰（{prefix}）未自動撤銷，可前往 {url} 撤銷',
+  'commands.uninstall.revokeKeyNoPrefix': '{name} 的存取金鑰未自動撤銷，可前往 {url} 撤銷',
+  'commands.uninstall.backupHint': '原始備份檔案已保留：{files}',
+
   // manage.ts: upgrade
-  'commands.upgrade.usage': `用法：kioku upgrade [平台…]
+  'commands.upgrade.usage': `用法：kioku upgrade [平台…] [--all] [--check] [--no-sync-config] [--dry-run] [--json]
 
-更新已接入平台的 Kioku 外掛（例如同步內建 Antigravity / Gemini / ZCode 外掛、呼叫用戶端外掛更新命令），
-並重新整理本機 MCP 工具清單快取。
+檢查或升級已接入平台的 Kioku 外掛，預設冪等同步託管設定，並重新整理本機 MCP 工具清單快取。
 
-  [平台…]  {platforms}；省略時檢查並更新所有已接入或已安裝外掛的平台
+  [平台…]           {platforms}；省略時處理所有已接入或已安裝外掛的平台
+  --all             包含全部支援的平台
+  --check           強制連線檢查 CLI 與外掛最新版本，不執行安裝
+  --no-sync-config  升級外掛時不同步託管設定
+  --dry-run         僅預覽計畫步驟，不修改檔案
+  --json            以 JSON 格式輸出（僅可搭配 --check 使用）
 `,
   'commands.upgrade.noTargets': '找不到已接入或已安裝 Kioku 外掛的平台',
   'commands.upgrade.noMcpTools': '未取得任何 MCP 工具',
+  'commands.upgrade.jsonRequiresCheck': '--json 只能與 --check 一起使用',
+  'commands.upgrade.neverChecked': '尚未檢查',
+  'commands.upgrade.checkedJustNow': '剛剛',
+  'commands.upgrade.checkedMinutesAgo': '{count} 分鐘前',
+  'commands.upgrade.checkedHoursAgo': '{count} 小時前',
+  'commands.upgrade.errTimeout': '請求逾時',
+  'commands.upgrade.errAborted': '請求已中止',
+  'commands.upgrade.errRedirect': '倉庫發生跳轉（HTTP {status}），已拒絕跟隨',
+  'commands.upgrade.errHttp': '倉庫回傳 HTTP {status}',
+  'commands.upgrade.errInvalidResponse': '倉庫回傳格式無效',
+  'commands.upgrade.errInvalidRegistry': '倉庫位址無效',
+  'commands.upgrade.errNetwork': '網路錯誤',
+  'commands.upgrade.checkHeader': '版本檢查（{time}）：',
+  'commands.upgrade.checkFailed': '更新檢查失敗：{reason}',
+  'commands.upgrade.cliOutdated': 'CLI 有新版本：v{current} → v{target}',
+  'commands.upgrade.cliUpToDate': 'CLI 已是最新（v{current}）',
+  'commands.upgrade.cliAhead': 'CLI 版本高於公開版（v{current}）',
+  'commands.upgrade.cliUnknown': 'CLI 目前 v{current}（未取得遠端版本）',
+  'commands.upgrade.cliUpgradeCmd': '升級 CLI：{cmd}',
+  'commands.upgrade.cliBehindHint': '內建外掛隨 CLI 打包，請先升級 CLI：{cmd}',
+  'commands.upgrade.cliBehindHintWithVer': 'CLI 有新版本（v{target}），升級命令：{cmd}',
+  'commands.upgrade.itemOutdated': 'v{installed} → v{target}（可更新）',
+  'commands.upgrade.itemUpToDate': 'v{installed}（已是最新）',
+  'commands.upgrade.itemAhead': 'v{installed}（高於公開版）',
+  'commands.upgrade.itemNotInstalled': '未安裝外掛',
+  'commands.upgrade.itemUnknown': '版本未知',
+  'commands.upgrade.itemLegacy': '偵測到舊版外掛或快取',
+  'commands.upgrade.itemDrift': '託管設定待同步',
+  'commands.upgrade.allUpToDate': 'CLI 與已偵測外掛均為最新版本',
+  'commands.upgrade.dryRunSyncConfig': '同步託管設定',
+  'commands.upgrade.dryRunRemoveLegacy': '移除舊版外掛來源',
+  'commands.upgrade.dryRunPlugin': '更新或安裝外掛',
+  'commands.upgrade.dryRunMcp': '重新整理 MCP 工具清單並握手',
+  'commands.upgrade.syncConfigWarn': '同步託管設定未完成：{reason}',
 
   // manage.ts: open
   'commands.open.usage': `用法：kioku open [--server-url <位址>]
@@ -171,6 +238,7 @@ export const commandMessages = {
   'commands.local.containerStopped': '已停止',
   'commands.local.containerNone': '未建立',
   'commands.local.fieldHealth': '健康：{health}',
+  'commands.local.fieldVersion': '版本：{version}',
   'commands.local.fieldInit': '初始化：{state}',
   'commands.local.initDone': '已完成',
   'commands.local.initPending': '待建立第一位管理員',
@@ -742,4 +810,87 @@ export const commandMessages = {
   'commands.cred.interactive.realmsEmptyInvalid': '請輸入有效的場域識別碼，或直接按 Enter 略過',
   'commands.cred.interactive.realmsInvalid': '場域格式不對：{value}',
   'commands.cred.interactive.realmsTooMany': '允許場域最多 {max} 個',
+
+  // clean.ts
+  'commands.clean.usage': `用法：kioku clean [平台…] [--all] [--tool <工具>] [--no-legacy] [--dry-run] [-y|--yes]
+
+偵測並清理與 Kioku 衝突的記憶工具、舊版 Kioku 遺留來源/快取以及重複遮蔽的 MCP 設定；
+僅變動用戶端側設定，不刪服務端資料目錄。
+
+  [平台…]       {platforms}（可寫多個；不寫時預設掃描全部）
+  --all         明確掃描全部平台（不可與平台名同時使用）
+  --tool <工具> 只處理指定工具：{tools}
+  --no-legacy   略過舊版 Kioku 外掛來源與舊工具清單快取偵測
+  --dry-run     只預覽偵測結果，不修改檔案
+  -y, --yes     略過互動確認直接執行
+`,
+  'commands.clean.allConflictWithPlatform': '指定了平台名稱時不能同時傳入 --all',
+  'commands.clean.noneFoundPlatforms': '{names}：未發現衝突的記憶工具或遺留項',
+  'commands.clean.manualStepsHeader': '須手動處理的項目：',
+  'commands.clean.manualStepLine': '  - [{platform}] {tool}：{summary} → {action}',
+  'commands.clean.manualStepDefault': '請檢查並手動移除該項目',
+  'commands.clean.legacyCacheSummary': '舊版 MCP 工具清單快取（{file}）',
+  'commands.clean.legacyCacheCleared': '已清理 {name} 的舊版工具清單快取',
+  'commands.clean.legacyCacheGone': '{name} 的工具清單快取已不在',
+  'commands.clean.legacyDshHint':
+    '請執行 dsh plugin --profile <profile> remove 移除舊來源後重新安裝',
+  'commands.clean.legacyOutdatedHint': '執行 kioku upgrade {id} 或 kioku migrate {id} 更新外掛',
+  'commands.clean.legacyRemovedDefault': '已清理 {name} 的舊版外掛來源',
+  'commands.clean.legacyRemoveFailed': '未能自動移除 {name} 的舊版來源：{detail}',
+  'commands.clean.selfShadowOpencode': '{file} 中手動設定的 {label} 會遮蔽外掛自動註冊的 MCP 服務',
+  'commands.clean.selfShadowPi': '{file} 中手動設定的 {label} 會遮蔽擴充套件自動註冊的 MCP 服務',
+  'commands.clean.selfShadowAgyLegacy': '舊版 Antigravity 設定 {file} 中殘留重複的 {label}',
+  'commands.clean.selfShadowClaude': '{file} 中手動設定的 {label} 與外掛內建 MCP 重複',
+
+  // installer.ts: uninstallPlugin
+  'commands.uninstall.pluginAbsent': '{name} 未安裝 Kioku 外掛，無需解除安裝',
+  'commands.uninstall.agyRemoved': '已移除託管安裝的 Antigravity 外掛目錄',
+  'commands.uninstall.agyConfigCleared': '已清理 Antigravity 設定中的 plugins.kioku 項目',
+  'commands.uninstall.agyManualDir': '偵測到手動管理的 Antigravity 外掛目錄，未自動刪除：{dir}',
+  'commands.uninstall.opencodeRemoved': '已從 {count} 處 OpenCode 設定移除 Kioku 外掛',
+  'commands.uninstall.opencodeRemovedWithCache':
+    '已從 {count} 處 OpenCode 設定移除 Kioku 外掛並清理本機快取',
+  'commands.uninstall.opencodeCacheRemoved': '已清理 OpenCode 本機外掛快取目錄',
+  'commands.uninstall.opencodeJsoncNote': '改寫 JSONC 檔案時已移除其中的註解與尾隨逗號',
+  'commands.uninstall.claudeDone': '已解除安裝 Claude Code 外掛',
+  'commands.uninstall.claudeFailed': '未能自動解除安裝 Claude Code 外掛，請在工作階段內手動執行',
+  'commands.uninstall.claudeNoCmd': '找不到 claude 命令，請在 Claude Code 工作階段內手動執行',
+  'commands.uninstall.claudeNoCmdApp':
+    '找不到 claude 命令列（桌面端或 IDE 擴充套件請在工作階段內手動執行）',
+  'commands.uninstall.codexDone': '已解除安裝 Codex 外掛',
+  'commands.uninstall.codexFailed': '未能自動解除安裝 Codex 外掛，請手動執行',
+  'commands.uninstall.codexNoCmd': '找不到 codex 命令，請手動執行',
+  'commands.uninstall.geminiDone': '已解除安裝 Gemini CLI 擴充套件',
+  'commands.uninstall.geminiDoneWithCache': '已解除安裝 Gemini CLI 擴充套件並清理託管目錄（{dir}）',
+  'commands.uninstall.geminiCacheOnly': '已清理託管的 Gemini CLI 擴充套件目錄（{dir}）',
+  'commands.uninstall.geminiFailed': '未能自動解除安裝 Gemini CLI 擴充套件，請手動執行',
+  'commands.uninstall.geminiNoCmd': '找不到 gemini 命令，請手動執行',
+  'commands.uninstall.geminiProjectNote': '專案級擴充套件目錄 {dir} 須手動移除',
+  'commands.uninstall.zcodeDone': '已解除安裝 ZCode 外掛',
+  'commands.uninstall.zcodeDoneWithCache': '已解除安裝 ZCode 外掛並清理託管目錄（{dir}）',
+  'commands.uninstall.zcodeDesktopDone':
+    '找不到 zcode 命令，已清理本機設定檔中的外掛登記項，請重啟 ZCode 桌面端生效',
+  'commands.uninstall.zcodeDesktopDoneWithCache':
+    '找不到 zcode 命令，已清理本機設定檔中的外掛登記項與託管目錄（{dir}），請重啟 ZCode 桌面端生效',
+  'commands.uninstall.zcodeCacheOnly': '已清理託管的 ZCode 外掛目錄（{dir}）',
+  'commands.uninstall.zcodeFailed': '未能自動解除安裝 ZCode 外掛，請手動執行',
+  'commands.uninstall.openclawDone': '已解除安裝 OpenClaw 外掛{note}',
+  'commands.uninstall.openclawDesktopDone':
+    '找不到 openclaw 命令，已清理本機 openclaw.json 登記項與擴充目錄，請重啟 OpenClaw 桌面端或閘道生效',
+  'commands.uninstall.openclawFailed': '未能自動解除安裝 OpenClaw 外掛，請手動執行',
+  'commands.uninstall.piDone': '已解除安裝 pi 擴充套件',
+  'commands.uninstall.piFailed': '未能自動解除安裝 pi 擴充套件，請手動執行',
+  'commands.uninstall.piNoCmd': '找不到 pi 命令，請手動執行',
+  'commands.uninstall.piProjectNote': '專案設定 {file} 中仍包含 kioku 擴充套件，請按需手動移除',
+  'commands.uninstall.hermesDone': '已解除安裝 Hermes 記憶提供方',
+  'commands.uninstall.hermesFailed': '未能自動解除安裝 Hermes 記憶提供方，請手動執行',
+  'commands.uninstall.hermesNoCmd': '找不到 hermes 命令，config.yaml 保持唯讀，請手動執行',
+  'commands.uninstall.hermesNoCmdDesktop':
+    '找不到 hermes 命令，config.yaml 保持唯讀；如僅使用 Hermes 桌面端，請在桌面端移除外掛並調整 memory 設定',
+  'commands.uninstall.dshDone': '已從 DeepSeek Harness（{profiles}）解除安裝外掛',
+  'commands.uninstall.dshFailed':
+    '未能自動解除安裝 DeepSeek Harness 外掛（{profiles}）{doneNote}{lockHint}',
+  'commands.uninstall.dshNoCmd': '找不到 dsh 命令，請手動執行',
+  'commands.uninstall.dshNoCmdDesktop':
+    '找不到 dsh 命令；解除安裝 desktop profile 前請先退出 DeepSeek Harness 桌面端並執行',
 } as const satisfies Record<keyof typeof zhCN, string>

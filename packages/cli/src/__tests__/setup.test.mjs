@@ -49,8 +49,12 @@ describe('kioku setup claude-code', () => {
     expect(readFileSync(file, 'utf8')).toContain('\n    "model"')
     expect(statSync(file).mode & 0o777).toBe(mode(0o640))
     expect(readFileSync(`${file}.kioku-backup`, 'utf8')).toBe(original)
-    // 临时文件不留下
-    expect(readdirSync(dir).sort()).toEqual(['settings.json', 'settings.json.kioku-backup'])
+    // 临时文件不留下（KIOKU_CONFIG_DIR 位于 dir/kioku-config，保存 setup-state.json）
+    expect(readdirSync(dir).sort()).toEqual([
+      'kioku-config',
+      'settings.json',
+      'settings.json.kioku-backup',
+    ])
   })
 
   it('没有设置文件时新建，只给本人读写，不留备份', async () => {
@@ -58,7 +62,7 @@ describe('kioku setup claude-code', () => {
     expect(result.code).toBe(0)
     expect(saved()).toEqual({ autoMemoryEnabled: false })
     expect(statSync(file).mode & 0o777).toBe(mode(0o600))
-    expect(readdirSync(dir)).toEqual(['settings.json'])
+    expect(readdirSync(dir).sort()).toEqual(['kioku-config', 'settings.json'])
   })
 
   it('已经停用时不写文件', async () => {
@@ -67,7 +71,7 @@ describe('kioku setup claude-code', () => {
     const result = await run(['claude-code'])
     expect(result.text).toContain('已停用')
     expect(readFileSync(file, 'utf8')).toBe(original)
-    expect(readdirSync(dir)).toEqual(['settings.json'])
+    expect(readdirSync(dir).sort()).toEqual(['kioku-config', 'settings.json'])
   })
 
   it('--dry-run 只显示要改什么', async () => {

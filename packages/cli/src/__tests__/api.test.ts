@@ -171,4 +171,84 @@ describe('健康检查区分 database failed 与 unavailable', () => {
     })
     await expect(whoami({ url: base, key: KEY }, 'en')).rejects.toThrow(databaseFailedText('en'))
   })
+
+  it('解析 /v1/health 可选 commit 与 builtAt，规范化大小写并忽略非法值', async () => {
+    healthReply = () => ({
+      status: 200,
+      body: {
+        status: 'ok',
+        api: 3,
+        version: 'edge',
+        commit: 'F740DD91234567890ABCDEF1234567890ABCDEF1',
+        builtAt: '2026-12-04T10:15:00.000Z',
+      },
+    })
+    expect(await probeServer(base, 'en')).toEqual({
+      generation: 3,
+      state: 'ok',
+      version: 'edge',
+      commit: 'f740dd91234567890abcdef1234567890abcdef1',
+      builtAt: '2026-12-04T10:15:00.000Z',
+    })
+
+    // 显式 null 保留为 null（与服务端可空构建元数据契约一致）
+    healthReply = () => ({
+      status: 200,
+      body: { status: 'ok', api: 3, version: '1.1.0', commit: null, builtAt: null },
+    })
+    expect(await probeServer(base, 'en')).toEqual({
+      generation: 3,
+      state: 'ok',
+      version: '1.1.0',
+      commit: null,
+      builtAt: null,
+    })
+
+    // 503 诊断态同样透传合法 commit 与 builtAt
+    healthReply = () => ({
+      status: 503,
+      body: {
+        status: 'unavailable',
+        api: 3,
+        version: '1.1.0',
+        database: 'failed',
+        commit: 'ABCDEF1',
+        builtAt: '2026-12-04T18:15:00+08:00',
+      },
+    })
+    expect(await probeServer(base, 'en')).toEqual({
+      generation: 3,
+      state: 'unavailable',
+      version: '1.1.0',
+      commit: 'abcdef1',
+      builtAt: '2026-12-04T18:15:00+08:00',
+      database: 'failed',
+    })
+
+    // 非法 commit（短于 7 位/含非十六进制/含控制字符）与非法 builtAt 一律忽略
+    for (const [badCommit, badBuiltAt] of [
+      ['abc123', 'yesterday'],
+      ['not-a-sha', 'foo 1'],
+      ['abcdef1\nspoof', '12345'],
+      ['abcdef1', '2026-12-04T10:00:00Z\nspoof'],
+    ] as const) {
+      healthReply = () => ({
+        status: 200,
+        body: {
+          status: 'ok',
+          api: 3,
+          version: '1.1.0',
+          commit: badCommit,
+          builtAt: badBuiltAt,
+        },
+      })
+      const probe = await probeServer(base, 'en')
+      if (badCommit === 'abcdef1') {
+        expect(probe.commit).toBe('abcdef1')
+      } else {
+        expect(probe.commit).toBeUndefined()
+      }
+      expect(probe.builtAt).toBeUndefined()
+    }
+  })
 })

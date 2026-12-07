@@ -291,4 +291,25 @@ export const adapterMessages = {
   'adapters.zcode.inspect.pluginMissing': 'ZCode 的 kioku 插件未启用：{hint}',
   'adapters.zcode.inspect.workspaceMemoryNote':
     '如在 ZCode 设置里开启了自带工作区记忆，建议关闭以避免与 Kioku 重复记录',
+
+  'adapters.common.emptyFileRemoved': '已移除空配置文件 {file}（原接入前不存在）',
+  'adapters.common.undoBackupHint': '原配置备份保留在 {file}.kioku-backup（如需可自行对比或删除）',
+  'adapters.common.undoMarketplaceRemoveHint': '插件市场未能自动移除，请手动运行：{cmd}',
+  'adapters.claude.undoKeptDisabled':
+    'Claude Code 的自动记忆（auto memory）在接入前已停用，{file} 保持原样',
+  'adapters.codex.undoMemoriesRestored': '  features.memories：false → true',
+  'adapters.codex.undoMemoriesRestoredNote':
+    '已将 Codex 自带的 Memories 恢复为接入前状态（true）。',
+  'adapters.gemini.undoRemoveMcpOnly':
+    '{file}：去掉 mcpServers.kioku（保留原有 save_memory 排除项）',
+  'adapters.agy.undoRestorePluginConfig': '{file}：已将 plugins.kioku 恢复为接入前状态',
+  'adapters.agy.undoRestorePluginConfigPlan': '{file}：将 plugins.kioku 恢复为接入前状态',
+  'adapters.hermes.undoRestoredExact': '已将 Hermes 的记忆配置恢复为接入前状态。',
+  'adapters.openclaw.undoRestoredSlot': '已将 OpenClaw 记忆槽位恢复为 {slot}，重启网关生效。',
+  'adapters.openclaw.undoSlotCheckFailedTarget':
+    'OpenClaw 的记忆槽位未能查出（openclaw plugins inspect 失败）：用 openclaw config get {slot} 查看，若仍为 kioku 请运行\n  openclaw config set {slot} {target}',
+  'adapters.opencode.undoRemovePluginJsonc':
+    '{file}：从 plugin 中移除 {plugin}（改写 JSONC 会移除注释与尾随逗号）',
+  'adapters.opencode.undoCacheResidue':
+    '检测到 OpenCode 插件缓存目录残留：{dir}（卸载插件时可自动清理，或手动删除）',
 } as const

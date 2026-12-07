@@ -5,9 +5,11 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
+import { KiokuFailure, writeProfile } from '../core.ts'
 import { LOCALE_NATIVE_NAMES, readLocalePreferenceSync, setLocale, tFor } from '../i18n/index.ts'
 import { readCliPreferences, writeCliPreferences } from '../identity.ts'
 import {
+  applyUpdateCacheToRow,
   defaultServerUrl,
   detectPlatformPresence,
   serverEnvHint,
@@ -15,7 +17,15 @@ import {
 } from '../panel.ts'
 import { createLineInput } from '../ui/lineInput.ts'
 import { createTheme } from '../ui/theme.ts'
-import { renderTuiFrame, runTui, type TuiDeps, type TuiModal, type TuiState } from '../ui/tui.ts'
+import {
+  computeLayout,
+  fitPriorityKeycaps,
+  renderTuiFrame,
+  runTui,
+  type TuiDeps,
+  type TuiModal,
+  type TuiState,
+} from '../ui/tui.ts'
 import { displayWidth, stripAnsi } from '../ui/width.ts'
 
 const WHO = (family: string) => ({
@@ -176,7 +186,8 @@ describe('renderTuiFrame 纯渲染布局与弹出层对齐', () => {
         }
         const topPlain = stripAnsi(lines[0])
         expect(topPlain).toContain('記 憶')
-        expect(topPlain).toContain('kioku-plugins')
+        expect(topPlain).toContain('kioku')
+        expect(topPlain).not.toContain('kioku-plugins')
         expect(topPlain).not.toContain('客户端控制台')
 
         const joined = stripAnsi(lines.join('\n'))
@@ -455,10 +466,14 @@ describe('runTui 交互工作台状态流', () => {
     expect(await quitWhenIdle(ttyIn, done)).toBe(0)
   })
 
-  it('按 d 收集诊断输出在右侧展示，按 u 预览并断开 Antigravity 托管插件', async () => {
+  it('按 d 收集诊断输出；裸按 u 无效且无提示；经 m 菜单卸载默认取消，确认后先卸插件再撤配置', async () => {
     const { ttyIn, out, writes } = createFakeTty(104, 28)
     const setupCalls: string[][] = []
-    const removeManagedAgyPlugin = vi.fn(async () => true)
+    const callOrder: string[] = []
+    const uninstallPluginMock = vi.fn<TuiDeps['uninstallPlugin']>(async (id) => {
+      callOrder.push(`uninstall:${id}`)
+      return { id, status: 'uninstalled', message: '已卸载 Antigravity 插件' }
+    })
     const doctorMock = vi.fn<TuiDeps['doctor']>(async (args, io) => {
       expect(args).toEqual(['agy'])
       expect(io?.out).toBeDefined()
@@ -481,6 +496,7 @@ describe('runTui 交互工作台状态流', () => {
           name: id === 'agy' ? 'Antigravity' : id,
           present: id === 'agy',
           connection: id === 'agy' ? 'ok' : 'none',
+          who: id === 'agy' ? WHO('agy') : undefined,
           plugin: id === 'agy' ? true : null,
           memory: id === 'agy' ? 'none' : null,
         },
@@ -489,11 +505,12 @@ describe('runTui 交互工作台状态流', () => {
       doctor: doctorMock,
       setup: async (args, io) => {
         setupCalls.push(args)
+        if (!args.includes('--dry-run')) callOrder.push(`setup:${args.join(' ')}`)
         expect(io?.hints).toBe(false)
-        io?.out?.write(args.includes('--dry-run') ? '将移除 mcpServers.kioku\n' : '✓ 已断开\n')
+        io?.out?.write(args.includes('--dry-run') ? '将移除 mcpServers.kioku\n' : '✓ 已撤销配置\n')
         return 0
       },
-      removeManagedAgyPlugin,
+      uninstallPlugin: uninstallPluginMock,
     }
 
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
@@ -506,17 +523,38 @@ describe('runTui 交互工作台状态流', () => {
       expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('正在诊断')
     })
 
+    // 裸按 u 不触发卸载弹窗也不弹过渡提示
+    const beforeU = writes.length
     ttyIn.emit('keypress', 'u', { name: 'u' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('确认断开 Antigravity'))
+    await flush()
+    expect(writes.length).toBe(beforeU)
+    expect(uninstallPluginMock).not.toHaveBeenCalled()
 
+    // 经 m 打开操作菜单，上移一步选中底部「卸载插件与配置」；高危确认默认选中取消，直接 Enter 不执行
+    ttyIn.emit('keypress', 'm', { name: 'm' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
+    ttyIn.emit('keypress', '', { name: 'up' })
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认卸载 Antigravity'))
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await flush()
+    expect(uninstallPluginMock).not.toHaveBeenCalled()
+    expect(callOrder).toEqual([])
+
+    // 再次进入卸载并按 y 确认：先调用 uninstallPlugin 再调用 setup --undo，并输出吊销提醒
+    ttyIn.emit('keypress', 'm', { name: 'm' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
+    ttyIn.emit('keypress', '', { name: 'up' })
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认卸载 Antigravity'))
     ttyIn.emit('keypress', 'y', { name: 'y' })
     await vi.waitFor(() => {
-      expect(setupCalls).toEqual([
-        ['agy', '--undo', '--dry-run'],
-        ['agy', '--undo'],
-      ])
-      expect(removeManagedAgyPlugin).toHaveBeenCalledOnce()
+      expect(uninstallPluginMock).toHaveBeenCalledOnce()
+      expect(callOrder).toEqual(['uninstall:agy', 'setup:agy --undo'])
     })
+    expect(setupCalls).toContainEqual(['agy', '--undo', '--dry-run'])
+    expect(setupCalls).toContainEqual(['agy', '--undo'])
+    expect(stripAnsi(writes.join(''))).toContain('/settings/keys')
 
     expect(await quitWhenIdle(ttyIn, done)).toBe(0)
   })
@@ -680,8 +718,8 @@ describe('runTui 交互工作台状态流', () => {
     })
 
     const collapsed = stripAnsi(renderTuiFrame(base, 108, 28, theme).join('\n'))
-    expect(collapsed).toContain('未找到程序')
-    expect(collapsed).toContain('客户端不在')
+    expect(collapsed).toContain('待处理')
+    expect(collapsed).toContain('仅发现配置目录')
     expect(collapsed).not.toContain('Gemini CLI')
 
     const expanded = stripAnsi(
@@ -690,7 +728,8 @@ describe('runTui 交互工作台状态流', () => {
       ),
     )
     expect(expanded).toContain('Gemini CLI')
-    expect(expanded).toContain('仅残余配置')
+    expect(expanded).toContain('仅配置')
+    expect(expanded).toContain('未检出（1）')
 
     const { ttyIn, out, writes } = createFakeTty(104, 28)
     const connectedTargets: unknown[] = []
@@ -780,15 +819,21 @@ describe('runTui 交互工作台状态流', () => {
     })
     await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
 
+    // 按 a 原地进入多选模式并默认仅勾选已安装客户端，右侧汇总展示形态标签
     ttyIn.emit('keypress', 'a', { name: 'a' })
     await vi.waitFor(() => {
-      const text = stripAnsi(writes.join(''))
-      expect(text).toContain('编辑器扩展')
-      expect(text).toContain('仅发现配置，未找到程序')
+      const text = stripAnsi(writes.at(-1) ?? '')
+      expect(text).toContain('已选 2/')
+      expect(text).toContain('[x] Claude Code')
+      expect(text).toContain('[x] Codex')
+      expect(text).toContain('IDE 扩展')
     })
 
+    // Enter 打开批量操作菜单，再按 Enter 选中「授权接入」进入接入计划确认框
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('接入计划'))
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量操作（已选 2）'))
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('接入计划'))
     ttyIn.emit('keypress', 'y', { name: 'y' })
     await vi.waitFor(() => expect(connectedTargets.length).toBeGreaterThan(0))
     expect(connectedTargets[0]).toEqual({
@@ -980,14 +1025,19 @@ describe('runTui 交互工作台状态流', () => {
     // 移动到 pi，再向下到 Hermes（otherServer）按 i 应被拦截
     ttyIn.emit('keypress', 'j', { name: 'down' })
     ttyIn.emit('keypress', 'j', { name: 'down' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('另一服务器'))
+    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('已配地址'))
     ttyIn.emit('keypress', 'i', { name: 'i' })
     await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('当前接到另一台服务器'))
     expect(planImportMock).not.toHaveBeenCalled()
 
-    // 移动回 pi，底栏显示旧版迁移，按 M 进迁移计划弹窗且无嵌套框
+    // 移动回 pi（同时密钥失效 + 旧版插件：密钥失效优先级更高，列表头标 ↑1，详情提示按 M 迁移）
     ttyIn.emit('keypress', 'k', { name: 'up' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('旧版迁移'))
+    await vi.waitFor(() => {
+      const last = stripAnsi(writes.at(-1) ?? '')
+      expect(last).toContain('密钥失效')
+      expect(last).toContain('↑1')
+      expect(last).toContain('按 M 查看计划并一键迁移')
+    })
     ttyIn.emit('keypress', 'M', { name: 'm', shift: true })
     await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('旧版客户端迁移计划'))
     const modalText = stripAnsi(writes.at(-1) ?? '')
@@ -1134,7 +1184,8 @@ describe('runTui 交互工作台状态流', () => {
     const shortcutLine = wideLines.at(-1)!
     expect(shortcutLine).toContain('[s] 配置服务')
     expect(shortcutLine).toContain('[l] 本机启动')
-    expect(shortcutLine.indexOf('[s] 配置服务')).toBeLessThan(shortcutLine.indexOf('[d] 诊断'))
+    expect(shortcutLine).toContain('[m] 更多')
+    expect(shortcutLine.indexOf('[s] 配置服务')).toBeLessThan(shortcutLine.indexOf('[m] 更多'))
 
     const narrowLines = renderTuiFrame(noServerWithClient, 64, 20, theme)
     expect(narrowLines[0]).toContain('○ 未设服务地址 · s')
@@ -1226,7 +1277,7 @@ describe('runTui 交互工作台状态流', () => {
 
       await vi.waitFor(() =>
         expect(stripAnsi(writes.join(''))).toContain(
-          '已切换到 https://kioku.example.com，按 [Enter] 接入当前客户端或按 [a] 批量接入',
+          '已切换到 https://kioku.example.com，按 [Enter] 授权接入或按 [Space] 多选批量操作',
         ),
       )
 
@@ -1394,7 +1445,6 @@ describe('runTui 交互工作台状态流', () => {
 
       await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0))
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      ttyIn.emit('keypress', 'c', { name: 'c' })
       await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('正在读取配置，请稍候'))
       expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
 
@@ -1402,14 +1452,16 @@ describe('runTui 交互工作台状态流', () => {
       await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('kioku.example.com'))
       expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
 
-      // 批量接入多选框对带内置 CLI 的编辑器扩展标明「编辑器扩展（内置 CLI）」
+      // 原地多选汇总对带内置 CLI 的编辑器扩展标明「IDE 扩展（内置 CLI）」
       ttyIn.emit('keypress', 'a', { name: 'a' })
       await vi.waitFor(() => {
-        const text = stripAnsi(writes.join(''))
-        expect(text).toContain('批量接入客户端')
-        expect(text).toContain('编辑器扩展（内置 CLI）')
+        const text = stripAnsi(writes.at(-1) ?? '')
+        expect(text).toContain('多选模式（已选 1）')
+        expect(text).toContain('[x] Codex')
+        expect(text).toContain('IDE 扩展（内置 CLI）')
       })
       ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+      await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('多选模式'))
       expect(await quitWhenIdle(ttyIn, done)).toBe(0)
     }
 
@@ -1652,5 +1704,583 @@ describe('runTui 交互工作台状态流', () => {
       setLocale(null)
       rmSync(tmp, { recursive: true, force: true })
     }
+  })
+
+  it('复制菜单（c / y）仅输出脱敏占位符片段、安装命令与服务地址；U 键强刷检查更新给出明确提示', async () => {
+    const { ttyIn, out, writes } = createFakeTty(104, 28)
+    const copied: string[] = []
+    let latestVer = '1.1.0'
+    const deps: Partial<TuiDeps> = {
+      defaultServerUrl: async () => 'https://kioku.example.com',
+      serverHealth: async () => ({
+        reachable: true,
+        version: 'edge',
+        commit: 'f740dd9abcdef01234',
+        builtAt: '2026-12-07T00:00:00.000Z',
+        problem: null,
+        needsSetup: false,
+      }),
+      scanLocalPlatform: async (id) => ({
+        row: {
+          id,
+          name: id === 'codex' ? 'Codex' : id,
+          present: id === 'codex',
+          presence: id === 'codex' ? 'installed' : 'absent',
+          connection: id === 'codex' ? 'ok' : 'none',
+          who: id === 'codex' ? WHO('codex') : undefined,
+          plugin: id === 'codex' ? true : null,
+          installedVersion: id === 'codex' ? '1.1.0' : null,
+          memory: id === 'codex' ? 'off' : null,
+        },
+        config: null,
+      }),
+      copy: async (text) => {
+        copied.push(text)
+        return { ok: true, method: 'osc52' }
+      },
+      checkUpdates: async () => ({
+        ok: true,
+        source: 'network',
+        registry: 'https://registry.npmjs.org',
+        checkedAt: '2026-12-07T00:00:00.000Z',
+        latest: latestVer,
+        edge: null,
+      }),
+    }
+
+    const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
+    await vi.waitFor(() => {
+      const top = stripAnsi(writes.at(-1) ?? '')
+      expect(top).toContain('edge (f740dd9)')
+      expect(top).not.toContain('· owner')
+    })
+
+    // 按 c 打开 3 项复制菜单，第 1 项复制 Codex 脱敏 TOML 片段
+    ttyIn.emit('keypress', 'c', { name: 'c' })
+    await vi.waitFor(() => {
+      const frame = stripAnsi(writes.at(-1) ?? '')
+      expect(frame).toContain('复制配置片段（脱敏）')
+      expect(frame).toContain('复制安装命令')
+      expect(frame).toContain('复制服务地址')
+    })
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(copied).toHaveLength(1))
+    expect(copied[0]).toContain('[mcp_servers.kioku]')
+    expect(copied[0]).toContain('<KIOKU_API_KEY>')
+    expect(copied[0]).not.toContain('kioku_test')
+
+    // 按 y 同样打开复制菜单，选第 3 项复制服务地址
+    ttyIn.emit('keypress', 'y', { name: 'y' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('复制服务地址'))
+    ttyIn.emit('keypress', '', { name: 'down' })
+    ttyIn.emit('keypress', '', { name: 'down' })
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(copied[1]).toBe('https://kioku.example.com'))
+
+    // 按 U 检查更新：全部最新时给出明确正向确认
+    ttyIn.emit('keypress', 'U', { name: 'u', shift: true })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('均为最新版本'))
+
+    // 有新版本时提示可更新并在左侧/右侧展示 ↑ 可更新
+    latestVer = '9.9.0'
+    ttyIn.emit('keypress', 'U', { name: 'u', shift: true })
+    await vi.waitFor(() => {
+      const frame = stripAnsi(writes.at(-1) ?? '')
+      expect(frame).toContain('9.9.0')
+      expect(frame).toContain('可更新')
+    })
+
+    // Tab 折叠时自动剔除被隐藏的已勾选项
+    ttyIn.emit('keypress', '', { name: 'tab' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('未检出（9）'))
+    ttyIn.emit('keypress', 'a', { name: 'a' }) // 勾选已安装（Codex）
+    ttyIn.emit('keypress', 'a', { name: 'a' }) // 全选 10 项
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 10/10'))
+    ttyIn.emit('keypress', '', { name: 'tab' }) // 折叠后只剩 1 项可见
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 1/1'))
+    ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+
+    expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+  })
+
+  it('7 档终端尺寸 × 三语 × 有/无色渲染矩阵：零超宽、零行错位、多选首行汇总可见且矮屏弹窗不裁按钮', () => {
+    const sizes: Array<[number, number]> = [
+      [48, 12],
+      [60, 18],
+      [80, 24],
+      [88, 26],
+      [100, 30],
+      [120, 36],
+      [160, 48],
+    ]
+    const locales = ['zh-CN', 'zh-TW', 'en'] as const
+    const themes = [
+      createTheme({ color: false }),
+      createTheme({ color: true, env: { COLORTERM: 'truecolor' } }),
+    ]
+
+    expect(computeLayout(83, 24, 5, true).wide).toBe(false)
+    expect(computeLayout(84, 24, 5, true).wide).toBe(true)
+    expect(computeLayout(67, 24, 5, true).compact).toBe(true)
+    expect(computeLayout(68, 24, 5, true).compact).toBe(false)
+
+    // 优先级底栏：窄预算下保留最高优先级项并附 …
+    const narrowBar = fitPriorityKeycaps(
+      [
+        { text: '[↑↓] 选择', priority: 6 },
+        { text: '[Enter] 授权接入', priority: 1 },
+        { text: '[m] 更多', priority: 2 },
+        { text: '[Space] 多选', priority: 3 },
+      ],
+      28,
+    )
+    expect(narrowBar).toContain('[Enter] 授权接入')
+    expect(narrowBar).toContain('…')
+    expect(displayWidth(narrowBar)).toBeLessThanOrEqual(28)
+
+    const longConfirmModal: TuiModal = {
+      kind: 'confirm',
+      title: 'Uninstall Codex',
+      lines: Array.from(
+        { length: 28 },
+        (_, i) => `· Preview line ${i + 1}: /path/to/config-${i + 1}.json`,
+      ),
+      question: 'Confirm uninstall?',
+      yesLabel: 'Uninstall',
+      noLabel: 'Cancel',
+      value: false,
+      danger: true,
+      scroll: 0,
+    }
+    const menuModal: TuiModal = {
+      kind: 'menu',
+      title: 'Codex · Actions',
+      entries: [
+        { kind: 'section', label: 'Codex' },
+        { kind: 'item', value: 'upgrade', label: 'Update plugin & config', shortcut: 'p' },
+        { kind: 'item', value: 'doctor', label: 'Run diagnostics', shortcut: 'd' },
+        { kind: 'item', value: 'copy', label: 'Copy config or commands…', shortcut: 'c' },
+        { kind: 'section', label: 'Danger Zone', danger: true },
+        {
+          kind: 'item',
+          value: 'clean',
+          label: 'Clean conflicting tools',
+          shortcut: 'x',
+          danger: true,
+        },
+        { kind: 'item', value: 'uninstall', label: 'Uninstall plugin & config', danger: true },
+      ],
+      cursor: 1,
+      scroll: 0,
+    }
+    const deviceModal: TuiModal = {
+      kind: 'device-auth',
+      title: 'Browser authorization',
+      userCode: 'ABCD-EFGH',
+      verificationUrl: 'https://kioku.example.com/authorize',
+      remainingSec: 295,
+      codeCopied: true,
+      linkCopied: false,
+    }
+
+    const basePlatforms: PlatformRow[] = [
+      {
+        id: 'codex',
+        name: 'Codex',
+        present: true,
+        presence: 'installed',
+        connection: 'none',
+        plugin: true,
+        installedVersion: '1.0.0',
+        memory: 'off',
+        // 非 ok 行存在真实冲突时 badge 仍必须标「有冲突」
+        conflicts: [
+          {
+            id: 'lore:mcp',
+            platform: 'codex',
+            tool: 'lore',
+            toolName: 'Lore',
+            kind: 'mcp',
+            summary: 'Lore MCP',
+            removable: true,
+            remove: async () => ({ changed: true, message: 'ok' }),
+          },
+        ],
+      },
+      {
+        id: 'pi',
+        name: 'pi',
+        present: true,
+        presence: 'installed',
+        connection: 'ok',
+        who: WHO('pi'),
+        plugin: true,
+        installedVersion: '1.0.0',
+        pluginUpdate: {
+          status: 'outdated',
+          installed: '1.0.0',
+          target: '1.2.0',
+          requiresCliUpgrade: false,
+          canUpgradeWithCurrentCli: true,
+        },
+        memory: 'none',
+      },
+      {
+        id: 'hermes',
+        name: 'Hermes',
+        present: false,
+        presence: 'absent',
+        connection: 'none',
+        plugin: null,
+        memory: null,
+      },
+    ]
+
+    for (const locale of locales) {
+      const tr = tFor(locale)
+      const browseState: TuiState = makeState({
+        locale,
+        version: '1.1.0',
+        server: {
+          url: 'https://very-long-selfhosted-subdomain.kioku.example.com',
+          reachable: true,
+          version: 'edge',
+          commit: 'f740dd912345678',
+          builtAt: '2026-12-07T00:00:00.000Z',
+          problem: null,
+          needsSetup: false,
+        },
+        url: 'https://very-long-selfhosted-subdomain.kioku.example.com',
+        platforms: basePlatforms,
+        selectedId: 'codex',
+        updateCheck: {
+          checkedAt: '2026-12-07T00:00:00.000Z',
+          latest: '1.2.0',
+          edge: null,
+        },
+      })
+      const multiState: TuiState = {
+        ...browseState,
+        multiSelect: true,
+        checkedIds: ['codex', 'pi'],
+      }
+      const modes: Array<{ name: string; state: TuiState }> = [
+        { name: 'browse', state: browseState },
+        { name: 'multi', state: multiState },
+        { name: 'menu', state: { ...browseState, modal: menuModal } },
+        { name: 'confirm', state: { ...browseState, modal: longConfirmModal } },
+        { name: 'device-auth', state: { ...browseState, modal: deviceModal } },
+      ]
+
+      for (const theme of themes) {
+        for (const [cols, rows] of sizes) {
+          for (const mode of modes) {
+            const frame = renderTuiFrame(mode.state, cols, rows, theme, locale)
+            expect(frame, `${locale} ${cols}x${rows} ${mode.name}`).toHaveLength(rows)
+            for (const line of frame) {
+              expect(
+                displayWidth(stripAnsi(line)),
+                `${locale} ${cols}x${rows} ${mode.name}: ${stripAnsi(line)}`,
+              ).toBeLessThanOrEqual(cols)
+            }
+            const joined = stripAnsi(frame.join('\n'))
+            if (mode.name === 'browse') {
+              expect(joined).toContain(tr('tui.badge.conflict'))
+              if (rows >= 18) {
+                expect(joined).toContain(tr('tui.badge.updatable'))
+              } else {
+                expect(joined).toContain('↑1')
+              }
+              if (cols >= 120) {
+                expect(joined).toContain('↑1')
+              }
+              if (cols >= 68) {
+                expect(stripAnsi(frame[0])).toContain('edge (f740dd9)')
+              }
+            } else if (mode.name === 'multi') {
+              expect(joined).toContain('[x]')
+              // 48×12 与 60×18 矮屏也必须看到多选首行汇总
+              expect(joined).toMatch(/2/)
+            } else if (mode.name === 'confirm') {
+              // 28 行长预览下即使 48×12 也绝不裁切确认/取消按钮
+              expect(joined).toContain('Uninstall')
+              expect(joined).toContain('Cancel')
+            } else if (mode.name === 'device-auth') {
+              expect(joined).toContain('A B C D')
+              expect(joined).toContain('Esc')
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it('x 键实时扫描冲突：仅有提示项时展示手动步骤且不触发自动删除', async () => {
+    const { ttyIn, out, writes } = createFakeTty(104, 28)
+    const removeMock = vi.fn<TuiDeps['removeConflicts']>(async () => [])
+    const deps: Partial<TuiDeps> = {
+      defaultServerUrl: async () => 'https://kioku.example.com',
+      serverHealth: async () => ({
+        reachable: true,
+        version: '1.1.0',
+        problem: null,
+        needsSetup: false,
+      }),
+      scanLocalPlatform: async (id) => ({
+        row: {
+          id,
+          name: id === 'codex' ? 'Codex' : id,
+          present: id === 'codex',
+          presence: id === 'codex' ? 'installed' : 'absent',
+          connection: id === 'codex' ? 'ok' : 'none',
+          plugin: id === 'codex' ? true : null,
+          memory: id === 'codex' ? 'off' : null,
+        },
+        config: null,
+      }),
+      scanCleanItems: async () => [
+        {
+          id: 'manual:note',
+          platform: 'codex',
+          tool: 'unknown',
+          toolName: '疑似记忆 MCP',
+          kind: 'mcp',
+          summary: 'config.toml 存在疑似记忆 MCP',
+          hint: '手动编辑 config.toml 移除对应节',
+          removable: false,
+        },
+      ],
+      removeConflicts: removeMock,
+    }
+
+    const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
+    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
+    ttyIn.emit('keypress', 'x', { name: 'x' })
+    await vi.waitFor(() => {
+      const frame = stripAnsi(writes.at(-1) ?? '')
+      expect(frame).toContain('需手动处理')
+      expect(frame).toContain('手动编辑 config.toml 移除对应节')
+    })
+    expect(removeMock).not.toHaveBeenCalled()
+    expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+  })
+
+  it('更新同步配置传入 --server-url / --no-check 与已存 readKey（防 TTY 阻塞与环境变量覆写），无 profile 时跳过 setup', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'kioku-tui-sync-key-'))
+    try {
+      const env = {
+        HOME: tmp,
+        KIOKU_CONFIG_DIR: join(tmp, 'kioku'),
+        AGY_HOME: join(tmp, 'agy'),
+        // 故意注入冲突的环境变量，确认不会覆写平台已保存的地址与密钥
+        KIOKU_SERVER_URL: 'https://override.example.com',
+        KIOKU_API_KEY: 'kioku_env_should_not_win',
+      }
+      await writeProfile(
+        'agy',
+        { url: 'https://kioku.example.com', key: 'kioku_saved_agy_key' },
+        env,
+      )
+
+      const { ttyIn, out, writes } = createFakeTty(104, 28)
+      const setupCalls: Array<{ args: string[]; keyFromReadKey: string | null }> = []
+      const deps: Partial<TuiDeps> = {
+        defaultServerUrl: async () => 'https://kioku.example.com',
+        serverHealth: async () => ({
+          reachable: true,
+          version: '1.1.0',
+          problem: null,
+          needsSetup: false,
+        }),
+        scanLocalPlatform: async (id) => ({
+          row: {
+            id,
+            name: id === 'agy' ? 'Antigravity' : id === 'pi' ? 'pi' : id,
+            present: id === 'agy' || id === 'pi',
+            presence: id === 'agy' || id === 'pi' ? 'installed' : 'absent',
+            connection: id === 'agy' || id === 'pi' ? 'ok' : 'none',
+            plugin: id === 'agy' || id === 'pi' ? true : null,
+            installedVersion: id === 'agy' || id === 'pi' ? '1.0.0' : null,
+            memory: 'none',
+          },
+          config: null,
+        }),
+        setup: async (args, io) => {
+          const gotKey = io?.readKey ? await io.readKey({ env }) : null
+          setupCalls.push({ args, keyFromReadKey: gotKey })
+          return 0
+        },
+        installPlugin: async (id) => ({
+          id,
+          status: 'upgraded',
+          message: `已更新 ${id}`,
+        }),
+        fetchMcpTools: async () => [],
+        verifyConnectionHandshake: async () => ({ ok: true, who: WHO('agy'), tools: [] }),
+      }
+
+      const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
+
+      // pi 没有保存 profile：按 p 更新跳过 setup，不阻塞读密钥
+      ttyIn.emit('keypress', 'p', { name: 'p' })
+      await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认执行'))
+      ttyIn.emit('keypress', 'y', { name: 'y' })
+      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('已更新 pi'))
+      expect(setupCalls).toHaveLength(0)
+
+      // 切到 agy（已存 profile）：按 p 更新必须传 --server-url / --no-check 与返回已存密钥的 readKey
+      ttyIn.emit('keypress', 'j', { name: 'down' })
+      ttyIn.emit('keypress', 'p', { name: 'p' })
+      await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('更新 Antigravity'))
+      ttyIn.emit('keypress', 'y', { name: 'y' })
+      await vi.waitFor(() => expect(setupCalls).toHaveLength(1))
+      expect(setupCalls[0]).toEqual({
+        args: ['agy', '--server-url', 'https://kioku.example.com', '--no-check'],
+        keyFromReadKey: 'kioku_saved_agy_key',
+      })
+
+      expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('applyUpdateCacheToRow 在 plugin=false 时清除残留 pluginUpdate；多选批量更新不匹配未接入未装插件平台；复制地址脱敏账密', async () => {
+    const staleRow: PlatformRow = {
+      id: 'codex',
+      name: 'Codex',
+      present: true,
+      presence: 'installed',
+      connection: 'none',
+      plugin: false,
+      installedVersion: '1.0.0',
+      pluginUpdate: {
+        status: 'outdated',
+        installed: '1.0.0',
+        target: '1.2.0',
+        requiresCliUpgrade: false,
+        canUpgradeWithCurrentCli: true,
+      },
+      memory: 'on',
+    }
+    const cleaned = applyUpdateCacheToRow(staleRow, { latest: '1.2.0', edge: null }, '1.1.0')
+    expect(cleaned.pluginUpdate).toBeUndefined()
+
+    const { ttyIn, out, writes } = createFakeTty(104, 28)
+    const copied: string[] = []
+    const deps: Partial<TuiDeps> = {
+      defaultServerUrl: async () => 'https://user:secret@kioku.example.com/sub/?token=abc',
+      serverHealth: async () => ({
+        reachable: true,
+        version: '1.1.0',
+        problem: null,
+        needsSetup: false,
+      }),
+      scanLocalPlatform: async (id) => ({
+        row: {
+          id,
+          name: id === 'codex' ? 'Codex' : id,
+          present: id === 'codex',
+          presence: id === 'codex' ? 'installed' : 'absent',
+          connection: 'none',
+          plugin: id === 'codex' ? false : null,
+          memory: id === 'codex' ? 'on' : null,
+        },
+        config: null,
+      }),
+      copy: async (text) => {
+        copied.push(text)
+        return { ok: true, method: 'osc52' }
+      },
+    }
+
+    const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
+    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
+
+    // 复制服务地址应使用 shownUrl 保留协议路径并去除账密与查询参数
+    ttyIn.emit('keypress', 'c', { name: 'c' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('复制服务地址'))
+    ttyIn.emit('keypress', '', { name: 'down' })
+    ttyIn.emit('keypress', '', { name: 'down' })
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(copied).toEqual(['https://kioku.example.com/sub']))
+
+    // 未接入且 plugin=false 的客户端勾选后不应出现「更新或安装插件与配置」
+    ttyIn.emit('keypress', ' ', { name: 'space' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('多选模式（已选 1）'))
+    expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('更新或安装插件与配置')
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量操作（已选 1）'))
+    expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('更新或安装插件与配置')
+    ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+    ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+
+    expect(await quitWhenIdle(ttyIn, done)).toBe(0)
+  })
+
+  it('批量卸载单条 setup --undo 抛 KiokuFailure 或返回非零退出码时不中断后续平台并报告部分未完成', async () => {
+    const { ttyIn, out, writes } = createFakeTty(104, 28)
+    const uninstalled: string[] = []
+    const undoAttempted: string[] = []
+    const deps: Partial<TuiDeps> = {
+      defaultServerUrl: async () => 'https://kioku.example.com',
+      serverHealth: async () => ({
+        reachable: true,
+        version: '1.1.0',
+        problem: null,
+        needsSetup: false,
+      }),
+      scanLocalPlatform: async (id) => ({
+        row: {
+          id,
+          name: id === 'agy' ? 'Antigravity' : id === 'codex' ? 'Codex' : id,
+          present: id === 'agy' || id === 'codex',
+          presence: id === 'agy' || id === 'codex' ? 'installed' : 'absent',
+          connection: id === 'agy' || id === 'codex' ? 'ok' : 'none',
+          plugin: id === 'agy' || id === 'codex' ? true : null,
+          memory: 'none',
+        },
+        config: null,
+      }),
+      uninstallPlugin: async (id) => {
+        uninstalled.push(id)
+        return { id, status: 'uninstalled', message: `已卸载 ${id}` }
+      },
+      setup: async (args, io) => {
+        if (args.includes('--dry-run')) {
+          io?.out?.write('preview\n')
+          return 0
+        }
+        undoAttempted.push(args[0])
+        if (args[0] === 'codex') throw new KiokuFailure('codex 配置权限不足')
+        return 1
+      },
+    }
+
+    const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
+    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
+
+    // a 选中两个已安装客户端 → Enter 批量菜单 → 上移选中「卸载插件与配置」→ Enter → y 确认
+    ttyIn.emit('keypress', 'a', { name: 'a' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 2/2'))
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
+    ttyIn.emit('keypress', '', { name: 'up' })
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量卸载 2 个客户端'))
+    ttyIn.emit('keypress', 'y', { name: 'y' })
+
+    await vi.waitFor(() => {
+      expect(uninstalled).toEqual(['codex', 'agy'])
+      expect(undoAttempted).toEqual(['codex', 'agy'])
+      const rendered = stripAnsi(writes.join(''))
+      expect(rendered).toContain('codex 配置权限不足')
+      expect(rendered).toContain('部分客户端卸载未完成')
+    })
+
+    // 关闭批量报告弹窗后退出
+    ttyIn.emit('keypress', '\x1b', { name: 'escape' })
+    expect(await quitWhenIdle(ttyIn, done)).toBe(0)
   })
 })

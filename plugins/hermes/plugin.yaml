@@ -1,5 +1,5 @@
 name: kioku
-version: 0.1.0
+version: 1.1.0
 description: 'Kioku: self-hosted long-term memory. Injects boot context on session start, recalls relevant memories on each prompt, records session summaries after each turn, and provides kioku_* tools for reading and writing memories.'
 requires_env:
   - KIOKU_SERVER_URL

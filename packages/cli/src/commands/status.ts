@@ -4,8 +4,10 @@
 import { UsageError, plain, shownUrl } from '../core.ts'
 import { getLocale, resolveCliLocale, t, tFor, type Locale } from '../i18n/index.ts'
 import {
+  applyUpdateCacheToRow,
   defaultServerUrl,
   effectivePresence,
+  formatBuiltDate,
   formatPlatformSurfaces,
   platformDetails,
   scan,
@@ -17,6 +19,9 @@ import type { Env, Writer } from '../types.ts'
 import { osc8Link } from '../ui/clipboard.ts'
 import { createTheme, renderBox } from '../ui/theme.ts'
 import { wrapWidth } from '../ui/width.ts'
+import { checkUpdates, type UpdateCheckResult } from '../updateCheck.ts'
+import { CLI_VERSION, compareCliUpdate, formatServerBuild, isDevCliRuntime } from '../version.ts'
+import { cliUpgradeHintCommand, formatCheckedAtText, formatUpdateCheckError } from './manage.ts'
 
 export function getStatusUsage(locale: Locale = getLocale()): string {
   return t('commands.status.usage', undefined, locale)
@@ -32,12 +37,16 @@ function unknownFlagError(arg: string, locale: Locale): UsageError {
 export function parseStatusArgs(
   argv: string[],
   locale: Locale = getLocale(),
-): { serverUrl?: string; json: boolean } {
+): { serverUrl?: string; json: boolean; checkUpdate: boolean } {
   const tr = tFor(locale)
-  const options: { serverUrl?: string; json: boolean } = { json: false }
+  const options: { serverUrl?: string; json: boolean; checkUpdate: boolean } = {
+    json: false,
+    checkUpdate: false,
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--json') options.json = true
+    else if (arg === '--check-update') options.checkUpdate = true
     else if (arg === '--server-url') {
       const val = argv[++i]
       if (!val) throw new UsageError(tr('commands.common.missingServerUrl'))
@@ -75,7 +84,11 @@ function serverLines(
       ? theme.warn(`! ${server.problem}`)
       : theme.ok(`✓ ${tr('commands.status.reachable')}`),
   ]
-  if (server.version) parts.push(tr('commands.status.version', { version: plain(server.version) }))
+  if (server.version) {
+    const build = formatServerBuild(server.version, server.commit)
+    const date = formatBuiltDate(server.builtAt)
+    parts.push(tr('commands.status.version', { version: date ? `${build} · ${date}` : build }))
+  }
   if (server.needsSetup) parts.push(theme.warn(tr('commands.status.needsSetup')))
   return [`${urlShown}  ${parts.join(' · ')}`]
 }
@@ -128,6 +141,27 @@ function platformSummaryLines(
         const surfaceText = formatPlatformSurfaces(row, locale)
         if (surfaceText)
           detailParts.unshift(tr('commands.status.surface', { surfaces: surfaceText }))
+      }
+      if (row.otherServer && row.otherServerBuild?.version) {
+        detailParts.push(
+          tr('commands.status.version', {
+            version: formatServerBuild(row.otherServerBuild.version, row.otherServerBuild.commit),
+          }),
+        )
+      }
+      if (
+        row.pluginUpdate?.status === 'outdated' &&
+        row.pluginUpdate.installed &&
+        row.pluginUpdate.target
+      ) {
+        detailParts.push(
+          theme.warn(
+            `↑ ${tr('commands.upgrade.itemOutdated', {
+              installed: plain(row.pluginUpdate.installed),
+              target: plain(row.pluginUpdate.target),
+            })}`,
+          ),
+        )
       }
       if (detailParts.length) {
         lines.push(`  ${theme.muted(detailParts.join(' · '))}`)
@@ -190,36 +224,102 @@ export async function statusCommand(
     env = process.env,
     out = process.stdout,
     cwd = process.cwd(),
-  }: { env?: Env; out?: Writer & { isTTY?: boolean; columns?: number }; cwd?: string } = {},
+    checkUpdatesFn = checkUpdates,
+  }: {
+    env?: Env
+    out?: Writer & { isTTY?: boolean; columns?: number }
+    cwd?: string
+    checkUpdatesFn?: (opts?: { env?: Env; force?: boolean }) => Promise<UpdateCheckResult>
+  } = {},
 ): Promise<number> {
   const locale = resolveCliLocale(env)
   const tr = tFor(locale)
   const options = parseStatusArgs(argv, locale)
   const url = options.serverUrl?.trim().replace(/\/+$/, '') ?? (await defaultServerUrl(env))
-  const state = await scan({ env, cwd, url })
+  const [state, updateRes] = await Promise.all([
+    scan({ env, cwd, url }),
+    options.checkUpdate ? checkUpdatesFn({ env, force: true }) : Promise.resolve(null),
+  ])
+  if (updateRes) {
+    state.platforms = state.platforms.map((row) =>
+      applyUpdateCacheToRow(row, { latest: updateRes.latest, edge: updateRes.edge }),
+    )
+  }
+  const cliUpdate = updateRes
+    ? compareCliUpdate(CLI_VERSION, { latest: updateRes.latest, edge: updateRes.edge })
+    : null
 
   if (options.json) {
-    out.write(`${JSON.stringify(state, null, 2)}\n`)
+    const jsonPayload = updateRes ? { ...state, updateCheck: updateRes, cliUpdate } : state
+    out.write(`${JSON.stringify(jsonPayload, null, 2)}\n`)
     return 0
   }
 
   const theme = createTheme({ stream: out, env })
   const boxWidth = Math.min(92, (out.columns ?? 88) - 2)
   const contentWidth = Math.max(24, boxWidth - 4)
+  const sections: Array<{ title: string; lines: string[] }> = [
+    {
+      title: tr('commands.status.sectionServer'),
+      lines: serverLines(state, out, env, contentWidth, locale),
+    },
+    {
+      title: tr('commands.status.sectionClients'),
+      lines: platformSummaryLines(state, out, env, locale),
+    },
+  ]
+  if (updateRes && cliUpdate) {
+    const updLines: string[] = [
+      theme.muted(
+        tr('commands.upgrade.checkHeader', {
+          time: formatCheckedAtText(updateRes.checkedAt, locale),
+        }),
+      ),
+    ]
+    if (!updateRes.ok && updateRes.error) {
+      updLines.push(
+        theme.warn(
+          `! ${tr('commands.upgrade.checkFailed', {
+            reason: formatUpdateCheckError(updateRes.error, locale),
+          })}`,
+        ),
+      )
+    }
+    if (cliUpdate.status === 'outdated' && cliUpdate.target) {
+      updLines.push(
+        theme.warn(
+          `! ${tr('commands.upgrade.cliOutdated', {
+            current: plain(CLI_VERSION),
+            target: plain(cliUpdate.target),
+          })}`,
+        ),
+      )
+      if (!isDevCliRuntime()) {
+        updLines.push(
+          `  ${tr('commands.upgrade.cliUpgradeCmd', {
+            cmd: cliUpgradeHintCommand(cliUpdate.channel),
+          })}`,
+        )
+      }
+    }
+    const hasPluginOutdated = state.platforms.some(
+      (r) =>
+        r.pluginUpdate?.status === 'outdated' ||
+        Boolean(r.legacyPlugin?.legacySource || r.legacyPlugin?.outdatedPlugin),
+    )
+    if (updateRes.ok && cliUpdate.status !== 'outdated' && !hasPluginOutdated) {
+      updLines.push(theme.ok(`✓ ${tr('commands.upgrade.allUpToDate')}`))
+    }
+    sections.push({
+      title: tr('commands.status.sectionUpdates'),
+      lines: updLines,
+    })
+  }
   const box = renderBox({
     title: tr('commands.status.boxTitle'),
     width: boxWidth,
     theme,
-    sections: [
-      {
-        title: tr('commands.status.sectionServer'),
-        lines: serverLines(state, out, env, contentWidth, locale),
-      },
-      {
-        title: tr('commands.status.sectionClients'),
-        lines: platformSummaryLines(state, out, env, locale),
-      },
-    ],
+    sections,
   })
   out.write(`${box}\n`)
   return 0

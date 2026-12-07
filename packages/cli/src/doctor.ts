@@ -2,7 +2,7 @@
 // 单平台默认输出与既有脚本、E2E 合约完全一致（✓ / ! / ✗ 行）；
 // 未指定平台且未从会话认出时可自动巡检全部已接入/已安装平台（或使用 --all），并支持 --json 输出。
 
-import { ServerMismatch, whoami } from './api.ts'
+import { probeServer, ServerMismatch, whoami, type ServerProbe } from './api.ts'
 import { scanConflicts } from './conflicts.ts'
 import {
   DatabaseUnavailable,
@@ -18,9 +18,15 @@ import {
 } from './core.ts'
 import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { detectLegacyPlugin } from './legacy.ts'
-import { detectPlatformPresence, serverEnvHint } from './panel.ts'
+import {
+  detectPlatformPresence,
+  formatBuiltDate,
+  serverEnvHint,
+  type ServerBuildSummary,
+} from './panel.ts'
 import { detectPlatform, platformNames, PLATFORMS } from './platforms.ts'
 import type { Env, SavedProfile, TargetConfig, WhoamiResponse, Writer } from './types.ts'
+import { formatServerBuild } from './version.ts'
 
 export function getDoctorUsage(locale: Locale = getLocale()): string {
   return tFor(locale)('common.doctor.usage', { platforms: platformNames(locale) })
@@ -75,6 +81,7 @@ interface DoctorTargetReport {
   id: string | null
   name: string | null
   url?: string
+  serverBuild?: ServerBuildSummary
   profileFile?: string
   accountName?: string
   key?: WhoamiResponse['key']
@@ -95,7 +102,15 @@ async function inspectOne(
     out,
     allowEnvFallback = true,
     locale,
-  }: { env: Env; cwd: string; out?: Writer; allowEnvFallback?: boolean; locale: Locale },
+    probeCache,
+  }: {
+    env: Env
+    cwd: string
+    out?: Writer
+    allowEnvFallback?: boolean
+    locale: Locale
+    probeCache: Map<string, Promise<ServerProbe>>
+  },
 ): Promise<DoctorTargetReport> {
   const tr = tFor(locale)
   const sep = tr('common.listSeparator')
@@ -125,6 +140,7 @@ async function inspectOne(
   }
 
   let who: WhoamiResponse | null = null
+  let configUrl: string | null = null
   try {
     // 平台把地址与访问密钥放在自己的文件里时先读它，没有再看环境变量
     const profile: SavedProfile | null = platform?.readConfig
@@ -173,6 +189,7 @@ async function inspectOne(
       }
     }
     report.url = shownUrl(config.url)
+    configUrl = config.url
     if (profile?.file) report.profileFile = profile.file
     ok(
       profile
@@ -212,6 +229,24 @@ async function inspectOne(
         family: plain(key.runtimeFamily),
       }),
     )
+    if (configUrl) {
+      let pending = probeCache.get(configUrl)
+      if (!pending) {
+        pending = probeServer(configUrl, locale)
+        probeCache.set(configUrl, pending)
+      }
+      const probe = await pending.catch(() => null)
+      if (probe && probe.state !== 'unreachable' && probe.version) {
+        report.serverBuild = {
+          version: probe.version,
+          ...(probe.commit !== undefined ? { commit: probe.commit } : {}),
+          ...(probe.builtAt !== undefined ? { builtAt: probe.builtAt } : {}),
+        }
+        const build = formatServerBuild(probe.version, probe.commit)
+        const date = formatBuiltDate(probe.builtAt)
+        note(tr('common.doctor.serverBuild', { build: date ? `${build} · ${date}` : build }))
+      }
+    }
     note(tr('common.doctor.account', { account: plain(accountName) }))
     note(
       tr('common.doctor.writePermission', {
@@ -327,6 +362,7 @@ export async function doctor(
   }
 
   const singleMode = targets.length === 1
+  const probeCache = new Map<string, Promise<ServerProbe>>()
   const reports: DoctorTargetReport[] = []
   for (const [index, targetId] of targets.entries()) {
     if (!opts.json && !singleMode && targetId) {
@@ -340,6 +376,7 @@ export async function doctor(
         out: opts.json ? undefined : out,
         allowEnvFallback: !opts.all,
         locale,
+        probeCache,
       }),
     )
   }

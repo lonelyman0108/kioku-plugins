@@ -1,6 +1,8 @@
 // 在终端里不带参数运行 kioku 时的向导：一个渐进披露的状态面板，先扫描服务器与本机各平台的现状，
 // 再按缺什么列出动作；接入后自动尝试安装对应平台插件并完成 MCP 握手验证，做完回到面板刷新。
 
+import { scanCleanItems } from './clean.ts'
+import { cliUpgradeHintCommand, formatUpdateCheckError, upgradeCommand } from './commands/manage.ts'
 import { migrateCommand, planMigration, type MigrationPlan } from './commands/migrate.ts'
 import { conflictToolsText, formatConflicts, removeConflicts } from './conflicts.ts'
 import { connectPlatforms, pluginSteps, resultsText } from './connect.ts'
@@ -30,7 +32,7 @@ import { pendingOf, planImport, writeImport } from './import.ts'
 import {
   formatHandshakeLines,
   installPlugin,
-  removeManagedAgyPlugin,
+  uninstallPlugin,
   verifyConnectionHandshake,
 } from './installer.ts'
 import {
@@ -53,10 +55,13 @@ import {
 import { openBrowser } from './login.ts'
 import {
   actionsFor,
-  canDisable,
+  applyUpdateCacheToRow,
   connectCandidates,
   defaultServerUrl,
+  detectBackupFiles,
   effectivePresence,
+  hasKiokuFootprint,
+  isNonLegacyConflict,
   migrationCandidates,
   renderPanel,
   scan,
@@ -69,6 +74,8 @@ import { PLATFORMS } from './platforms.ts'
 import type { PromptsUi } from './prompts.ts'
 import { setup } from './setup.ts'
 import type { Env, TargetConfig, Writer } from './types.ts'
+import { checkUpdates } from './updateCheck.ts'
+import { CLI_VERSION, compareCliUpdate, isDevCliRuntime } from './version.ts'
 
 // 收下一段输出，给计划预览用
 export function bufferOut(): Writer & { text: () => string } {
@@ -106,13 +113,16 @@ const DEPS = {
   connectPlatforms,
   pluginSteps,
   installPlugin,
+  uninstallPlugin,
   verifyConnectionHandshake,
-  removeManagedAgyPlugin,
   planMigration,
+  upgradeCommand,
+  checkUpdates,
   setup,
   doctor,
   planImport,
   writeImport,
+  scanCleanItems,
   removeConflicts,
   loadConfig,
   open: openBrowser,
@@ -417,7 +427,9 @@ async function migrate(ctx: WizardContext, id: string): Promise<void> {
 async function cleanConflictsAction(ctx: WizardContext, state: PanelState): Promise<void> {
   const { ui, deps, env, cwd, out } = ctx
   const tr = tFor(ctx.locale)
-  const rows = state.platforms.filter((row) => row.conflicts?.some((c) => c.removable))
+  const rows = state.platforms.filter((row) =>
+    row.conflicts?.some((c) => c.removable || isNonLegacyConflict(c)),
+  )
   if (!rows.length) return
   let ids = rows.map((row) => row.id)
   if (rows.length > 1) {
@@ -427,7 +439,7 @@ async function cleanConflictsAction(ctx: WizardContext, state: PanelState): Prom
         value: row.id,
         label: row.name,
         hint: conflictToolsText(
-          row.conflicts!.filter((c) => c.removable),
+          row.conflicts!.filter((c) => c.removable || isNonLegacyConflict(c)),
           ctx.locale,
         ),
       })),
@@ -436,12 +448,39 @@ async function cleanConflictsAction(ctx: WizardContext, state: PanelState): Prom
     if (cancelled(ui, picked) || !picked.length) return
     ids = picked
   }
-  const items = rows
-    .filter((row) => ids.includes(row.id))
-    .flatMap((row) => row.conflicts!.filter((c) => c.removable))
-  ui.note(formatConflicts(items, PLATFORMS, ctx.locale).join('\n'), tr('tui.wizard.planTitle'))
+  const fresh = await deps.scanCleanItems(ids, {
+    env,
+    cwd,
+    includeLegacy: true,
+    includeSelf: true,
+    locale: ctx.locale,
+  })
+  const items = fresh.filter((c) => c.removable)
+  const warnings = fresh.filter((c) => !c.removable)
+  if (!fresh.length) {
+    ui.log.info(tr('tui.clean.noneFound'))
+    return
+  }
+  ui.note(formatConflicts(fresh, PLATFORMS, ctx.locale).join('\n'), tr('tui.wizard.planTitle'))
+  if (!items.length) {
+    ui.note(
+      warnings
+        .map((w) =>
+          tr('commands.clean.manualStepLine', {
+            platform: PLATFORMS[w.platform]?.name ?? w.platform,
+            tool: w.toolName,
+            summary: w.summary,
+            action: w.hint ?? tr('commands.clean.manualStepDefault'),
+          }),
+        )
+        .join('\n'),
+      tr('commands.clean.manualStepsHeader'),
+    )
+    return
+  }
   const ok = await ui.confirm({
     message: tr('tui.wizard.cleanConfirm', { count: items.length }),
+    initialValue: false,
   })
   if (cancelled(ui, ok) || !ok) return
   const results = await deps.removeConflicts(items, { env, cwd, out })
@@ -449,25 +488,134 @@ async function cleanConflictsAction(ctx: WizardContext, state: PanelState): Prom
     throw new KiokuFailure(tr('tui.wizard.cleanPartialFailure'))
   }
   ui.log.success(tr('tui.wizard.cleanSuccess'))
+  if (warnings.length) {
+    ui.note(
+      warnings
+        .map((w) =>
+          tr('commands.clean.manualStepLine', {
+            platform: PLATFORMS[w.platform]?.name ?? w.platform,
+            tool: w.toolName,
+            summary: w.summary,
+            action: w.hint ?? tr('commands.clean.manualStepDefault'),
+          }),
+        )
+        .join('\n'),
+      tr('commands.clean.manualStepsHeader'),
+    )
+  }
 }
 
 async function disable(ctx: WizardContext, state: PanelState): Promise<void> {
-  const { ui } = ctx
+  const { ui, deps, env, cwd } = ctx
   const tr = tFor(ctx.locale)
-  const rows = state.platforms.filter(canDisable)
+  const rows = state.platforms.filter(hasKiokuFootprint)
   const id = await ui.select({
     message: tr('tui.wizard.disablePrompt'),
     options: rows.map((row) => ({ value: row.id, label: row.name })),
   })
   if (cancelled(ui, id)) return
-  const ran = await previewThenRun(
-    ctx,
-    [id, '--undo'],
-    tr('tui.wizard.disableConfirm', { name: PLATFORMS[id].name }),
-    { hints: false },
+  const row = rows.find((r) => r.id === id)
+  const preview = bufferOut()
+  preview.write(`${tr('commands.uninstall.dryRunPlugin', { name: PLATFORMS[id].name })}\n`)
+  await deps.setup([id, '--undo', '--dry-run'], {
+    env,
+    cwd,
+    login: null,
+    skipConflicts: true,
+    hints: false,
+    out: preview,
+  })
+  ui.note(preview.text().replace(/\n?[^\n]*[（(]--dry-run[）)]$/, ''), tr('tui.wizard.planTitle'))
+  const ok = await ui.confirm({
+    message: tr('tui.wizard.disableConfirm', { name: PLATFORMS[id].name }),
+    initialValue: false,
+  })
+  if (cancelled(ui, ok) || !ok) return
+  // 先卸插件再还原配置，确保纯桌面端 OpenClaw 仍可读到原记忆槽位
+  const pluginRes = await deps.uninstallPlugin(id, { env, cwd })
+  if (pluginRes.status === 'uninstalled') ui.log.success(pluginRes.message)
+  else if (pluginRes.status === 'manual') {
+    ui.log.warn(pluginRes.message)
+    if (pluginRes.commands?.length) {
+      ui.note(pluginRes.commands.join('\n'), tr('tui.connect.manualRunHeader'))
+    }
+  } else if (pluginRes.status === 'failed') ui.log.error(pluginRes.message)
+  const undoCode = await deps.setup([id, '--undo'], {
+    env,
+    cwd,
+    login: null,
+    skipConflicts: true,
+    hints: false,
+    out: ctx.out,
+  })
+  if (undoCode !== 0) {
+    ui.log.error(tr('tui.disable.partialToast', { name: PLATFORMS[id].name }))
+  }
+  const serverUrl = row?.url ?? ctx.url
+  if (serverUrl && row && ['ok', 'invalid', 'unknown', 'broken'].includes(row.connection)) {
+    const keysUrl = `${shownUrl(serverUrl)}/settings/keys`
+    const prefix = row.who?.key?.prefix ? plain(row.who.key.prefix) : undefined
+    ui.log.warn(
+      prefix
+        ? tr('commands.uninstall.revokeKeyWithPrefix', {
+            name: PLATFORMS[id].name,
+            prefix,
+            url: keysUrl,
+          })
+        : tr('commands.uninstall.revokeKeyNoPrefix', {
+            name: PLATFORMS[id].name,
+            url: keysUrl,
+          }),
+    )
+  }
+  const backups = await detectBackupFiles(id, env).catch(() => [] as string[])
+  if (backups.length) {
+    ui.log.info(
+      tr('commands.uninstall.backupHint', {
+        files: backups.map((f) => plain(f)).join(tr('common.listSeparator')),
+      }),
+    )
+  }
+}
+
+async function checkUpdatesAction(ctx: WizardContext, state: PanelState): Promise<void> {
+  const tr = tFor(ctx.locale)
+  const spin = ctx.ui.spinner()
+  spin.start(tr('tui.update.checkingBusy'))
+  const res = await ctx.deps.checkUpdates({ env: ctx.env, force: true })
+  spin.stop(tr('tui.update.checkedStop'))
+  if (!res.ok && res.error) {
+    ctx.ui.log.warn(
+      tr('commands.upgrade.checkFailed', {
+        reason: formatUpdateCheckError(res.error, ctx.locale),
+      }),
+    )
+    return
+  }
+  const cliCmp = compareCliUpdate(CLI_VERSION, { latest: res.latest, edge: res.edge })
+  const updatedRows = state.platforms.map((r) => applyUpdateCacheToRow(r, res))
+  const outdated = updatedRows.filter(
+    (r) =>
+      r.pluginUpdate?.status === 'outdated' ||
+      Boolean(r.legacyPlugin?.legacySource || r.legacyPlugin?.outdatedPlugin),
   )
-  if (ran && id === 'agy' && (await ctx.deps.removeManagedAgyPlugin({ env: ctx.env }))) {
-    ui.log.info(tr('tui.wizard.agyPluginCleaned'))
+  if (cliCmp.status === 'outdated' && cliCmp.target) {
+    ctx.ui.log.warn(
+      tr('commands.upgrade.cliOutdated', {
+        current: plain(CLI_VERSION),
+        target: plain(cliCmp.target),
+      }),
+    )
+    if (!isDevCliRuntime()) {
+      ctx.ui.log.info(
+        tr('commands.upgrade.cliUpgradeCmd', { cmd: cliUpgradeHintCommand(cliCmp.channel) }),
+      )
+    }
+  }
+  if (outdated.length) {
+    ctx.ui.log.warn(tr('tui.update.foundPluginsToast', { count: outdated.length }))
+  } else if (cliCmp.status !== 'outdated') {
+    ctx.ui.log.success(tr('commands.upgrade.allUpToDate'))
   }
 }
 
@@ -709,6 +857,17 @@ async function perform(ctx: WizardContext, choice: string, state: PanelState): P
     return void (await previewThenRun(ctx, ['claude-code'], tr('tui.wizard.claudeMemoryConfirm')))
   }
   if (choice.startsWith('import:')) return migrate(ctx, choice.slice('import:'.length))
+  if (choice === 'upgrade') {
+    const targets = state.platforms
+      .filter(
+        (r) => r.pluginUpdate?.status === 'outdated' || (r.connection === 'ok' && r.hasConfigDrift),
+      )
+      .map((r) => r.id)
+    if (!targets.length) return
+    await ctx.deps.upgradeCommand(targets, { env: ctx.env, cwd: ctx.cwd, out: ctx.out })
+    return
+  }
+  if (choice === 'check-update') return checkUpdatesAction(ctx, state)
   if (choice === 'clean') return cleanConflictsAction(ctx, state)
   if (choice === 'disable') return disable(ctx, state)
   if (choice === 'doctor') return check(ctx)

@@ -1,7 +1,5 @@
 // @kioku-memory/cli 的统一入口：交互式控制台面板与各个子命令分发
 
-import { readFileSync } from 'node:fs'
-
 import { clean, getCleanUsage } from './clean.ts'
 import {
   credCommand,
@@ -19,9 +17,11 @@ import {
   getDisconnectUsage,
   getLocalUsage,
   getOpenUsage,
+  getUninstallUsage,
   getUpgradeUsage,
   localCommand,
   openCommand,
+  uninstallCommand,
   upgradeCommand,
 } from './commands/manage.ts'
 import {
@@ -61,6 +61,7 @@ import { loadPrompts, nodeSupported } from './prompts.ts'
 import { getSetupUsage, setup } from './setup.ts'
 import type { Env, Reader, Writer } from './types.ts'
 import { runTui } from './ui/tui.ts'
+import { CLI_VERSION } from './version.ts'
 import { barOut, wizard } from './wizard.ts'
 
 export { RUN_USAGE as USAGE, UsageError, parseRunArgs, run } from './core.ts'
@@ -177,16 +178,6 @@ export function extractGlobalLangFlag(argv: string[]): GlobalLangExtraction {
   }
 
   return { ok: true, argv: rest, ...(flag !== undefined ? { flag } : {}) }
-}
-
-function readCliVersion(): string {
-  try {
-    const raw = readFileSync(new URL('../package.json', import.meta.url), 'utf8')
-    const pkg = JSON.parse(raw) as { version?: unknown }
-    return typeof pkg.version === 'string' && pkg.version ? pkg.version : 'unknown'
-  } catch {
-    return 'unknown'
-  }
 }
 
 function wantsHelp(argv: string[]): boolean {
@@ -314,7 +305,7 @@ export async function main(
       return 0
     }
     if (sub === '-v' || sub === '--version') {
-      out.write(`${readCliVersion()}\n`)
+      out.write(`${CLI_VERSION}\n`)
       return 0
     }
     if (sub === 'lang') {
@@ -453,6 +444,16 @@ export async function main(
         'disconnect',
         getDisconnectUsage(locale),
         (a) => disconnectCommand(a, { env: effectiveEnv, out, stdin }),
+        rest,
+        locale,
+        io,
+      )
+    }
+    if (sub === 'uninstall') {
+      return await guarded(
+        'uninstall',
+        getUninstallUsage(locale),
+        (a) => uninstallCommand(a, { env: effectiveEnv, out, stdin }),
         rest,
         locale,
         io,

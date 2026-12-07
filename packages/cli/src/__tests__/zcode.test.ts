@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { fakeCommand } from '../../../core/lib/__tests__/fakeCommand.mjs'
 import { removeConflicts, scanConflicts } from '../conflicts.ts'
 import { doctor } from '../doctor.ts'
-import { installPlugin } from '../installer.ts'
+import { installPlugin, uninstallPlugin } from '../installer.ts'
 import { detectLegacyPlugin } from '../legacy.ts'
 import { PLATFORMS } from '../platforms.ts'
 import { setup } from '../setup.ts'
@@ -286,5 +286,40 @@ describe('ZCode 平台接入、安装、诊断与冲突清理', () => {
       expect(u.code).toBe(0)
       expect(u.text).toContain(item.undoHint)
     }
+  })
+
+  it('识别桌面端配置目录，纯桌面端无 CLI 时 uninstallPlugin 清理配置并回收托管目录', async () => {
+    const desktopCfg = join(dir, 'zcode', 'v2', 'config.json') // lint-comments: allow
+    const managedDir = join(dir, 'kioku', 'plugins', 'zcode')
+    mkdirSync(dirname(desktopCfg), { recursive: true })
+    mkdirSync(managedDir, { recursive: true })
+    writeFileSync(
+      desktopCfg,
+      JSON.stringify({
+        theme: 'dark',
+        plugins: { enabledPlugins: { 'kioku@kioku': true, 'other@pub': true } },
+      }),
+    )
+    writeFileSync(
+      join(managedDir, '.kioku-managed.json'),
+      JSON.stringify({ name: 'kioku', managedBy: '@kioku-memory/cli', version: '0.6.0' }),
+    )
+
+    expect(await PLATFORMS.zcode.status({ env, cwd: dir })).toEqual({
+      plugin: true,
+      memory: 'none',
+    })
+
+    const res = await uninstallPlugin('zcode', { env, cwd: dir })
+    expect(res.status).toBe('uninstalled')
+    expect(JSON.parse(readFileSync(desktopCfg, 'utf8'))).toEqual({
+      theme: 'dark',
+      plugins: { enabledPlugins: { 'other@pub': true } },
+    })
+    expect(existsSync(managedDir)).toBe(false)
+    expect(await PLATFORMS.zcode.status({ env, cwd: dir })).toEqual({
+      plugin: false,
+      memory: 'none',
+    })
   })
 })

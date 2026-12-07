@@ -6,7 +6,7 @@ import { Readable } from 'node:stream'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { clean, parseCleanArgs } from '../clean.ts'
+import { clean, parseCleanArgs, scanCleanItems } from '../clean.ts'
 import { doctor } from '../doctor.ts'
 import { KiokuFailure } from '../core.ts'
 import { install } from '../install.ts'
@@ -150,27 +150,54 @@ function seedAgyLore(extra = {}) {
 }
 
 describe('kioku clean', () => {
-  it('解析参数：支持平台、--tool、--dry-run、--yes，拒绝对不认识的值', () => {
+  it('解析参数：支持多平台、--all、--no-legacy、--tool、--dry-run、--yes，拒绝对不认识或冲突的值', () => {
     expect(parseCleanArgs([])).toEqual({
+      platforms: [],
       platform: null,
+      all: false,
       tool: null,
+      includeLegacy: true,
       dryRun: false,
       yes: false,
     })
     expect(parseCleanArgs(['agy', '--tool', 'lore', '--dry-run', '-y'])).toEqual({
+      platforms: ['agy'],
       platform: 'agy',
+      all: false,
       tool: 'lore',
+      includeLegacy: true,
       dryRun: true,
       yes: true,
     })
+    expect(parseCleanArgs(['agy', 'pi', 'agy', '--no-legacy', '--tool', 'kioku'])).toEqual({
+      platforms: ['agy', 'pi'],
+      platform: null,
+      all: false,
+      tool: 'kioku',
+      includeLegacy: false,
+      dryRun: false,
+      yes: false,
+    })
+    expect(parseCleanArgs(['--all'])).toEqual({
+      platforms: [],
+      platform: null,
+      all: true,
+      tool: null,
+      includeLegacy: true,
+      dryRun: false,
+      yes: false,
+    })
     expect(parseCleanArgs(['hermes', '--tool', 'hindsight'])).toEqual({
+      platforms: ['hermes'],
       platform: 'hermes',
+      all: false,
       tool: 'hindsight',
+      includeLegacy: true,
       dryRun: false,
       yes: false,
     })
     expect(() => parseCleanArgs(['unknown'])).toThrow(UsageError)
-    expect(() => parseCleanArgs(['agy', 'pi'])).toThrow(UsageError)
+    expect(() => parseCleanArgs(['agy', '--all'])).toThrow(UsageError)
     expect(() => parseCleanArgs(['--tool', 'nope'])).toThrow(UsageError)
     expect(() => parseCleanArgs(['--bad'])).toThrow(UsageError)
   })
@@ -233,8 +260,93 @@ describe('kioku clean', () => {
       stdin: nonTtyStdin(),
     })
     expect(code).toBe(0)
+    expect(text).toContain('需手动处理的项：')
     expect(text).toContain('没有可自动卸载的项')
     expect(JSON.parse(readFileSync(file, 'utf8')).mcpServers.memory).toBeDefined()
+  })
+
+  it('多平台清理、旧版 Kioku 遗留/缓存检测与 --no-legacy、--tool kioku 自身遮蔽清理', async () => {
+    // OpenCode 旧版固定版本来源 + 重复 mcp.kioku 遮蔽
+    const ocDir = join(dir, 'opencode-cfg')
+    mkdirSync(ocDir, { recursive: true })
+    const ocFile = join(ocDir, 'opencode.json')
+    writeFileSync(
+      ocFile,
+      JSON.stringify({
+        plugin: ['@kioku-memory/plugin-opencode@0.5.0'],
+        mcp: {
+          kioku: { type: 'remote', url: 'http://127.0.0.1:9/v1/mcp' },
+          keep: { type: 'local' },
+        },
+      }),
+    )
+    // OpenClaw 旧版工具清单缓存
+    mkdirSync(env.KIOKU_CONFIG_DIR, { recursive: true })
+    const cachePath = join(env.KIOKU_CONFIG_DIR, 'openclaw-tools.json')
+    writeFileSync(cachePath, JSON.stringify({ tools: [{ name: 'kioku_recall' }] }))
+    const testEnv = { ...env, OPENCODE_CONFIG_DIR: ocDir }
+
+    // --no-legacy 跳过旧来源与旧缓存，仅检出自身遮蔽 MCP
+    const withoutLegacy = await scanCleanItems(['opencode', 'openclaw'], {
+      env: testEnv,
+      cwd: dir,
+      includeLegacy: false,
+      tool: 'kioku',
+    })
+    expect(withoutLegacy.map((i) => `${i.platform}:${i.kind}`)).toEqual(['opencode:mcp'])
+
+    // 默认含 legacy：检出旧来源、旧缓存与自身遮蔽（不重复输出 openclaw staleCache 告警）
+    const withLegacy = await scanCleanItems(['opencode', 'openclaw'], {
+      env: testEnv,
+      cwd: dir,
+      tool: 'kioku',
+    })
+    expect(withLegacy.map((i) => `${i.platform}:${i.kind}`).sort()).toEqual([
+      'openclaw:legacy-cache',
+      'opencode:legacy-source',
+      'opencode:mcp',
+    ])
+
+    // 显式传入与 env 不同的 locale 时，摘要语种与 OpenClaw 旧缓存去重保持一致
+    const enItems = await scanCleanItems(['opencode', 'openclaw'], {
+      env: { ...testEnv, KIOKU_LANG: 'zh-CN', KIOKU_LOCALE: 'zh-CN' },
+      cwd: dir,
+      tool: 'kioku',
+      locale: 'en',
+    })
+    expect(enItems.map((i) => `${i.platform}:${i.kind}`).sort()).toEqual([
+      'openclaw:legacy-cache',
+      'opencode:legacy-source',
+      'opencode:mcp',
+    ])
+    expect(enItems.every((i) => !/[\u4e00-\u9fff]/.test(i.summary))).toBe(true)
+
+    let outText = ''
+    const code = await clean(['opencode', 'openclaw', '--tool', 'kioku', '--yes'], {
+      env: testEnv,
+      cwd: dir,
+      out: { write: (c) => (outText += c) },
+      stdin: nonTtyStdin(),
+    })
+    expect(code).toBe(0)
+    expect(JSON.parse(readFileSync(ocFile, 'utf8'))).toEqual({
+      plugin: ['@kioku-memory/plugin-opencode'],
+      mcp: { keep: { type: 'local' } },
+    })
+    expect(existsSync(cachePath)).toBe(false)
+
+    // 多平台无结果输出
+    let emptyText = ''
+    expect(
+      await clean(['opencode', 'openclaw', '--yes'], {
+        env: testEnv,
+        cwd: dir,
+        out: { write: (c) => (emptyText += c) },
+        stdin: nonTtyStdin(),
+      }),
+    ).toBe(0)
+    expect(emptyText).toContain('OpenCode')
+    expect(emptyText).toContain('OpenClaw')
   })
 
   it('同时存在可清理项与纯桌面端手工提示项时，清理后提醒剩余手工项', async () => {

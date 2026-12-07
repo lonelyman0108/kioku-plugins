@@ -2,7 +2,7 @@
 // --platform 指定客户端 → 环境变量 KIOKU_SERVER_URL/KIOKU_API_KEY → ~/.config/kioku/cli.json 默认身份
 // → 本机仅有一个已配置客户端时自动选用 → 多个客户端时在终端交互选择（非终端提示用 --platform）。
 
-import { mkdir } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { KiokuFailure, UsageError, loadConfig, serverUrlProblem, shownUrl } from './core.ts'
@@ -78,6 +78,24 @@ export async function rememberServerUrl(url: string, env: Env = process.env): Pr
   const current = await readCliPreferences(env)
   if (current.serverUrl === clean) return
   await writeCliPreferences({ ...current, serverUrl: clean }, env)
+}
+
+export async function clearDefaultPlatformIf(
+  platformId: string,
+  env: Env = process.env,
+): Promise<boolean> {
+  const file = cliPreferencesFile(env)
+  if (!file) return false
+  const current = await readCliPreferences(env)
+  if (current.defaultPlatform !== platformId) return false
+  const next: CliPreferences = { ...current }
+  delete next.defaultPlatform
+  if (!Object.keys(next).length) {
+    await rm(file, { force: true }).catch(() => {})
+    return true
+  }
+  await writeCliPreferences(next, env)
+  return true
 }
 
 function supportedPlatformList(locale: Locale): string {

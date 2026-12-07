@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -331,8 +332,22 @@ describe('kioku setup codex', () => {
     await run(setup, ['codex', '--no-check'], { key: 'second_key' })
     expect(readdirSync(join(dir, 'codex'))).toEqual(['config.toml'])
     await run(setup, ['codex', '--undo'])
-    expect(readdirSync(join(dir, 'codex'))).toEqual(['config.toml'])
-    expect(readFileSync(toml, 'utf8')).toBe('')
+    expect(readdirSync(join(dir, 'codex'))).toEqual([])
+  })
+
+  it('--undo 精准还原由 setup 关闭的 features.memories（保留行尾注释）并提示备份路径', async () => {
+    writeFileSync(toml, 'model = "o3"\n\n[features]\nmemories = true # keep comment\n')
+    await run(setup, ['codex', '--server-url', base])
+    expect(readFileSync(toml, 'utf8')).toContain('memories = false # keep comment')
+    expect(existsSync(`${toml}.kioku-backup`)).toBe(true)
+
+    const undone = await run(setup, ['codex', '--undo'])
+    expect(undone.code).toBe(0)
+    expect(readFileSync(toml, 'utf8')).toBe(
+      'model = "o3"\n\n[features]\nmemories = true # keep comment\n',
+    )
+    expect(undone.text).toContain('memories')
+    expect(undone.text).toContain(`${toml}.kioku-backup`)
   })
 
   it('--undo 一起删掉钩子记下的用户输入', async () => {

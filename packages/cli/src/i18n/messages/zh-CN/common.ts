@@ -30,10 +30,11 @@ export const commonMessages = {
   boot        预览会话启动加载的常驻记忆与近期会话摘要
 
 客户端与接入管理：
-  status      查看服务端连接状态与本机各客户端接入概况（支持 --json）
+  status      查看服务端连接状态与本机各客户端接入概况（支持 --check-update / --json）
   connect     一站式接入：浏览器授权、配置写入、安装插件与 MCP 握手测试
-  disconnect  断开某个客户端的接入，恢复自带记忆并清理托管插件
-  upgrade     升级已安装插件并刷新 MCP 工具清单缓存
+  disconnect  断开一个或多个客户端的配置接入（保留插件，加 --purge 一并卸载）
+  uninstall   完整卸载一个或多个客户端的插件与 Kioku 配置（支持 --all / --dry-run）
+  upgrade     检查或升级已安装插件、同步托管配置并刷新 MCP 缓存（--check [--json]）
   migrate     识别并迁移旧版插件来源、缓存与已失效访问密钥
   doctor      诊断地址、访问密钥权限与各客户端配置（支持 --all / --json）
   clean       检测并卸载冲突的记忆工具（Lore 及常见记忆 MCP）
@@ -207,6 +208,7 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.doctor.address': '地址 {url}',
   'common.doctor.addressWithFile': '地址 {url}（{file}）',
   'common.doctor.keyValid': '访问密钥可用：{name}（{prefix}），运行时 {family}',
+  'common.doctor.serverBuild': '服务端构建：{build}',
   'common.doctor.account': '账号：{account}',
   'common.doctor.writePermission': '写入权限：{value}',
   'common.doctor.writable': '可写',
