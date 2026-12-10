@@ -21,6 +21,7 @@ import {
   statusHermes,
 } from './hermes.ts'
 import { getLocale, t, tFor, type Locale } from './i18n/index.ts'
+import { inspectOmp, ompHome, setupOmp, statusOmp } from './omp.ts'
 import { inspectOpenclaw, openclawHome, setupOpenclaw, statusOpenclaw } from './openclaw.ts'
 import {
   inspectOpenCode,
@@ -86,6 +87,22 @@ const pi: PlatformDescriptor = {
   readConfig: (env: Env) => readProfile('pi', env),
   setup: setupPi,
   inspect: inspectPi,
+}
+
+const omp: PlatformDescriptor = {
+  name: 'Oh My Pi',
+  runtimeFamily: 'omp',
+  command: (env: Env) => env.KIOKU_OMP_BIN || 'omp',
+  home: ompHome,
+  status: statusOmp,
+  install: {
+    commands: ['kioku connect omp'],
+    after: t('common.platforms.omp.after', undefined, 'zh-CN'),
+  },
+  detect: () => false,
+  readConfig: (env: Env) => readProfile('omp', env),
+  setup: setupOmp,
+  inspect: inspectOmp,
 }
 
 const hermes: PlatformDescriptor = {
@@ -227,6 +244,7 @@ export const PLATFORMS: Record<string, PlatformDescriptor> = {
   'claude-code': claudeCode,
   codex,
   pi,
+  omp,
   hermes,
   openclaw,
   dsh,
@@ -244,6 +262,7 @@ const INSTALL_GUIDE_KEYS: Record<
       | 'common.platforms.claudeCode.after'
       | 'common.platforms.codex.after'
       | 'common.platforms.pi.after'
+      | 'common.platforms.omp.after'
       | 'common.platforms.hermes.after'
       | 'common.platforms.openclaw.after'
       | 'common.platforms.dsh.after'
@@ -259,6 +278,7 @@ const INSTALL_GUIDE_KEYS: Record<
   },
   codex: { after: 'common.platforms.codex.after' },
   pi: { after: 'common.platforms.pi.after' },
+  omp: { after: 'common.platforms.omp.after' },
   hermes: { after: 'common.platforms.hermes.after' },
   openclaw: { after: 'common.platforms.openclaw.after' },
   dsh: { after: 'common.platforms.dsh.after' },

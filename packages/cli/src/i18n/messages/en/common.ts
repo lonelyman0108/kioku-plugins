@@ -128,6 +128,8 @@ Subcommand help: kioku <command> --help
   'common.platforms.codex.after':
     'Open Codex, trust the three kioku hooks in /hooks (or Settings > Hooks on Desktop), then start a new session',
   'common.platforms.pi.after': 'Start a new pi session (or run /reload) to apply',
+  'common.platforms.omp.after':
+    'Start a new Oh My Pi session to apply (no plaintext key is written into omp config)',
   'common.platforms.hermes.after': 'Start a new Hermes session to apply',
   'common.platforms.openclaw.after': 'Takes effect after restarting the gateway',
   'common.platforms.dsh.after':
@@ -329,6 +331,8 @@ Approve only when you just ran this command: approval grants this machine an acc
   'common.login.legacyServer': 'Older server version requires approving one client at a time',
   'common.login.rejected': 'Kioku rejected the request',
   'common.login.rejectedWithReason': 'Kioku rejected the request: {reason}',
+  'common.login.unsupportedRuntimeFamily':
+    'This Kioku server does not support {name} (runtimeFamily: {family}) yet: upgrade the Kioku server and retry',
   'common.login.unsupportedByServer':
     'This Kioku server does not support browser authorization: upgrade the server or use kioku setup with a manual access key',
   'common.login.tooManyPending': 'Too many pending authorization requests; retry shortly',
@@ -383,6 +387,8 @@ Approve only when you just ran this command: approval grants this machine an acc
   'common.sources.unsupported.codex':
     'Codex native Memories are stored in an undocumented internal database and cannot be migrated; they are disabled locally by default',
   'common.sources.unsupported.pi': 'pi does not have native long-term memory',
+  'common.sources.unsupported.omp':
+    'Oh My Pi built-in memory is disabled by default and its internal storage is not directly migratable',
   'common.sources.unsupported.dsh': 'DeepSeek Harness does not have native long-term memory',
   'common.sources.unsupported.opencode': 'OpenCode does not have native long-term memory files',
   'common.sources.unsupported.gemini':
@@ -457,11 +463,14 @@ Instruction files (AGENTS.md, CLAUDE.md) are not memories and are not imported.
   'common.legacy.codexOutdated': 'Pre-migration Codex plugin',
   'common.legacy.agyOutdated': 'Pre-migration Antigravity plugin',
   'common.legacy.agyVersionOutdated': 'Outdated Antigravity plugin ({version})',
+  'common.legacy.ompOutdated': 'Outdated Oh My Pi extension',
+  'common.legacy.ompVersionOutdated': 'Outdated Oh My Pi extension ({version})',
   'common.legacy.geminiOutdated': 'Pre-migration Gemini CLI extension',
   'common.legacy.hermesOutdated': 'Pre-migration Hermes memory plugin',
   'common.legacy.openclawOutdated': 'Outdated OpenClaw plugin',
   'common.legacy.zcodeVersionOutdated': 'Outdated ZCode plugin ({version})',
   'common.legacy.openclawStaleCache': 'OpenClaw plugin cache contains legacy tool list',
+  'common.legacy.ompStaleCache': 'Oh My Pi extension cache contains legacy tool list',
   'common.legacy.claudeRemoved': 'Removed legacy Claude Code marketplace source ({names})',
   'common.legacy.claudeRemoveFailed':
     'Could not auto-remove legacy Claude Code marketplace source; remove it inside a session',
@@ -481,6 +490,7 @@ Instruction files (AGENTS.md, CLAUDE.md) are not memories and are not imported.
   'common.installer.labelAgy': 'Antigravity plugin',
   'common.installer.labelGemini': 'Gemini CLI extension',
   'common.installer.labelZcode': 'ZCode plugin',
+  'common.installer.labelOmp': 'Oh My Pi extension',
   'common.installer.manualDirExists': '{label} directory already exists (manually managed: {dir})',
   'common.installer.alreadyInstalledVersion': '{label} already installed (v{version})',
   'common.installer.bundleInstalled': 'Installed {label} to {dir}',
@@ -681,6 +691,24 @@ Instruction files (AGENTS.md, CLAUDE.md) are not memories and are not imported.
   'common.conflicts.piExt': 'pi extension {target}',
   'common.conflicts.piPackageEntry': '{source} in packages of {file}',
   'common.conflicts.piExtRemoved': 'Removed pi extension {source}',
+  'common.conflicts.ompExt': 'Oh My Pi extension {target}',
+  'common.conflicts.ompPluginDup':
+    'Duplicate Kioku package {pkg} installed via omp plugin ({file})',
+  'common.conflicts.ompPluginThirdParty': 'Memory plugin {pkg} installed via omp plugin ({file})',
+  'common.conflicts.ompPluginDupHint':
+    'Run omp plugin uninstall {pkg} to avoid conflicts or duplicate loading',
+  'common.conflicts.ompManualDir':
+    'Manually managed Oh My Pi extension directory {dir} (missing managed marker)',
+  'common.conflicts.ompManualDirHint':
+    'kioku upgrade omp will not overwrite manual directories; remove it and reinstall for managed updates',
+  'common.conflicts.ompSharedPiDir':
+    'PI_CODING_AGENT_DIR causes Oh My Pi and pi to share directory {dir}; extensions may cross-load',
+  'common.conflicts.ompSharedPiDirHint':
+    'Use PI_CONFIG_DIR or OMP_PROFILE to isolate Oh My Pi from pi',
+  'common.conflicts.ompBuiltinMemoryTool': 'Oh My Pi built-in memory',
+  'common.conflicts.ompBuiltinMemorySummary': 'memory.backend: {backend} is enabled in {file}',
+  'common.conflicts.ompBuiltinMemoryHint':
+    'Set memory.backend to off to avoid duplicate recording with Kioku',
   'common.conflicts.packagesGone': 'packages is already gone',
   'common.conflicts.alreadyGone': 'Already gone',
   'common.conflicts.dshManagedBlock': 'Lore managed block in {file}',

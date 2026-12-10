@@ -1034,10 +1034,8 @@ export async function upgradeCommand(
       try {
         const tools = await fetchMcpTools(cfg, undefined, locale)
         if (Array.isArray(tools) && tools.length) {
-          if (id === 'openclaw') {
-            await writeToolCache('openclaw', { url: cfg.url, key: cfg.key, tools }, env).catch(
-              () => {},
-            )
+          if (id === 'openclaw' || id === 'omp') {
+            await writeToolCache(id, { url: cfg.url, key: cfg.key, tools }, env).catch(() => {})
             out.write(`  ✓ ${tr('commands.common.mcpToolsRefreshed', { count: tools.length })}\n`)
           } else {
             out.write(`  ✓ ${tr('commands.common.mcpHandshakeOk', { count: tools.length })}\n`)

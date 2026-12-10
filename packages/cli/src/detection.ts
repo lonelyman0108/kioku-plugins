@@ -8,6 +8,7 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 
 import { envValue, findCommand, hasCommand } from './core.ts'
 import { getLocale, tFor, type Locale } from './i18n/index.ts'
+import { activeOmpProfile } from './omp.ts'
 import { PLATFORMS } from './platforms.ts'
 import type {
   Env,
@@ -51,6 +52,9 @@ const IDE_EXTENSION_RE: Record<string, RegExp> = {
 }
 
 const BASE_EDITOR_DIRS = ['.vscode', '.vscode-insiders', '.cursor', '.windsurf']
+
+// Oh My Pi 与 pi 共用 PI_CODING_AGENT_DIR 时，仅认 omp 专属配置条目，避免把纯 pi 目录误判为 omp
+const OMP_SHARED_DIR_MARKERS = new Set(['config.yml', 'config.yaml', 'omp.db', 'agent.db'])
 
 // Gemini CLI 与 Antigravity 共用 ~/.gemini 父目录，仅认 Gemini CLI 专属配置或状态条目
 const GEMINI_CLI_MARKERS = new Set([
@@ -469,12 +473,21 @@ function resolvePlatformCommandInternal(
           candidates.push(join(localAppDataOf(env), 'Programs', 'claude', 'claude.exe'))
         } else if (id === 'agy') {
           candidates.push(join(localAppDataOf(env), 'agy', 'bin', 'agy.exe'))
+        } else if (id === 'omp' && !env.KIOKU_OMP_BIN?.trim()) {
+          candidates.push(join(home, '.local', 'bin', 'omp.exe'))
+          candidates.push(join(home, '.bun', 'bin', 'omp.exe'))
+          candidates.push(join(home, '.bun', 'bin', 'omp.cmd'))
         }
         candidates.push(join(home, '.local', 'bin', cmd))
       } else {
         candidates.push(join(home, '.local', 'bin', cmd))
         if (id === 'opencode') {
           candidates.push(join(home, '.opencode', 'bin', 'opencode'))
+        } else if (id === 'omp' && !env.KIOKU_OMP_BIN?.trim()) {
+          candidates.push(join(home, '.bun', 'bin', 'omp'))
+          if (!isIsolatedTestHome(env)) {
+            candidates.push('/opt/homebrew/bin/omp', '/usr/local/bin/omp')
+          }
         }
       }
     }
@@ -787,6 +800,16 @@ async function hasPlatformConfigDir(id: string, env: Env): Promise<boolean> {
       }
     }
     return false
+  }
+
+  if (id === 'omp') {
+    if (!activeOmpProfile(env) && !env.PI_CONFIG_DIR?.trim() && env.PI_CODING_AGENT_DIR?.trim()) {
+      const entries = await readdir(desc.home(env)).catch(() => null)
+      if (entries?.some((name) => OMP_SHARED_DIR_MARKERS.has(name.toLowerCase()))) return true
+      if (await isDir(join(desc.home(env), 'extensions', 'kioku'))) return true
+      return hasExplicitOrHostHome(env) && isDir(join(userHomeOf(env), '.omp', 'agent'))
+    }
+    return isDir(desc.home(env))
   }
 
   return isDir(desc.home(env))

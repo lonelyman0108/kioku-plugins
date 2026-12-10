@@ -19,6 +19,7 @@ import { hasInlineSecret, readSettings, safeWrite, serialize } from './files.ts'
 import { geminiHome } from './gemini.ts'
 import { hermesHome } from './hermes.ts'
 import { resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
+import { resolveOmpHome } from './omp.ts'
 import { openclawHome } from './openclaw.ts'
 import { OPENCODE_PLUGIN, opencodeHome } from './opencode.ts'
 import { piHome } from './pi.ts'
@@ -383,6 +384,27 @@ export async function detectLegacyPlugin(
         outdatedPlugin = tr('common.legacy.agyVersionOutdated', { version: plain(marker.version) })
       }
     }
+  } else if (id === 'omp') {
+    const targetDir = join(await resolveOmpHome(env, cwd), 'extensions', 'kioku')
+    const st = await lstat(targetDir).catch(() => null)
+    if (st?.isDirectory()) {
+      const marker = (await readJsonOrNull(join(targetDir, '.kioku-managed.json'))) as {
+        managedBy?: unknown
+        version?: unknown
+      } | null
+      const managed = marker?.managedBy === '@kioku-memory/cli'
+      if (!managed) manualInstallDir = targetDir
+      const lifecycle = await readTextOrNull(join(targetDir, 'lib', 'lifecycle.mjs'))
+      if (lifecycle !== null && !lifecycle.includes('deviceKeyOf')) {
+        outdatedPlugin = tr('common.legacy.ompOutdated')
+      } else if (
+        managed &&
+        typeof marker?.version === 'string' &&
+        (compareSemver(marker.version, CLI_VERSION) ?? 0) < 0
+      ) {
+        outdatedPlugin = tr('common.legacy.ompVersionOutdated', { version: plain(marker.version) })
+      }
+    }
   } else if (id === 'gemini') {
     const lifecycle = await readTextOrNull(
       join(geminiHome(env), 'extensions', 'kioku', 'lib', 'lifecycle.mjs'),
@@ -424,6 +446,8 @@ export async function detectLegacyPlugin(
   const cache = await hasLegacyToolsInCache(id, env)
   if (id === 'openclaw' && cache.legacy) {
     outdatedPlugin = tr('common.legacy.openclawStaleCache')
+  } else if (id === 'omp' && cache.legacy && !outdatedPlugin) {
+    outdatedPlugin = tr('common.legacy.ompStaleCache')
   }
 
   return {

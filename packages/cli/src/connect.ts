@@ -13,8 +13,10 @@ import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import {
   deviceLogin,
   deviceLoginMany,
+  formatUnsupportedRuntimeFamily,
   LegacyServer,
   MAX_PLATFORMS,
+  UnsupportedRuntimeFamily,
   type DeviceAuthPrompt,
 } from './login.ts'
 import { getPlatformInstallGuide, PLATFORMS } from './platforms.ts'
@@ -152,40 +154,60 @@ export async function connectPlatforms(
   }
   let legacy = false
   for (const batch of batches) {
-    out.write(
-      `${tr('common.connect.batchRequest', {
-        count: batch.length,
-        names: batch.map((id) => PLATFORMS[id].name).join(sep),
-      })}\n`,
-    )
-    let answers
-    try {
-      answers = await deviceLoginMany(
-        { url, runtimeFamilies: batch.map((id) => PLATFORMS[id].runtimeFamily) },
-        login,
+    let remaining = [...batch]
+    while (remaining.length) {
+      out.write(
+        `${tr('common.connect.batchRequest', {
+          count: remaining.length,
+          names: remaining.map((id) => PLATFORMS[id].name).join(sep),
+        })}\n`,
       )
-    } catch (err) {
-      if (err instanceof LegacyServer) {
-        legacy = true
-        out.write(`${err.message}\n`)
+      let answers
+      try {
+        answers = await deviceLoginMany(
+          { url, runtimeFamilies: remaining.map((id) => PLATFORMS[id].runtimeFamily) },
+          login,
+        )
+      } catch (err) {
+        if (err instanceof LegacyServer) {
+          legacy = true
+          out.write(`${err.message}\n`)
+          break
+        }
+        if (err instanceof UnsupportedRuntimeFamily) {
+          const rejectedFamilies = new Set(err.families)
+          const rejectedIds = remaining.filter((id) =>
+            rejectedFamilies.has(PLATFORMS[id].runtimeFamily),
+          )
+          if (rejectedIds.length) {
+            for (const id of rejectedIds) {
+              const reason = formatUnsupportedRuntimeFamily(PLATFORMS[id].runtimeFamily, locale)
+              out.write(`! ${reason}\n`)
+              results.set(id, { id, status: 'failed', reason })
+            }
+            remaining = remaining.filter((id) => !rejectedIds.includes(id))
+            continue
+          }
+        }
+        if (!(err instanceof KiokuFailure)) throw err
+        for (const id of remaining) results.set(id, { id, status: 'failed', reason: err.message })
         break
       }
-      if (!(err instanceof KiokuFailure)) throw err
-      for (const id of batch) results.set(id, { id, status: 'failed', reason: err.message })
-      continue
-    }
-    for (const id of batch) {
-      const answer = answers.find((item) => item.runtimeFamily === PLATFORMS[id].runtimeFamily)
-      if (answer?.status === 'issued')
-        results.set(id, await settle(id, answer.key, answer.client, io, locale))
-      else {
-        results.set(id, {
-          id,
-          status: 'skipped',
-          reason: tr('common.connect.notSelectedOnPage'),
-        })
+      for (const id of remaining) {
+        const answer = answers.find((item) => item.runtimeFamily === PLATFORMS[id].runtimeFamily)
+        if (answer?.status === 'issued')
+          results.set(id, await settle(id, answer.key, answer.client, io, locale))
+        else {
+          results.set(id, {
+            id,
+            status: 'skipped',
+            reason: tr('common.connect.notSelectedOnPage'),
+          })
+        }
       }
+      break
     }
+    if (legacy) break
   }
   if (legacy) {
     // 旧的服务端：尚未有结果的平台逐个申请，每个确认一次；一个不成不影响下一个

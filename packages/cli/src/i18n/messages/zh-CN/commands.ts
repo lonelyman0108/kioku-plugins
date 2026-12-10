@@ -629,6 +629,8 @@ export const commandMessages = {
   'commands.migrate.skippedReinstall': '旧插件来源尚未移除，跳过插件重装以免冲突',
   'commands.migrate.manualDirNotice':
     '插件目录为手动维护（{dir}），需手动替换为新版 kioku-plugins/plugins/agy',
+  'commands.migrate.manualDirNoticeOmp':
+    '扩展目录为手动维护（{dir}），需手动替换为新版 kioku-plugins/plugins/omp',
   'commands.migrate.phaseReauth': '批量重新授权：',
   'commands.migrate.reauthIssued': '已签发新访问密钥',
   'commands.migrate.reauthSkipped': '确认页未勾选',
@@ -837,6 +839,7 @@ export const commandMessages = {
   'commands.clean.legacyRemoveFailed': '未能自动移除 {name} 的旧版来源：{detail}',
   'commands.clean.selfShadowOpencode': '{file} 中手动配置的 {label} 会遮蔽插件自动注册的 MCP 服务',
   'commands.clean.selfShadowPi': '{file} 中手动配置的 {label} 会遮蔽扩展自动注册的 MCP 服务',
+  'commands.clean.selfShadowOmp': '{file} 中手动配置的 {label} 与扩展原生工具桥接重复',
   'commands.clean.selfShadowAgyLegacy': '旧版 Antigravity 配置 {file} 中残留重复的 {label}',
   'commands.clean.selfShadowClaude': '{file} 中手动配置的 {label} 与插件内置 MCP 重复',
 
@@ -846,6 +849,8 @@ export const commandMessages = {
   'commands.uninstall.agyConfigCleared': '已清理 Antigravity 配置中的 plugins.kioku 条目',
   'commands.uninstall.agyT3LinksCleared': '已清理 {count} 个 T3 Code 的 Antigravity 插件链接',
   'commands.uninstall.agyManualDir': '检测到手动管理的 Antigravity 插件目录，未自动删除：{dir}',
+  'commands.uninstall.ompRemoved': '已移除托管安装的 Oh My Pi 扩展目录',
+  'commands.uninstall.ompManualDir': '检测到手动管理的 Oh My Pi 扩展目录，未自动删除：{dir}',
   'commands.uninstall.opencodeRemoved': '已从 {count} 处 OpenCode 配置移除 Kioku 插件',
   'commands.uninstall.opencodeRemovedWithCache':
     '已从 {count} 处 OpenCode 配置移除 Kioku 插件并清理本地缓存',

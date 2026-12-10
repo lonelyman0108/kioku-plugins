@@ -178,11 +178,12 @@ export async function scanCleanItems(
         })
       }
       if (findings.outdatedPlugin) {
-        const isOpenclawCacheDup =
-          id === 'openclaw' &&
+        const isStaleCacheDup =
           findings.staleToolCache &&
-          findings.outdatedPlugin === tr('common.legacy.openclawStaleCache')
-        if (!isOpenclawCacheDup) {
+          ((id === 'openclaw' &&
+            findings.outdatedPlugin === tr('common.legacy.openclawStaleCache')) ||
+            (id === 'omp' && findings.outdatedPlugin === tr('common.legacy.ompStaleCache')))
+        if (!isStaleCacheDup) {
           items.push({
             id: `legacy-outdated:${id}`,
             platform: id,

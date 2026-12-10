@@ -82,6 +82,7 @@ describe('全仓包与插件 manifest 版本一致性', () => {
       'plugins/agy/plugin.json',
       'plugins/zcode/.zcode-plugin/plugin.json',
       'plugins/pi/package.json',
+      'plugins/omp/package.json',
       'plugins/dsh/package.json',
     ]
     for (const rel of jsonManifests) {
@@ -133,6 +134,7 @@ describe('全仓包与插件 manifest 版本一致性', () => {
         'plugins/agy/plugin.json',
         'plugins/zcode/.zcode-plugin/plugin.json',
         'plugins/pi/package.json',
+        'plugins/omp/package.json',
         'plugins/dsh/package.json',
         'plugins/hermes/plugin.yaml',
         'plugins/hermes/pyproject.toml',
@@ -241,6 +243,7 @@ describe('readInstalledPluginVersion（纯文件读取，全平台）', () => {
       'claude-code',
       'codex',
       'pi',
+      'omp',
       'hermes',
       'openclaw',
       'dsh',

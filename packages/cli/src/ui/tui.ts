@@ -3633,12 +3633,10 @@ export async function runTui({
       if (cfg) {
         try {
           const tools = await deps.fetchMcpTools(cfg, undefined, activeLocale)
-          if (Array.isArray(tools) && tools.length && row.id === 'openclaw') {
-            await writeToolCache(
-              'openclaw',
-              { url: cfg.url, key: cfg.key, tools },
-              activeEnv,
-            ).catch(() => {})
+          if (Array.isArray(tools) && tools.length && (row.id === 'openclaw' || row.id === 'omp')) {
+            await writeToolCache(row.id, { url: cfg.url, key: cfg.key, tools }, activeEnv).catch(
+              () => {},
+            )
             lines.push(`✓ ${tr()('commands.common.mcpToolsRefreshed', { count: tools.length })}`)
           }
         } catch {

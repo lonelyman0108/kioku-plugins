@@ -283,6 +283,25 @@ export const adapterMessages = {
   'adapters.pi.inspect.mcpRegistered': 'MCP 服务由扩展在会话开始时注册',
   'adapters.pi.inspect.noBuiltinMemory': 'pi 没有自带的长期记忆要停用',
 
+  'adapters.omp.undoUninstallHint': '若需卸载扩展目录：移除 {dir}（或运行 kioku uninstall omp）',
+  'adapters.omp.setupDone': 'Oh My Pi 已配好，新开会话生效。',
+  'adapters.omp.installExtensionHint':
+    '接下来安装托管扩展：运行 kioku connect omp（或 kioku upgrade omp）',
+  'adapters.omp.inspect.missingProfile':
+    '没有 kioku setup omp 写下的地址与访问密钥，扩展不会生效：运行 kioku setup omp',
+  'adapters.omp.inspect.extensionOk': 'Oh My Pi 已安装 kioku 扩展',
+  'adapters.omp.inspect.extensionMissing':
+    'Oh My Pi 未安装 kioku 扩展：运行 kioku connect omp（或 kioku upgrade omp）自动安装',
+  'adapters.omp.inspect.mcpShadowing':
+    '{files} 里手动配置了 kioku MCP 服务，会与扩展桥接的原生工具重复：建议移除',
+  'adapters.omp.inspect.toolsBridged':
+    '扩展通过本机工具清单缓存桥接原生工具，不在 omp 配置中保存明文密钥',
+  'adapters.omp.inspect.builtinMemoryOn':
+    '{file} 中启用了 Oh My Pi 内置记忆（memory.backend: {backend}），建议设为 off 避免与 Kioku 重复记录',
+  'adapters.omp.inspect.builtinMemoryOff': 'Oh My Pi 内置记忆未启用（memory.backend: off）',
+  'adapters.omp.inspect.sharedPiAgentDir':
+    'PI_CODING_AGENT_DIR 使 Oh My Pi 与 pi 共用目录 {dir}，建议改用 PI_CONFIG_DIR 或 OMP_PROFILE 隔离',
+
   'adapters.zcode.installHintLocal':
     '运行 kioku connect zcode 自动启用，在 ZCode 桌面端插件市场添加本地路径 {path}，或手动运行：\n  zcode plugins marketplace add {quotedPath}\n  zcode plugins install kioku@kioku\n  zcode plugins enable kioku@kioku',
   'adapters.zcode.installHintGeneric':

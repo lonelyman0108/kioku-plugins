@@ -161,7 +161,9 @@ export async function planMigration(
     const mentionsToolCache =
       findings.outdatedPlugin !== null &&
       SUPPORTED_LOCALES.some(
-        (loc) => findings.outdatedPlugin === t('common.legacy.openclawStaleCache', undefined, loc),
+        (loc) =>
+          findings.outdatedPlugin === t('common.legacy.openclawStaleCache', undefined, loc) ||
+          findings.outdatedPlugin === t('common.legacy.ompStaleCache', undefined, loc),
       )
     if (findings.staleToolCache && !mentionsToolCache) {
       reasons.push(tr('commands.migrate.reasonStaleToolCache'))
@@ -354,12 +356,15 @@ export async function migrateCommand(
     if (item.pluginAction) {
       if (sourceFailed) {
         out.write(`  [${item.name}] ${tr('commands.migrate.skippedReinstall')}\n`)
-      } else if (item.id === 'agy' && item.findings.manualInstallDir) {
+      } else if ((item.id === 'agy' || item.id === 'omp') && item.findings.manualInstallDir) {
         failed = true
         out.write(
-          `  [${item.name}] ${tr('commands.migrate.manualDirNotice', {
-            dir: plain(item.findings.manualInstallDir),
-          })}\n`,
+          `  [${item.name}] ${tr(
+            item.id === 'omp'
+              ? 'commands.migrate.manualDirNoticeOmp'
+              : 'commands.migrate.manualDirNotice',
+            { dir: plain(item.findings.manualInstallDir) },
+          )}\n`,
         )
       } else {
         const res = await installFn(item.id, {
@@ -413,8 +418,8 @@ export async function migrateCommand(
       try {
         const tools = await fetchMcpTools(cfg, undefined, locale)
         if (Array.isArray(tools) && tools.length) {
-          if (item.id === 'openclaw') {
-            await writeToolCache('openclaw', { url: cfg.url, key: cfg.key, tools }, env).catch(
+          if (item.id === 'openclaw' || item.id === 'omp') {
+            await writeToolCache(item.id, { url: cfg.url, key: cfg.key, tools }, env).catch(
               () => {},
             )
             out.write(

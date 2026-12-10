@@ -53,6 +53,7 @@ import {
 } from './i18n/index.ts'
 import { countLocal } from './import.ts'
 import { detectLegacyPlugin, type LegacyPluginFindings } from './legacy.ts'
+import { resolveOmpHome } from './omp.ts'
 import { openclawHome } from './openclaw.ts'
 import { opencodeHome, stripJsonc } from './opencode.ts'
 import { piHome } from './pi.ts'
@@ -280,15 +281,17 @@ export async function detectBackupFiles(id: string, env: Env): Promise<string[]>
   return hits.filter((item): item is string => item !== null)
 }
 
-async function detectManagedBundleFootprint(id: string, env: Env): Promise<boolean> {
+async function detectManagedBundleFootprint(id: string, env: Env, cwd?: string): Promise<boolean> {
   const dir =
     id === 'agy'
       ? join(agyHome(env), 'plugins', 'kioku')
-      : id === 'gemini'
-        ? join(profileDir(env), 'plugins', 'gemini')
-        : id === 'zcode'
-          ? join(profileDir(env), 'plugins', 'zcode')
-          : null
+      : id === 'omp'
+        ? join(await resolveOmpHome(env, cwd), 'extensions', 'kioku')
+        : id === 'gemini'
+          ? join(profileDir(env), 'plugins', 'gemini')
+          : id === 'zcode'
+            ? join(profileDir(env), 'plugins', 'zcode')
+            : null
   if (!dir) return false
   const st = await lstat(dir).catch(() => null)
   return Boolean(st?.isDirectory())
@@ -561,7 +564,7 @@ export async function scanLocalPlatform(
     ),
     detectBackupFiles(id, env).catch(() => [] as string[]),
     readPlatformSetupState(id, env).catch(() => ({ files: {}, values: {} })),
-    detectManagedBundleFootprint(id, env).catch(() => false),
+    detectManagedBundleFootprint(id, env, cwd).catch(() => false),
     detectLocalConfigDrift(id, config, env).catch(() => false),
     id === 'agy' && config ? countUnsyncedT3AgyProfiles(env).catch(() => 0) : Promise.resolve(0),
   ])

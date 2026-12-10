@@ -66,6 +66,8 @@ importers:
 
   plugins/gemini: {}
 
+  plugins/omp: {}
+
   plugins/openclaw: {}
 
   plugins/opencode: {}

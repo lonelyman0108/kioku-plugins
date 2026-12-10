@@ -308,6 +308,27 @@ export const adapterMessages = {
   'adapters.pi.inspect.mcpRegistered': 'MCP server is registered by the extension at session start',
   'adapters.pi.inspect.noBuiltinMemory': 'pi has no built-in long-term memory to disable',
 
+  'adapters.omp.undoUninstallHint':
+    'To uninstall the extension directory: remove {dir} (or run kioku uninstall omp)',
+  'adapters.omp.setupDone': 'Oh My Pi configured; start a new session to apply.',
+  'adapters.omp.installExtensionHint':
+    'Next, install the managed extension: run kioku connect omp (or kioku upgrade omp)',
+  'adapters.omp.inspect.missingProfile':
+    'Missing server URL and access key from kioku setup omp; extension will not run: run kioku setup omp',
+  'adapters.omp.inspect.extensionOk': 'Oh My Pi kioku extension is installed',
+  'adapters.omp.inspect.extensionMissing':
+    'Oh My Pi kioku extension is not installed: run kioku connect omp (or kioku upgrade omp) to install it',
+  'adapters.omp.inspect.mcpShadowing':
+    '{files} manually defines a kioku MCP server, duplicating native tools bridged by the extension: remove it',
+  'adapters.omp.inspect.toolsBridged':
+    'Extension bridges native tools via local tool cache without storing plaintext credentials in omp config',
+  'adapters.omp.inspect.builtinMemoryOn':
+    'Oh My Pi built-in memory is enabled in {file} (memory.backend: {backend}); set it to off to avoid duplicate recording with Kioku',
+  'adapters.omp.inspect.builtinMemoryOff':
+    'Oh My Pi built-in memory is disabled (memory.backend: off)',
+  'adapters.omp.inspect.sharedPiAgentDir':
+    'PI_CODING_AGENT_DIR causes Oh My Pi and pi to share directory {dir}; use PI_CONFIG_DIR or OMP_PROFILE to isolate',
+
   'adapters.zcode.installHintLocal':
     'Run kioku connect zcode to auto-enable, add local path {path} in the ZCode desktop plugin marketplace, or run manually:\n  zcode plugins marketplace add {quotedPath}\n  zcode plugins install kioku@kioku\n  zcode plugins enable kioku@kioku',
   'adapters.zcode.installHintGeneric':

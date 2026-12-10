@@ -1,4 +1,4 @@
-// 版本号解析、预发布比较、服务端构建展示与各平台已装插件版本纯文件读取（绝不起子进程）
+// 版本号解析、预发布比较、服务端构建展示与各平台已装插件版本读取（omp 复用进程内缓存的 omp config path）
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
@@ -12,6 +12,7 @@ import { hasExplicitOrHostHome, userHomeOf } from './detection.ts'
 import { dshHome } from './dsh.ts'
 import { geminiHome } from './gemini.ts'
 import { hermesHome } from './hermes.ts'
+import { resolveOmpHome } from './omp.ts'
 import { openclawHome } from './openclaw.ts'
 import { opencodeAllConfigFiles, opencodeHome, stripJsonc } from './opencode.ts'
 import { piHome } from './pi.ts'
@@ -26,7 +27,7 @@ const NUMERIC_ID_RE = /^\d+$/
 const MANAGED_MARKER = '.kioku-managed.json'
 const MANAGED_BY = '@kioku-memory/cli'
 
-export const BUNDLED_PLATFORMS: ReadonlySet<string> = new Set(['agy', 'gemini', 'zcode'])
+export const BUNDLED_PLATFORMS: ReadonlySet<string> = new Set(['agy', 'gemini', 'zcode', 'omp'])
 export const GITHUB_REPO_PLATFORMS: ReadonlySet<string> = new Set([
   'claude-code',
   'codex',
@@ -465,6 +466,20 @@ export async function readInstalledPluginVersion(
     return null
   }
 
+  if (platformId === 'omp') {
+    const home = await resolveOmpHome(env, cwd)
+    for (const dir of [
+      join(home, 'extensions', 'kioku'),
+      join(cwd, '.omp', 'extensions', 'kioku'),
+    ]) {
+      const managed = await readManagedVersion(dir)
+      if (managed) return managed
+      const manifest = await readJsonVersion(join(dir, 'package.json'))
+      if (manifest) return manifest
+    }
+    return null
+  }
+
   if (platformId === 'gemini') {
     for (const dir of [
       join(geminiHome(env), 'extensions', 'kioku'),
@@ -678,7 +693,7 @@ export async function readInstalledPluginVersion(
 }
 
 // 比较插件已装版本与目标版本：
-// - 内置托管平台（agy/gemini/zcode）同时对比本地 CLI_VERSION 与远端目标版本，远端更新于 CLI 时标出 requiresCliUpgrade
+// - 内置托管平台（agy/gemini/zcode/omp）同时对比本地 CLI_VERSION 与远端目标版本，远端更新于 CLI 时标出 requiresCliUpgrade
 // - GitHub 仓库型平台只按正式版 X.Y.Z 比对，不追 gitCommitSha，忽略预发布目标避免误报
 export function comparePluginUpdate(
   installedVersion: string | null | undefined,

@@ -576,6 +576,7 @@ export const SOURCES: Record<
 const UNSUPPORTED_SOURCE_KEYS = {
   codex: 'common.sources.unsupported.codex',
   pi: 'common.sources.unsupported.pi',
+  omp: 'common.sources.unsupported.omp',
   dsh: 'common.sources.unsupported.dsh',
   opencode: 'common.sources.unsupported.opencode',
   gemini: 'common.sources.unsupported.gemini',
@@ -595,6 +596,7 @@ export function getUnsupportedSourceReason(
 export const UNSUPPORTED_SOURCES: Record<string, string> = {
   codex: t('common.sources.unsupported.codex', undefined, 'zh-CN'),
   pi: t('common.sources.unsupported.pi', undefined, 'zh-CN'),
+  omp: t('common.sources.unsupported.omp', undefined, 'zh-CN'),
   dsh: t('common.sources.unsupported.dsh', undefined, 'zh-CN'),
   opencode: t('common.sources.unsupported.opencode', undefined, 'zh-CN'),
   gemini: t('common.sources.unsupported.gemini', undefined, 'zh-CN'),

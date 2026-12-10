@@ -39,7 +39,7 @@ npx @kioku-memory/cli login codex --server-url https://kioku.example.com
 KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --platforms codex,pi --server-url https://kioku.example.com -y
 ```
 
-`connect` and `login` support all 10 clients: `claude-code`, `codex`, `gemini`, `agy`, `opencode`, `pi`, `hermes`, `openclaw`, `dsh`, and `zcode`. For Claude Code, `kioku connect claude-code` writes `~/.config/kioku/claude-code.json` automatically; values configured in `/plugin` take precedence, and hooks plus `mcp-stdio.mjs` fall back to the local config file when `/plugin` fields are left blank.
+`connect` and `login` support all 11 clients: `claude-code`, `codex`, `gemini`, `agy`, `opencode`, `pi`, `omp`, `hermes`, `openclaw`, `dsh`, and `zcode`. For Claude Code, `kioku connect claude-code` writes `~/.config/kioku/claude-code.json` automatically; values configured in `/plugin` take precedence, and hooks plus `mcp-stdio.mjs` fall back to the local config file when `/plugin` fields are left blank.
 
 ## Supported Platforms
 
@@ -51,12 +51,13 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [Antigravity](plugins/agy/README.md) | Plugin | ● | ● | ● | MCP |
 | [OpenCode](plugins/opencode/README.md) | npm plugin | ● | ● | ● | MCP |
 | [pi](plugins/pi/README.md) | Extension | ● | ● | ● | MCP |
+| [Oh My Pi](plugins/omp/README.md) | Extension | ● | ● | ● | Native\* |
 | [Hermes](plugins/hermes/README.md) | Memory provider | ● | ● | ● | Native\* |
 | [OpenClaw](plugins/openclaw/README.md) | Memory slot | ● | ● | ● | Native\* |
 | [DeepSeek Harness](plugins/dsh/README.md) | Lifecycle plugin | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | Plugin marketplace | ● | ● | ● | MCP |
 
-\* `Hermes` and `OpenClaw` forward Kioku's memory tools natively through `/v1/mcp` on local entry points only (returned according to access key permissions; up to 9 tools with full permissions); the other 8 platforms connect via MCP directly. See each plugin's README for platform-specific setup and behavior.
+\* `Hermes` and `OpenClaw` forward Kioku's memory tools natively through `/v1/mcp` on local entry points only, and `Oh My Pi` bridges them as native tools via `/v1/mcp` (returned according to access key permissions; up to 9 tools with full permissions); the other 8 platforms connect via MCP directly. See each plugin's README for platform-specific setup and behavior.
 
 <details>
 <summary>Per-platform installation steps</summary>
@@ -67,6 +68,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 - **Antigravity**: `kioku login agy` → `git clone https://github.com/lonelyman0108/kioku-plugins` → `mkdir -p ~/.gemini/config/plugins && cp -r kioku-plugins/plugins/agy ~/.gemini/config/plugins/kioku` → start a new session.
 - **OpenCode**: `kioku login opencode` → open `opencode` and verify `@kioku-memory/plugin-opencode` is listed in `plugin` inside `~/.config/opencode/opencode.json`.
 - **pi**: `kioku login pi` → `pi install git:github.com/lonelyman0108/kioku-plugins`.
+- **Oh My Pi**: `kioku connect omp` (authorizes via browser, writes `~/.config/kioku/omp.json`, and installs the managed extension into `$(omp config path)/extensions/kioku`) → start a new session.
 - **Hermes**: `kioku login hermes` → `hermes plugins install lonelyman0108/kioku-plugins/plugins/hermes --enable`.
 - **OpenClaw**: `kioku login openclaw` → `openclaw plugins install npm:@kioku-memory/openclaw` → restart the gateway.
 - **DeepSeek Harness**: `kioku login dsh` → `dsh plugin --profile <profile> add github:lonelyman0108/kioku-plugins` → restart `dsh`.
