@@ -22,6 +22,7 @@ import {
   pruneT3AgyPluginLinks,
   syncT3AgyPluginLinks,
 } from '../agy.ts'
+import { upgradeCommand } from '../commands/manage.ts'
 import { detectPlatformPresence } from '../detection.ts'
 import { doctor } from '../doctor.ts'
 import { installPlugin, uninstallPlugin } from '../installer.ts'
@@ -535,7 +536,11 @@ describe('opencode / gemini / agy 接入与检查', () => {
         KIOKU_CONFIG_DIR: join(dir, 'kioku-t3'),
       }
 
-      // 1. 先按正常方式接入并安装 Antigravity 全局插件
+      // 未接入时 panel 不设置 t3PluginUnsynced，避免未连接状态下误报同步提示
+      const disconnectedPanel = await scanLocalPlatform('agy', { env: t3Env, cwd: dir, url: base })
+      expect(disconnectedPanel.row.t3PluginUnsynced).toBeUndefined()
+
+      // 先按正常方式接入并安装 Antigravity 全局插件
       let setupOut = ''
       expect(
         await setup(['agy', '--server-url', base], {
@@ -551,12 +556,13 @@ describe('opencode / gemini / agy 接入与检查', () => {
       expect(installed.status).toBe('installed')
       const globalPluginDir = join(home, '.gemini', 'config', 'plugins', 'kioku')
 
-      // 2. 随后用户新装 T3 Code 并生成隔离配置目录（另有本地真实插件、外部软链与整目录软链作为保护对照）
+      // 随后用户新装 T3 Code 并生成隔离配置目录（含本地真实插件、外部软链、整目录软链与非目录占位文件作为保护对照）
       const profilesRoot = join(home, '.t3', 'userdata', 'providers', 'antigravity')
       const pNormal = join(profilesRoot, 'profile-normal')
       const pLocal = join(profilesRoot, 'profile-local')
       const pForeign = join(profilesRoot, 'profile-foreign')
       const pWhole = join(profilesRoot, 'profile-whole')
+      const pFilePlugins = join(profilesRoot, 'profile-file-plugins')
       const foreignTarget = join(dir, 'custom-dev-kioku')
       mkdirSync(join(pNormal, 'config', 'plugins', 'other-plugin'), { recursive: true })
       mkdirSync(join(pLocal, 'config', 'plugins', 'kioku'), { recursive: true })
@@ -570,11 +576,49 @@ describe('opencode / gemini / agy 接入与检查', () => {
         join(pWhole, 'config', 'plugins'),
         'dir',
       )
+      mkdirSync(join(pFilePlugins, 'config'), { recursive: true })
+      writeFileSync(join(pFilePlugins, 'config', 'plugins'), 'not-a-dir')
 
-      // panel 仅在 Antigravity 行标出 1 个未同步目录，不新增平台
+      // panel 在 Antigravity 行独立标出 t3PluginUnsynced，不与 hasConfigDrift 混用
       const beforePanel = await scanLocalPlatform('agy', { env: t3Env, cwd: dir, url: base })
       expect(beforePanel.row.t3PluginUnsynced).toBe(1)
-      expect(beforePanel.row.hasConfigDrift).toBe(true)
+      expect(beforePanel.row.hasConfigDrift).toBeUndefined()
+
+      // upgrade --check --json 透出 t3PluginUnsynced，文本输出明确标注 T3 Code 待同步
+      let checkJson = ''
+      expect(
+        await upgradeCommand(['--check', '--json', 'agy'], {
+          env: t3Env,
+          cwd: dir,
+          out: { write: (c) => (checkJson += String(c)) },
+          checkUpdatesFn: async () => ({
+            ok: true,
+            source: 'cache',
+            registry: 'https://registry.npmjs.org',
+            checkedAt: new Date().toISOString(),
+            latest: null,
+            edge: null,
+          }),
+        }),
+      ).toBe(0)
+      const checkPayload = JSON.parse(checkJson)
+      expect(checkPayload.platforms[0].t3PluginUnsynced).toBe(1)
+
+      let checkText = ''
+      await upgradeCommand(['--check', 'agy'], {
+        env: t3Env,
+        cwd: dir,
+        out: { write: (c) => (checkText += String(c)) },
+        checkUpdatesFn: async () => ({
+          ok: true,
+          source: 'cache',
+          registry: 'https://registry.npmjs.org',
+          checkedAt: new Date().toISOString(),
+          latest: null,
+          edge: null,
+        }),
+      })
+      expect(checkText).toContain('1 个 T3 Code 配置目录尚未同步插件')
 
       // doctor 发出待同步提醒
       let warnDoc = ''
@@ -595,26 +639,25 @@ describe('opencode / gemini / agy 接入与检查', () => {
       expect(dryOut).toContain('将同步 kioku 插件链接到 1 个 T3 Code')
       expect(existsSync(join(pNormal, 'config', 'plugins', 'kioku'))).toBe(false)
 
-      // 3. 重新运行 setup 幂等补齐单插件软链（不破坏同目录 other-plugin）
-      let syncOut = ''
+      // 通过 upgrade agy 同步时明确输出 T3 同步反馈（setup 阶段跳过重复链接，由 installPlugin 统一回显）
+      let upgradeOut = ''
       expect(
-        await setup(['agy', '--server-url', base], {
+        await upgradeCommand(['agy'], {
           env: t3Env,
           cwd: dir,
-          out: { write: (c) => (syncOut += c) },
-          readKey: async () => KEY,
-          login: null,
+          out: { write: (c) => (upgradeOut += String(c)) },
         }),
       ).toBe(0)
-      expect(syncOut).toContain('已同步 kioku 插件链接到 1 个 T3 Code')
+      expect(upgradeOut).toContain('已同步 1 个 T3 Code 配置目录')
       const normalPluginsDir = join(pNormal, 'config', 'plugins')
       const normalLink = join(normalPluginsDir, 'kioku')
       expect(lstatSync(normalPluginsDir).isSymbolicLink()).toBe(false)
       expect(lstatSync(normalLink).isSymbolicLink()).toBe(true)
       expect(readlinkSync(normalLink)).toBe(globalPluginDir)
       expect(existsSync(join(normalPluginsDir, 'other-plugin'))).toBe(true)
+      expect(readFileSync(join(pFilePlugins, 'config', 'plugins'), 'utf8')).toBe('not-a-dir')
 
-      // 4. 同步后（以及上游已自动创建同构软链后）panel 与 doctor 均静默健康
+      // 同步后（以及上游已自动创建同构软链后）panel 与 doctor 均静默健康
       const afterPanel = await scanLocalPlatform('agy', { env: t3Env, cwd: dir, url: base })
       expect(afterPanel.row.t3PluginUnsynced).toBeUndefined()
       expect(afterPanel.row.hasConfigDrift).toBeUndefined()
@@ -625,7 +668,13 @@ describe('opencode / gemini / agy 接入与检查', () => {
       expect(okDoc).not.toContain('尚未同步')
 
       const states = await inspectT3AgyProfiles(t3Env)
-      expect(states.map((s) => s.status).sort()).toEqual(['foreign', 'linked', 'linked', 'local'])
+      expect(states.map((s) => s.status).sort()).toEqual([
+        'foreign',
+        'linked',
+        'linked',
+        'local',
+        'local',
+      ])
 
       // 再次运行 setup 与 installPlugin 均为无变化幂等
       let againOut = ''
@@ -640,7 +689,7 @@ describe('opencode / gemini / agy 接入与检查', () => {
       const installAgain = await installPlugin('agy', { env: t3Env, cwd: dir })
       expect(installAgain.status).toBe('already')
 
-      // 5. 卸载全局托管插件时仅清理指向全局插件的单插件软链，保留本地真实目录、外部软链与整目录软链
+      // 卸载全局托管插件时仅清理指向全局插件的单插件软链，保留本地真实目录、外部软链与整目录软链
       const removed = await uninstallPlugin('agy', { env: t3Env, cwd: dir })
       expect(removed.status).toBe('uninstalled')
       expect(existsSync(globalPluginDir)).toBe(false)
@@ -653,7 +702,20 @@ describe('opencode / gemini / agy 接入与检查', () => {
       expect(readlinkSync(join(pForeign, 'config', 'plugins', 'kioku'))).toBe(foreignTarget)
       expect(lstatSync(join(pWhole, 'config', 'plugins')).isSymbolicLink()).toBe(true)
 
-      // 再次清理返回 0
+      // 即使存在工作区 .agents/plugins/kioku，全局目录缺失时的悬空 T3 软链仍会被 uninstallPlugin 清理
+      symlinkSync(globalPluginDir, normalLink, 'dir')
+      const wsDir = join(dir, 'ws-with-agy')
+      mkdirSync(join(wsDir, '.agents', 'plugins', 'kioku'), { recursive: true })
+      const wsUninstall = await uninstallPlugin('agy', { env: t3Env, cwd: wsDir })
+      expect(wsUninstall.status).toBe('manual')
+      expect(lstatSync(normalPluginsDir).isDirectory()).toBe(true)
+      expect(existsSync(normalLink)).toBe(false)
+
+      // 仅残留悬空 T3 软链时，uninstallPlugin 清理并返回 uninstalled
+      symlinkSync(globalPluginDir, normalLink, 'dir')
+      const danglingOnly = await uninstallPlugin('agy', { env: t3Env, cwd: dir })
+      expect(danglingOnly.status).toBe('uninstalled')
+      expect(danglingOnly.message).toContain('1 个 T3 Code')
       expect(await pruneT3AgyPluginLinks({ env: t3Env })).toBe(0)
     },
   )

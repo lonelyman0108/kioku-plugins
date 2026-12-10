@@ -98,6 +98,7 @@ export interface SetupIo {
   plain?: (value: unknown) => string
   login?: ((opts: { url: string; id: string }) => Promise<string>) | null
   hints?: boolean
+  skipPluginLinkSync?: boolean
   beforeLogin?: () => Promise<void>
   readSaved?: () => Promise<SavedProfile | null>
 }

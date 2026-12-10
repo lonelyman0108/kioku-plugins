@@ -860,7 +860,9 @@ async function perform(ctx: WizardContext, choice: string, state: PanelState): P
   if (choice === 'upgrade') {
     const targets = state.platforms
       .filter(
-        (r) => r.pluginUpdate?.status === 'outdated' || (r.connection === 'ok' && r.hasConfigDrift),
+        (r) =>
+          r.pluginUpdate?.status === 'outdated' ||
+          (r.connection === 'ok' && (r.hasConfigDrift || Boolean(r.t3PluginUnsynced))),
       )
       .map((r) => r.id)
     if (!targets.length) return

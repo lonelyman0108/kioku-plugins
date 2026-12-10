@@ -82,6 +82,7 @@ export async function setup(
     readKey = readSecret,
     skipConflicts = false,
     hints,
+    skipPluginLinkSync,
     // 在终端里运行、没给访问密钥时可以改用浏览器授权；不在终端里（管道、agent 的命令）时没有；传 null 是明说不要
     login,
   }: {
@@ -92,6 +93,7 @@ export async function setup(
     readKey?: (opts: { env: Env; canLogin?: boolean; hasSaved?: boolean }) => Promise<string>
     skipConflicts?: boolean
     hints?: boolean
+    skipPluginLinkSync?: boolean
     login?: ((opts: { url: string; id: string }) => Promise<string>) | null
   } = {},
 ): Promise<number> {
@@ -124,6 +126,7 @@ export async function setup(
     plain,
     login: resolvedLogin,
     ...(hints !== undefined ? { hints } : {}),
+    ...(skipPluginLinkSync !== undefined ? { skipPluginLinkSync } : {}),
   })
   if (code === 0 && !dryRun && !undo) {
     const saved = await Promise.resolve(platform.readConfig?.(env)).catch(() => null)

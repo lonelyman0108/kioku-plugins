@@ -985,25 +985,28 @@ export async function uninstallPlugin(
     if (await removeManagedAgyPlugin({ env })) {
       return { id, status: 'uninstalled', message: tr('commands.uninstall.agyRemoved') }
     }
-    const candidates = [
-      join(agyHome(env), 'plugins', 'kioku'),
-      join(cwd, '.agents', 'plugins', 'kioku'),
-    ]
-    for (const dir of candidates) {
-      if (await lstat(dir).catch(() => null)) {
-        return {
-          id,
-          status: 'manual',
-          message: tr('commands.uninstall.agyManualDir', { dir: plain(dir) }),
-          after: guide.after,
-        }
+    const globalDir = join(agyHome(env), 'plugins', 'kioku')
+    if (await lstat(globalDir).catch(() => null)) {
+      return {
+        id,
+        status: 'manual',
+        message: tr('commands.uninstall.agyManualDir', { dir: plain(globalDir) }),
+        after: guide.after,
+      }
+    }
+    const prunedT3 = await pruneT3AgyPluginLinks({ env }).catch(() => 0)
+    const workspaceDir = join(cwd, '.agents', 'plugins', 'kioku')
+    if (await lstat(workspaceDir).catch(() => null)) {
+      return {
+        id,
+        status: 'manual',
+        message: tr('commands.uninstall.agyManualDir', { dir: plain(workspaceDir) }),
+        after: guide.after,
       }
     }
     if (await clearAgyPluginConfig(env).catch(() => false)) {
-      await pruneT3AgyPluginLinks({ env }).catch(() => 0)
       return { id, status: 'uninstalled', message: tr('commands.uninstall.agyConfigCleared') }
     }
-    const prunedT3 = await pruneT3AgyPluginLinks({ env }).catch(() => 0)
     if (prunedT3 > 0) {
       return {
         id,

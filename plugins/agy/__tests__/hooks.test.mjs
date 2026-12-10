@@ -767,6 +767,43 @@ describe('Antigravity Kioku 钩子', () => {
       ),
     ).toBe('')
 
+    // 锚定边界：普通提问引用同名标签、以 </runtime_info> 结尾或外层无 <t3_code_instructions> 的续轮均不误伤
+    const quotedTags =
+      '请检查 forward.mjs 里 <t3_code_instructions>rules</t3_code_instructions> 和 <user_request>示例</user_request> 的逻辑'
+    expect(extractUserPrompt(quotedTags)).toBe(quotedTags)
+    expect(extractUserPrompt('请解释 <runtime_info>foo</runtime_info>')).toBe(
+      '请解释 <runtime_info>foo</runtime_info>',
+    )
+    expect(
+      extractUserPrompt(
+        '<user_request>\n请解释 <t3_code_instructions>abc</t3_code_instructions>\n</user_request><runtime_info>info</runtime_info>',
+      ),
+    ).toBe('请解释 <t3_code_instructions>abc</t3_code_instructions>')
+
+    // 大写外层 <USER_REQUEST> + 尾部附加元信息块线性剥离
+    const outerEnvelope = [
+      '<USER_REQUEST>',
+      '<t3_code_instructions>',
+      'rules',
+      '</t3_code_instructions>',
+      '',
+      '<user_request>',
+      '外层包装真实问题',
+      '</user_request><runtime_info>info</runtime_info>',
+      '</USER_REQUEST>',
+      '<ADDITIONAL_METADATA>time</ADDITIONAL_METADATA>',
+      '<USER_SETTINGS_CHANGE>model</USER_SETTINGS_CHANGE>',
+    ].join('\n')
+    expect(extractUserPrompt(outerEnvelope)).toBe('外层包装真实问题')
+
+    // CRLF 交接格式与空 User message：不泄漏历史交接全文
+    const crlfHandoff =
+      '<t3_code_instructions>rules</t3_code_instructions>\r\n<user_request>\r\nContext handoff (full):\r\nold\r\nUser message:\r\nCRLF 后续问题\r\n</user_request><runtime_info>info</runtime_info>'
+    expect(extractUserPrompt(crlfHandoff)).toBe('CRLF 后续问题')
+    const emptyHandoff =
+      '<t3_code_instructions>rules</t3_code_instructions>\n<user_request>\nContext handoff (full):\nold\nUser message:\n\n</user_request>'
+    expect(extractUserPrompt(emptyHandoff)).toBe('')
+
     const transcript = join(dir, 'transcript-t3.jsonl')
     writeFileSync(
       transcript,
@@ -793,6 +830,38 @@ describe('Antigravity Kioku 钩子', () => {
       JSON.stringify({
         conversationId: 'conv-t3',
         lastUserInput: wrapped,
+        transcriptPath: transcript,
+      }),
+      env,
+    )
+
+    // 下一轮为仅带模板壳的空请求时，turn.end 不得回落复用上一轮的 prev.prompt
+    const emptyTurnInput =
+      '<t3_code_instructions>rules</t3_code_instructions>\n<user_request>\n  \n</user_request><runtime_info>info</runtime_info>'
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: wrapped }),
+        JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: '已核对解析逻辑。' }),
+        JSON.stringify({ step_index: 3, type: 'USER_INPUT', content: emptyTurnInput }),
+        JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', content: '收到图片。' }),
+      ].join('\n') + '\n',
+    )
+    const emptyRecall = await forwardAgyEvent(
+      'prompt.submit',
+      JSON.stringify({
+        conversationId: 'conv-t3',
+        lastUserInput: emptyTurnInput,
+        transcriptPath: transcript,
+      }),
+      env,
+    )
+    expect(emptyRecall).toEqual({})
+    await forwardAgyEvent(
+      'turn.end',
+      JSON.stringify({
+        conversationId: 'conv-t3',
+        lastUserInput: emptyTurnInput,
         transcriptPath: transcript,
       }),
       env,

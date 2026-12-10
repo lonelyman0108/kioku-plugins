@@ -417,7 +417,8 @@ function isRowBatchUpgradable(row: PlatformRow): boolean {
   return Boolean(
     row.pluginUpdate?.status === 'outdated' ||
     row.plugin === true ||
-    (row.connection === 'ok' && (row.plugin === false || row.hasConfigDrift)),
+    (row.connection === 'ok' &&
+      (row.plugin === false || row.hasConfigDrift || Boolean(row.t3PluginUnsynced))),
   )
 }
 
@@ -652,6 +653,7 @@ function rowBadge(
         row.plugin === false ||
         row.memory === 'on' ||
         row.hasConfigDrift ||
+        Boolean(row.t3PluginUnsynced) ||
         runtimeMismatch)) ||
     hasWarningRealConflict(row) ||
     row.connection === 'unknown'
@@ -1235,11 +1237,25 @@ function buildDetailBody(
   )
 
   if (row.hasConfigDrift) {
-    const driftText = row.t3PluginUnsynced
-      ? tr('tui.detail.t3PluginUnsyncedDesc', { count: row.t3PluginUnsynced })
-      : tr('tui.detail.configDriftDesc')
     out.push(
-      ...kvLines(tr('tui.detail.labelConfigState'), theme.warn(driftText), width, theme, locale),
+      ...kvLines(
+        tr('tui.detail.labelConfigState'),
+        theme.warn(tr('tui.detail.configDriftDesc')),
+        width,
+        theme,
+        locale,
+      ),
+    )
+  }
+  if (row.t3PluginUnsynced && row.connection === 'ok' && !row.otherServer) {
+    out.push(
+      ...kvLines(
+        tr('tui.detail.labelConfigState'),
+        theme.warn(tr('tui.detail.t3PluginUnsyncedDesc', { count: row.t3PluginUnsynced })),
+        width,
+        theme,
+        locale,
+      ),
     )
   }
 
@@ -1377,11 +1393,9 @@ function buildDetailBody(
     } else if (row.plugin === false) {
       pushWrapped(tr('tui.guidance.pluginMissing'))
     } else if (row.hasConfigDrift) {
-      pushWrapped(
-        row.t3PluginUnsynced
-          ? tr('tui.guidance.t3PluginUnsynced', { count: row.t3PluginUnsynced })
-          : tr('tui.guidance.configDrift'),
-      )
+      pushWrapped(tr('tui.guidance.configDrift'))
+    } else if (row.t3PluginUnsynced) {
+      pushWrapped(tr('tui.guidance.t3PluginUnsynced', { count: row.t3PluginUnsynced }))
     } else {
       pushWrapped(tr('tui.guidance.healthy'))
     }
@@ -3561,6 +3575,7 @@ export async function runTui({
             login: null,
             skipConflicts: true,
             hints: false,
+            skipPluginLinkSync: true,
           })
           if (syncCode === 0) {
             lines.push(`✓ ${tr()('tui.upgrade.configSynced')}`)
@@ -3821,7 +3836,11 @@ export async function runTui({
           label: tr()('tui.menu.installPlugin'),
           shortcut: 'p',
         })
-      } else if (row.connection === 'ok' && !row.otherServer && row.hasConfigDrift) {
+      } else if (
+        row.connection === 'ok' &&
+        !row.otherServer &&
+        (row.hasConfigDrift || row.t3PluginUnsynced)
+      ) {
         entries.push({
           kind: 'item',
           value: 'upgrade',
@@ -4176,7 +4195,7 @@ export async function runTui({
         await actionPluginInternal(row)
         return
       }
-      if (row.hasConfigDrift) {
+      if (row.hasConfigDrift || row.t3PluginUnsynced) {
         await actionUpgradeIds([row.id], { syncConfig: true, confirmAlways: true })
         return
       }

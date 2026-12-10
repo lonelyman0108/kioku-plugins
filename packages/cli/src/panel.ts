@@ -563,7 +563,7 @@ export async function scanLocalPlatform(
     readPlatformSetupState(id, env).catch(() => ({ files: {}, values: {} })),
     detectManagedBundleFootprint(id, env).catch(() => false),
     detectLocalConfigDrift(id, config, env).catch(() => false),
-    id === 'agy' ? countUnsyncedT3AgyProfiles(env).catch(() => 0) : Promise.resolve(0),
+    id === 'agy' && config ? countUnsyncedT3AgyProfiles(env).catch(() => 0) : Promise.resolve(0),
   ])
 
   row.plugin = status.plugin
@@ -598,12 +598,7 @@ export async function scanLocalPlatform(
   if (t3PluginUnsynced > 0) {
     row.t3PluginUnsynced = t3PluginUnsynced
   }
-  if (
-    localDrift ||
-    t3PluginUnsynced > 0 ||
-    row.otherServer ||
-    Boolean(row.legacyPlugin?.staleToolCache)
-  ) {
+  if (localDrift || row.otherServer || Boolean(row.legacyPlugin?.staleToolCache)) {
     row.hasConfigDrift = true
   }
   const withUpdate = applyUpdateCacheToRow(row, null)
@@ -1030,7 +1025,8 @@ export function actionsFor(state: PanelState, locale: Locale = getLocale()): Pan
   }
   const upgradable = state.platforms.filter(
     (row) =>
-      row.pluginUpdate?.status === 'outdated' || (row.connection === 'ok' && row.hasConfigDrift),
+      row.pluginUpdate?.status === 'outdated' ||
+      (row.connection === 'ok' && (row.hasConfigDrift || Boolean(row.t3PluginUnsynced))),
   )
   if (upgradable.length) {
     actions.push({

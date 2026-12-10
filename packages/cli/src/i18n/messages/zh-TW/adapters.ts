@@ -52,7 +52,7 @@ export const adapterMessages = {
   'adapters.agy.inspect.t3SyncMissing':
     '偵測到 {count} 個 T3 Code 的 Antigravity 設定目錄尚未同步 kioku 外掛：執行 kioku setup agy 或 kioku upgrade agy',
   'adapters.agy.inspect.t3SyncWinNote':
-    '偵測到 {count} 個 T3 Code 的 Antigravity 隔離設定目錄；Windows 上 Antigravity 會忽略目錄聯接，外掛需等待 T3 Code 上游支援或手動同步',
+    '偵測到 {count} 個 T3 Code 的 Antigravity 隔離設定目錄；Windows 上 Antigravity 會忽略目錄連接，外掛需等待 T3 Code 上游支援或手動同步',
   'adapters.agy.inspect.noBuiltinMemory': 'Antigravity 沒有內建的長期記憶需要停用',
 
   'adapters.claude.memoryName': '自動記憶（auto memory）',

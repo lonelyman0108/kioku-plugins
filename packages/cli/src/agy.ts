@@ -79,6 +79,21 @@ function pathMatches(a: string, b: string, platform: NodeJS.Platform): boolean {
     : ra === rb
 }
 
+// 沿父目录向上寻找最近存在的祖先并做 realpath 规整，兼顾目标或父目录已被删除的悬空软链
+async function resolveCanonicalPath(targetPath: string): Promise<string> {
+  const abs = resolve(targetPath)
+  const missing: string[] = []
+  let cur = abs
+  while (true) {
+    const real = await realpath(cur).catch(() => null)
+    if (real) return missing.length ? join(real, ...missing.reverse()) : real
+    const parent = dirname(cur)
+    if (parent === cur) return abs
+    missing.push(basename(cur))
+    cur = parent
+  }
+}
+
 async function symlinkPointsTo(
   linkPath: string,
   expectedTarget: string,
@@ -89,31 +104,11 @@ async function symlinkPointsTo(
   const resolvedTarget = resolve(dirname(linkPath), rawTarget)
   if (pathMatches(resolvedTarget, expectedTarget, platform)) return true
 
-  const [realLink, realExpected] = await Promise.all([
-    realpath(linkPath).catch(() => null),
-    realpath(expectedTarget).catch(() => null),
+  const [canonicalLink, canonicalExpected] = await Promise.all([
+    resolveCanonicalPath(resolvedTarget),
+    resolveCanonicalPath(expectedTarget),
   ])
-  if (realLink && realExpected && pathMatches(realLink, realExpected, platform)) {
-    return true
-  }
-
-  // 目标目录刚被移除时 realpath 会失败，回退比较父目录真实路径与目录名，确保悬空软链也能准确识别
-  const [realLinkParent, realExpectedParent] = await Promise.all([
-    realpath(dirname(resolvedTarget)).catch(() => null),
-    realpath(dirname(expectedTarget)).catch(() => null),
-  ])
-  if (
-    realLinkParent &&
-    realExpectedParent &&
-    pathMatches(
-      join(realLinkParent, basename(resolvedTarget)),
-      join(realExpectedParent, basename(expectedTarget)),
-      platform,
-    )
-  ) {
-    return true
-  }
-  return false
+  return pathMatches(canonicalLink, canonicalExpected, platform)
 }
 
 export async function t3AgyProfileDirs(env: Env): Promise<string[]> {
@@ -127,8 +122,8 @@ export async function t3AgyProfileDirs(env: Env): Promise<string[]> {
     const dir = join(root, name)
     const st = await lstat(dir).catch(() => null)
     if (!st?.isDirectory()) continue
-    const hasConfig = (await stat(join(dir, 'config')).catch(() => null))?.isDirectory()
-    const hasAcp = (await stat(join(dir, 'antigravity-acp')).catch(() => null))?.isDirectory()
+    const hasConfig = (await lstat(join(dir, 'config')).catch(() => null))?.isDirectory()
+    const hasAcp = (await lstat(join(dir, 'antigravity-acp')).catch(() => null))?.isDirectory()
     if (hasConfig || hasAcp) dirs.push(dir)
   }
   return dirs
@@ -150,12 +145,24 @@ export async function inspectT3AgyProfiles(
   const states: T3AgyProfileState[] = []
 
   for (const profileDir of profiles) {
-    const pluginsDir = join(profileDir, 'config', 'plugins')
+    const configDir = join(profileDir, 'config')
+    const pluginsDir = join(configDir, 'plugins')
     const linkPath = join(pluginsDir, 'kioku')
+
+    const configStat = await lstat(configDir).catch(() => null)
+    if (configStat && !configStat.isDirectory()) {
+      states.push({ profileDir, linkPath, status: 'foreign' })
+      continue
+    }
+
     const pluginsDirStat = await lstat(pluginsDir).catch(() => null)
     if (pluginsDirStat?.isSymbolicLink()) {
       const wholeLinked = await symlinkPointsTo(pluginsDir, globalPluginsDir, platform)
       states.push({ profileDir, linkPath, status: wholeLinked ? 'linked' : 'foreign' })
+      continue
+    }
+    if (pluginsDirStat && !pluginsDirStat.isDirectory()) {
+      states.push({ profileDir, linkPath, status: 'local' })
       continue
     }
 
@@ -235,8 +242,8 @@ export async function syncT3AgyPluginLinks({
       result.wouldLink++
       continue
     }
-    await mkdir(dirname(state.linkPath), { recursive: true })
     try {
+      await mkdir(dirname(state.linkPath), { recursive: true })
       await symlink(target, state.linkPath, 'dir')
       result.linked++
     } catch (err) {
@@ -264,9 +271,13 @@ export async function pruneT3AgyPluginLinks({
   let removed = 0
 
   for (const profileDir of profiles) {
-    const pluginsDir = join(profileDir, 'config', 'plugins')
+    const configDir = join(profileDir, 'config')
+    const configStat = await lstat(configDir).catch(() => null)
+    if (!configStat?.isDirectory()) continue
+
+    const pluginsDir = join(configDir, 'plugins')
     const pluginsDirStat = await lstat(pluginsDir).catch(() => null)
-    if (!pluginsDirStat || pluginsDirStat.isSymbolicLink()) continue
+    if (!pluginsDirStat || !pluginsDirStat.isDirectory()) continue
 
     const linkPath = join(pluginsDir, 'kioku')
     const linkStat = await lstat(linkPath).catch(() => null)
@@ -541,9 +552,11 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
   else out.write(`${t('adapters.agy.configureMcp', { file })}\n`)
 
   if (options.dryRun) {
-    const t3Plan = await syncT3AgyPluginLinks({ env, dryRun: true }).catch(() => null)
-    if (t3Plan && t3Plan.wouldLink > 0) {
-      out.write(`${t('adapters.agy.t3SyncPlan', { count: t3Plan.wouldLink })}\n`)
+    if (!io.skipPluginLinkSync) {
+      const t3Plan = await syncT3AgyPluginLinks({ env, dryRun: true }).catch(() => null)
+      if (t3Plan && t3Plan.wouldLink > 0) {
+        out.write(`${t('adapters.agy.t3SyncPlan', { count: t3Plan.wouldLink })}\n`)
+      }
     }
     out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
@@ -557,9 +570,11 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
     await recordSetupFile('agy', file, text !== null, env).catch(() => {})
     if (backedUp) out.write(`${t('adapters.common.backupCreated', { file })}\n`)
   }
-  const t3Sync = await syncT3AgyPluginLinks({ env }).catch(() => null)
-  if (t3Sync && t3Sync.linked > 0) {
-    out.write(`${t('adapters.agy.t3Synced', { count: t3Sync.linked })}\n`)
+  if (!io.skipPluginLinkSync) {
+    const t3Sync = await syncT3AgyPluginLinks({ env }).catch(() => null)
+    if (t3Sync && t3Sync.linked > 0) {
+      out.write(`${t('adapters.agy.t3Synced', { count: t3Sync.linked })}\n`)
+    }
   }
   out.write(`${t('adapters.agy.setupDone')}\n`)
   if (!(await pluginInstalled(env, cwd)) && io.hints !== false) {

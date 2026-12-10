@@ -190,6 +190,7 @@ export const commandMessages = {
   'commands.upgrade.itemUnknown': '版本未知',
   'commands.upgrade.itemLegacy': '检测到旧版插件或缓存',
   'commands.upgrade.itemDrift': '托管配置待同步',
+  'commands.upgrade.itemT3Sync': '{count} 个 T3 Code 配置目录尚未同步插件',
   'commands.upgrade.allUpToDate': 'CLI 与已检出插件均为最新版本',
   'commands.upgrade.dryRunSyncConfig': '同步托管配置',
   'commands.upgrade.dryRunRemoveLegacy': '移除旧版插件来源',

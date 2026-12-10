@@ -46,61 +46,98 @@ const USER_REQUEST_START = '<user_request>'
 const USER_REQUEST_END = '</user_request>'
 const RUNTIME_INFO_START = '<runtime_info>'
 const RUNTIME_INFO_END = '</runtime_info>'
+const OUTER_USER_REQUEST_START = '<USER_REQUEST>'
+const OUTER_USER_REQUEST_END = '</USER_REQUEST>'
+const OUTER_TRAILING_TAGS = [
+  ['<ADDITIONAL_METADATA>', '</ADDITIONAL_METADATA>'],
+  ['<USER_SETTINGS_CHANGE>', '</USER_SETTINGS_CHANGE>'],
+]
 const CONTEXT_HANDOFF_PREFIX = 'Context handoff ('
-const HANDOFF_USER_MESSAGE_MARKER = '\nUser message:\n'
+const HANDOFF_USER_MESSAGE_RE = /\r?\nUser message:[ \t]*(?:\r?\n|$)/g
 
-// 解包 T3 Code 等外层客户端附带的指令模板与运行信息，保留真实用户输入用于召回与摘要采集
+function stripTrailingBlock(text, openTag, closeTag) {
+  if (!text.endsWith(closeTag)) return null
+  const start = text.lastIndexOf(openTag)
+  if (start === -1) return null
+  return text.slice(0, start).trimEnd()
+}
+
+function peelOuterAntigravityEnvelope(text) {
+  if (!text.startsWith(OUTER_USER_REQUEST_START)) return text
+  let cur = text
+  while (true) {
+    let stripped = null
+    for (const [openTag, closeTag] of OUTER_TRAILING_TAGS) {
+      stripped = stripTrailingBlock(cur, openTag, closeTag)
+      if (stripped !== null) break
+    }
+    if (stripped === null) break
+    cur = stripped
+  }
+  if (
+    !cur.endsWith(OUTER_USER_REQUEST_END) ||
+    cur.length < OUTER_USER_REQUEST_START.length + OUTER_USER_REQUEST_END.length
+  ) {
+    return text
+  }
+  return cur.slice(OUTER_USER_REQUEST_START.length, -OUTER_USER_REQUEST_END.length).trim()
+}
+
+function unwrapContextHandoff(text) {
+  if (!text.startsWith(CONTEXT_HANDOFF_PREFIX)) return text
+  let lastEnd = -1
+  for (const match of text.matchAll(HANDOFF_USER_MESSAGE_RE)) {
+    if (match.index !== undefined) lastEnd = match.index + match[0].length
+  }
+  if (lastEnd === -1) return text
+  return text.slice(lastEnd).trim()
+}
+
+// 解包 T3 Code 外层指令模板与运行信息；仅在起始与结尾边界匹配，避免误伤普通提问中引用的同名标签
 export function extractUserPrompt(raw) {
   if (typeof raw !== 'string') return ''
   const trimmed = raw.trim()
   if (!trimmed) return ''
 
+  const inner = peelOuterAntigravityEnvelope(trimmed)
   let text = trimmed
-  const instStart = text.indexOf(T3_INSTRUCTIONS_START)
-  if (instStart !== -1) {
-    const instEnd = text.indexOf(T3_INSTRUCTIONS_END, instStart + T3_INSTRUCTIONS_START.length)
+  let unwrappedT3 = false
+
+  if (inner.startsWith(T3_INSTRUCTIONS_START)) {
+    const instEnd = inner.indexOf(T3_INSTRUCTIONS_END, T3_INSTRUCTIONS_START.length)
     if (instEnd !== -1) {
-      const afterInst = text.slice(instEnd + T3_INSTRUCTIONS_END.length)
-      const reqStart = afterInst.indexOf(USER_REQUEST_START)
-      const reqEnd = afterInst.lastIndexOf(USER_REQUEST_END)
-      if (reqStart !== -1 && reqEnd >= reqStart + USER_REQUEST_START.length) {
-        text = afterInst.slice(reqStart + USER_REQUEST_START.length, reqEnd).trim()
-      } else {
-        const prefix = text.slice(0, instStart)
-        text = `${prefix}\n${afterInst}`
-          .replace(/<runtime_info>[\s\S]*?<\/runtime_info>/g, '')
-          .replace(/^<USER_REQUEST>\s*/i, '')
-          .replace(
-            /\s*<\/USER_REQUEST>(?:\s*<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*<\/(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>)*\s*$/i,
-            '',
-          )
-          .trim()
-      }
-    }
-  } else if (text.endsWith(RUNTIME_INFO_END)) {
-    const riStart = text.lastIndexOf(RUNTIME_INFO_START)
-    if (riStart !== -1) {
-      let withoutInfo = text.slice(0, riStart).trim()
+      let after = peelOuterAntigravityEnvelope(
+        inner.slice(instEnd + T3_INSTRUCTIONS_END.length).trim(),
+      )
+      const withoutInfo = stripTrailingBlock(after, RUNTIME_INFO_START, RUNTIME_INFO_END)
+      if (withoutInfo !== null) after = withoutInfo.trim()
       if (
-        withoutInfo.startsWith(USER_REQUEST_START) &&
-        withoutInfo.endsWith(USER_REQUEST_END) &&
-        withoutInfo.length >= USER_REQUEST_START.length + USER_REQUEST_END.length
+        after.startsWith(USER_REQUEST_START) &&
+        after.endsWith(USER_REQUEST_END) &&
+        after.length >= USER_REQUEST_START.length + USER_REQUEST_END.length
       ) {
-        withoutInfo = withoutInfo.slice(USER_REQUEST_START.length, -USER_REQUEST_END.length).trim()
+        text = after.slice(USER_REQUEST_START.length, -USER_REQUEST_END.length).trim()
+      } else {
+        text = after
       }
-      text = withoutInfo
+      unwrappedT3 = true
+    }
+  } else if (inner.startsWith(USER_REQUEST_START) && inner.endsWith(RUNTIME_INFO_END)) {
+    const withoutInfo = stripTrailingBlock(inner, RUNTIME_INFO_START, RUNTIME_INFO_END)
+    if (withoutInfo !== null) {
+      const candidate = withoutInfo.trim()
+      if (
+        candidate.startsWith(USER_REQUEST_START) &&
+        candidate.endsWith(USER_REQUEST_END) &&
+        candidate.length >= USER_REQUEST_START.length + USER_REQUEST_END.length
+      ) {
+        text = candidate.slice(USER_REQUEST_START.length, -USER_REQUEST_END.length).trim()
+        unwrappedT3 = true
+      }
     }
   }
 
-  if (text.startsWith(CONTEXT_HANDOFF_PREFIX)) {
-    const markerIdx = text.lastIndexOf(HANDOFF_USER_MESSAGE_MARKER)
-    if (markerIdx !== -1) {
-      const msg = text.slice(markerIdx + HANDOFF_USER_MESSAGE_MARKER.length).trim()
-      if (msg) text = msg
-    }
-  }
-
-  return text
+  return unwrappedT3 ? unwrapContextHandoff(text) : text
 }
 
 function setupHint(locale) {
@@ -319,7 +356,8 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
     }
     if (!sessionId) return {}
     const prev = await readState(env, sessionId)
-    const user = extractUserPrompt(input.lastUserInput) || prev?.prompt || ''
+    const rawInput = typeof input.lastUserInput === 'string' ? input.lastUserInput.trim() : ''
+    const user = rawInput ? extractUserPrompt(rawInput) : (prev?.prompt ?? '')
     if (!user) return {}
     const { userStep, replyStep, reply } = await readTranscriptTail(input.transcriptPath)
     const trimmedReply = reply.trim()
