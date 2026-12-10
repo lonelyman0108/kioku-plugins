@@ -1,6 +1,6 @@
 {
   "name": "@kioku-memory/openclaw",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Kioku memory plugin for OpenClaw: boot context, per-turn recall, session summaries, and memory tools",
   "license": "Apache-2.0",
   "homepage": "https://github.com/lonelyman0108/kioku-plugins/tree/main/plugins/openclaw",
