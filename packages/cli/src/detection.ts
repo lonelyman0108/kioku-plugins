@@ -134,6 +134,18 @@ export function roamingAppDataOf(env: Env): string {
   return join(home, 'AppData', 'Roaming')
 }
 
+export function t3HomeOf(env: Env): string | null {
+  if (env.AGY_HOME) return null
+  const explicit = env.T3CODE_HOME?.trim()
+  const hostT3 = process.env.T3CODE_HOME?.trim()
+  const isolated = isIsolatedTestHome(env)
+  if (explicit && (!isolated || !hostT3 || !samePath(explicit, hostT3))) {
+    return explicit
+  }
+  if (!hasExplicitOrHostHome(env)) return null
+  return join(userHomeOf(env), '.t3')
+}
+
 function macAppDirs(env: Env): string[] {
   if (env.KIOKU_APP_DIRS !== undefined) {
     return env.KIOKU_APP_DIRS.split(delimiter)
@@ -754,6 +766,21 @@ async function hasPlatformConfigDir(id: string, env: Env): Promise<boolean> {
       const home = userHomeOf(env)
       for (const sub of ['antigravity', 'antigravity-ide', 'antigravity-cli']) {
         if (await isDir(join(home, '.gemini', sub))) return true
+      }
+    }
+    const t3Home = t3HomeOf(env)
+    if (t3Home) {
+      const root = join(t3Home, 'userdata', 'providers', 'antigravity')
+      const entries = await readdir(root).catch(() => [] as string[])
+      for (const name of entries) {
+        if (name.startsWith('.')) continue
+        const profileDir = join(root, name)
+        if (
+          (await isDir(join(profileDir, 'config'))) ||
+          (await isDir(join(profileDir, 'antigravity-acp')))
+        ) {
+          return true
+        }
       }
     }
     return false

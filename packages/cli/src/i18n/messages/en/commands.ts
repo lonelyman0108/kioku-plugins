@@ -877,6 +877,7 @@ and duplicate shadowing MCP entries. Only client-side configs are modified; serv
   'commands.uninstall.pluginAbsent': 'Kioku plugin is not installed for {name}',
   'commands.uninstall.agyRemoved': 'Removed managed Antigravity plugin directory',
   'commands.uninstall.agyConfigCleared': 'Cleared plugins.kioku entry in Antigravity config',
+  'commands.uninstall.agyT3LinksCleared': 'Removed {count} T3 Code Antigravity plugin link(s)',
   'commands.uninstall.agyManualDir':
     'Found unmanaged Antigravity plugin directory; left untouched: {dir}',
   'commands.uninstall.opencodeRemoved': 'Removed Kioku plugin from {count} OpenCode config file(s)',

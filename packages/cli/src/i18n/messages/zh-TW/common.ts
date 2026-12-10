@@ -468,6 +468,9 @@ Claude Code 不帶 --server-url 執行時僅停用自動記憶。
   'common.installer.bundleUpgraded': '已更新{label}至 {dir}',
   'common.installer.agyReenabled': '已重新啟用 Antigravity 外掛（已解除 config.json 中的停用狀態）',
   'common.installer.agyEnabledSuffix': '{message}（並已在 config.json 中啟用）',
+  'common.installer.agyT3Synced':
+    '已同步 kioku 外掛連結至 {count} 個 T3 Code 的 Antigravity 設定目錄',
+  'common.installer.agyT3SyncedSuffix': '{message}（並已同步 {count} 個 T3 Code 設定目錄）',
   'common.installer.unknownPlatform': '不認識的平台 {id}',
   'common.installer.alreadyInstalled': '{name} 外掛已安裝',
   'common.installer.opencodeUpgraded': '已更新 {count} 處 OpenCode 外掛設定為 {plugin}',

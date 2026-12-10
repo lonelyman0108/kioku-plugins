@@ -843,6 +843,7 @@ export const commandMessages = {
   'commands.uninstall.pluginAbsent': '{name} 未安装 Kioku 插件，无需卸载',
   'commands.uninstall.agyRemoved': '已移除托管安装的 Antigravity 插件目录',
   'commands.uninstall.agyConfigCleared': '已清理 Antigravity 配置中的 plugins.kioku 条目',
+  'commands.uninstall.agyT3LinksCleared': '已清理 {count} 个 T3 Code 的 Antigravity 插件链接',
   'commands.uninstall.agyManualDir': '检测到手动管理的 Antigravity 插件目录，未自动删除：{dir}',
   'commands.uninstall.opencodeRemoved': '已从 {count} 处 OpenCode 配置移除 Kioku 插件',
   'commands.uninstall.opencodeRemovedWithCache':

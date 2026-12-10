@@ -70,6 +70,7 @@ export const tuiMessages = {
   'tui.panel.detail.pendingUnknown': '（未遷移 無法判斷）',
   'tui.panel.detail.pendingCount': '（未遷移 {count} 條）',
   'tui.panel.detail.localMemory': '本機記憶 {count} 條{pending}',
+  'tui.panel.detail.t3PluginUnsynced': 'T3 Code 設定目錄尚未同步外掛（{count} 個）',
   'tui.panel.detail.legacySource': '舊外掛來源 {source}',
   'tui.panel.detail.outdatedPlugin': '外掛過舊 {info}',
   'tui.panel.detail.conflicts': '衝突 {tools}',
@@ -365,6 +366,8 @@ export const tuiMessages = {
   'tui.detail.labelMemory': '內建記憶',
   'tui.detail.labelConfigState': '設定狀態',
   'tui.detail.configDriftDesc': '! 託管設定與目前版本存在偏差（按 Enter 或 p 同步）',
+  'tui.detail.t3PluginUnsyncedDesc':
+    '! {count} 個 T3 Code 設定目錄尚未同步外掛（按 Enter 或 p 同步）',
   'tui.detail.labelLegacySource': '舊外掛來源',
   'tui.detail.labelLegacyPlugin': '舊版外掛',
   'tui.detail.labelLegacyCache': '工具快取',
@@ -405,6 +408,8 @@ export const tuiMessages = {
   'tui.guidance.outdated': '偵測到外掛有新版本：按 Enter 或 p 更新外掛並同步託管設定。',
   'tui.guidance.configDrift':
     '託管設定存在偏差：按 Enter 或 p 冪等同步託管設定並重新整理工具快取。',
+  'tui.guidance.t3PluginUnsynced':
+    '偵測到 {count} 個 T3 Code 的 Antigravity 設定目錄尚未同步 kioku 外掛：按 Enter 或 p 同步外掛連結（不重新授權）。',
   'tui.guidance.manualPluginOn':
     '已在 /plugin 中啟用外掛；可直接於 /plugin 填寫位址與存取金鑰，或按 Enter 透過瀏覽器授權寫入本機設定檔。',
   'tui.guidance.manualPluginOff':

@@ -40,6 +40,68 @@ const STATE_MAX_AGE = 24 * 60 * 60 * 1000
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
 const SKIP_STOP_REASONS = new Set(['ERROR', 'USER_CANCELED', 'TERMINAL_CUSTOM_HOOK'])
 const EMPTY_TRANSCRIPT = Object.freeze({ userStep: null, replyStep: null, reply: '' })
+const T3_INSTRUCTIONS_START = '<t3_code_instructions>'
+const T3_INSTRUCTIONS_END = '</t3_code_instructions>'
+const USER_REQUEST_START = '<user_request>'
+const USER_REQUEST_END = '</user_request>'
+const RUNTIME_INFO_START = '<runtime_info>'
+const RUNTIME_INFO_END = '</runtime_info>'
+const CONTEXT_HANDOFF_PREFIX = 'Context handoff ('
+const HANDOFF_USER_MESSAGE_MARKER = '\nUser message:\n'
+
+// 解包 T3 Code 等外层客户端附带的指令模板与运行信息，保留真实用户输入用于召回与摘要采集
+export function extractUserPrompt(raw) {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+
+  let text = trimmed
+  const instStart = text.indexOf(T3_INSTRUCTIONS_START)
+  if (instStart !== -1) {
+    const instEnd = text.indexOf(T3_INSTRUCTIONS_END, instStart + T3_INSTRUCTIONS_START.length)
+    if (instEnd !== -1) {
+      const afterInst = text.slice(instEnd + T3_INSTRUCTIONS_END.length)
+      const reqStart = afterInst.indexOf(USER_REQUEST_START)
+      const reqEnd = afterInst.lastIndexOf(USER_REQUEST_END)
+      if (reqStart !== -1 && reqEnd >= reqStart + USER_REQUEST_START.length) {
+        text = afterInst.slice(reqStart + USER_REQUEST_START.length, reqEnd).trim()
+      } else {
+        const prefix = text.slice(0, instStart)
+        text = `${prefix}\n${afterInst}`
+          .replace(/<runtime_info>[\s\S]*?<\/runtime_info>/g, '')
+          .replace(/^<USER_REQUEST>\s*/i, '')
+          .replace(
+            /\s*<\/USER_REQUEST>(?:\s*<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*<\/(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>)*\s*$/i,
+            '',
+          )
+          .trim()
+      }
+    }
+  } else if (text.endsWith(RUNTIME_INFO_END)) {
+    const riStart = text.lastIndexOf(RUNTIME_INFO_START)
+    if (riStart !== -1) {
+      let withoutInfo = text.slice(0, riStart).trim()
+      if (
+        withoutInfo.startsWith(USER_REQUEST_START) &&
+        withoutInfo.endsWith(USER_REQUEST_END) &&
+        withoutInfo.length >= USER_REQUEST_START.length + USER_REQUEST_END.length
+      ) {
+        withoutInfo = withoutInfo.slice(USER_REQUEST_START.length, -USER_REQUEST_END.length).trim()
+      }
+      text = withoutInfo
+    }
+  }
+
+  if (text.startsWith(CONTEXT_HANDOFF_PREFIX)) {
+    const markerIdx = text.lastIndexOf(HANDOFF_USER_MESSAGE_MARKER)
+    if (markerIdx !== -1) {
+      const msg = text.slice(markerIdx + HANDOFF_USER_MESSAGE_MARKER.length).trim()
+      if (msg) text = msg
+    }
+  }
+
+  return text
+}
 
 function setupHint(locale) {
   return tCore('plugin.setupHint', { platform: 'agy' }, locale)
@@ -230,7 +292,7 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
   }
 
   if (event === 'prompt.submit') {
-    const prompt = typeof input.lastUserInput === 'string' ? input.lastUserInput.trim() : ''
+    const prompt = extractUserPrompt(input.lastUserInput)
     if (!prompt) return {}
     const { userStep } = await readTranscriptTail(input.transcriptPath)
     const sig = turnSignature(prompt, userStep)
@@ -257,8 +319,7 @@ export async function forwardAgyEvent(event, rawStdin, env = process.env) {
     }
     if (!sessionId) return {}
     const prev = await readState(env, sessionId)
-    const user =
-      (typeof input.lastUserInput === 'string' && input.lastUserInput.trim()) || prev?.prompt || ''
+    const user = extractUserPrompt(input.lastUserInput) || prev?.prompt || ''
     if (!user) return {}
     const { userStep, replyStep, reply } = await readTranscriptTail(input.transcriptPath)
     const trimmedReply = reply.trim()

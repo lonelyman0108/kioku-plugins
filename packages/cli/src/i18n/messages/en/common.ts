@@ -488,6 +488,8 @@ Instruction files (AGENTS.md, CLAUDE.md) are not memories and are not imported.
   'common.installer.agyReenabled':
     'Re-enabled Antigravity plugin (cleared disabled state in config.json)',
   'common.installer.agyEnabledSuffix': '{message} (enabled in config.json)',
+  'common.installer.agyT3Synced': 'Linked kioku plugin into {count} T3 Code Antigravity profile(s)',
+  'common.installer.agyT3SyncedSuffix': '{message} (synced {count} T3 Code profile(s))',
   'common.installer.unknownPlatform': 'Unknown platform {id}',
   'common.installer.alreadyInstalled': '{name} plugin already installed',
   'common.installer.opencodeUpgraded': 'Updated {count} OpenCode plugin config(s) to {plugin}',

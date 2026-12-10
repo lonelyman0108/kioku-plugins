@@ -4,8 +4,8 @@
 // 并在 ~/.gemini/config/mcp_config.json 里写入 mcpServers.kioku（Streamable HTTP）
 
 import { existsSync } from 'node:fs'
-import { rm, stat } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { lstat, mkdir, readdir, readlink, realpath, rm, stat, symlink } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -17,7 +17,7 @@ import {
   removeProfile,
   writeProfile,
 } from './core.ts'
-import { hasExplicitOrHostHome, userHomeOf } from './detection.ts'
+import { hasExplicitOrHostHome, t3HomeOf, userHomeOf } from './detection.ts'
 import { hasInlineSecret, type JsonSettings, readSettings, safeWrite, serialize } from './files.ts'
 import { resolveCliLocale, tFor } from './i18n/index.ts'
 import { clearDefaultPlatformIf } from './identity.ts'
@@ -53,6 +53,231 @@ export function legacyAgyMcpFiles(env: Env): string[] {
     join(home, '.gemini', 'antigravity-ide', 'mcp_config.json'),
     join(home, '.gemini', 'antigravity-cli', 'mcp_config.json'),
   ]
+}
+
+export interface T3AgyProfileState {
+  profileDir: string
+  linkPath: string
+  status: 'linked' | 'missing' | 'local' | 'foreign' | 'unsupported-platform'
+}
+
+export interface T3AgySyncResult {
+  profiles: number
+  linked: number
+  alreadySynced: number
+  skippedLocal: number
+  skippedForeign: number
+  unsupported: number
+  wouldLink: number
+}
+
+function pathMatches(a: string, b: string, platform: NodeJS.Platform): boolean {
+  const ra = resolve(a)
+  const rb = resolve(b)
+  return platform === 'win32' || platform === 'darwin'
+    ? ra.toLowerCase() === rb.toLowerCase()
+    : ra === rb
+}
+
+async function symlinkPointsTo(
+  linkPath: string,
+  expectedTarget: string,
+  platform: NodeJS.Platform,
+): Promise<boolean> {
+  const rawTarget = await readlink(linkPath).catch(() => null)
+  if (rawTarget === null) return false
+  const resolvedTarget = resolve(dirname(linkPath), rawTarget)
+  if (pathMatches(resolvedTarget, expectedTarget, platform)) return true
+
+  const [realLink, realExpected] = await Promise.all([
+    realpath(linkPath).catch(() => null),
+    realpath(expectedTarget).catch(() => null),
+  ])
+  if (realLink && realExpected && pathMatches(realLink, realExpected, platform)) {
+    return true
+  }
+
+  // 目标目录刚被移除时 realpath 会失败，回退比较父目录真实路径与目录名，确保悬空软链也能准确识别
+  const [realLinkParent, realExpectedParent] = await Promise.all([
+    realpath(dirname(resolvedTarget)).catch(() => null),
+    realpath(dirname(expectedTarget)).catch(() => null),
+  ])
+  if (
+    realLinkParent &&
+    realExpectedParent &&
+    pathMatches(
+      join(realLinkParent, basename(resolvedTarget)),
+      join(realExpectedParent, basename(expectedTarget)),
+      platform,
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
+export async function t3AgyProfileDirs(env: Env): Promise<string[]> {
+  const t3Home = t3HomeOf(env)
+  if (!t3Home) return []
+  const root = join(t3Home, 'userdata', 'providers', 'antigravity')
+  const entries = await readdir(root).catch(() => [] as string[])
+  const dirs: string[] = []
+  for (const name of entries.sort()) {
+    if (name.startsWith('.')) continue
+    const dir = join(root, name)
+    const st = await lstat(dir).catch(() => null)
+    if (!st?.isDirectory()) continue
+    const hasConfig = (await stat(join(dir, 'config')).catch(() => null))?.isDirectory()
+    const hasAcp = (await stat(join(dir, 'antigravity-acp')).catch(() => null))?.isDirectory()
+    if (hasConfig || hasAcp) dirs.push(dir)
+  }
+  return dirs
+}
+
+async function globalAgyPluginReady(env: Env): Promise<boolean> {
+  const manifest = join(agyHome(env), 'plugins', 'kioku', 'plugin.json')
+  if (!(await stat(manifest).catch(() => null))?.isFile()) return false
+  return agyPluginEnabled(env)
+}
+
+export async function inspectT3AgyProfiles(
+  env: Env,
+  { platform = process.platform }: { platform?: NodeJS.Platform } = {},
+): Promise<T3AgyProfileState[]> {
+  const globalPluginsDir = join(agyHome(env), 'plugins')
+  const globalPluginDir = join(globalPluginsDir, 'kioku')
+  const profiles = await t3AgyProfileDirs(env)
+  const states: T3AgyProfileState[] = []
+
+  for (const profileDir of profiles) {
+    const pluginsDir = join(profileDir, 'config', 'plugins')
+    const linkPath = join(pluginsDir, 'kioku')
+    const pluginsDirStat = await lstat(pluginsDir).catch(() => null)
+    if (pluginsDirStat?.isSymbolicLink()) {
+      const wholeLinked = await symlinkPointsTo(pluginsDir, globalPluginsDir, platform)
+      states.push({ profileDir, linkPath, status: wholeLinked ? 'linked' : 'foreign' })
+      continue
+    }
+
+    const linkStat = await lstat(linkPath).catch(() => null)
+    if (!linkStat) {
+      states.push({
+        profileDir,
+        linkPath,
+        status: platform === 'win32' ? 'unsupported-platform' : 'missing',
+      })
+      continue
+    }
+    if (linkStat.isSymbolicLink()) {
+      const matches = await symlinkPointsTo(linkPath, globalPluginDir, platform)
+      states.push({ profileDir, linkPath, status: matches ? 'linked' : 'foreign' })
+      continue
+    }
+    states.push({ profileDir, linkPath, status: 'local' })
+  }
+  return states
+}
+
+export async function countUnsyncedT3AgyProfiles(
+  env: Env,
+  { platform = process.platform }: { platform?: NodeJS.Platform } = {},
+): Promise<number> {
+  if (platform === 'win32') return 0
+  if (!(await globalAgyPluginReady(env))) return 0
+  const states = await inspectT3AgyProfiles(env, { platform })
+  return states.filter((item) => item.status === 'missing').length
+}
+
+// 保持 T3 Code 隔离配置下的 config/plugins 为真实目录，仅在其中为 kioku 建立指向全局插件的软链，
+// 避免影响同目录下的其他插件，且与 T3 Code 自身按插件逐条链接的布局保持一致
+export async function syncT3AgyPluginLinks({
+  env,
+  dryRun = false,
+  platform = process.platform,
+}: {
+  env: Env
+  dryRun?: boolean
+  platform?: NodeJS.Platform
+}): Promise<T3AgySyncResult> {
+  const result: T3AgySyncResult = {
+    profiles: 0,
+    linked: 0,
+    alreadySynced: 0,
+    skippedLocal: 0,
+    skippedForeign: 0,
+    unsupported: 0,
+    wouldLink: 0,
+  }
+  if (!(await globalAgyPluginReady(env))) return result
+
+  const states = await inspectT3AgyProfiles(env, { platform })
+  result.profiles = states.length
+  const target = resolve(join(agyHome(env), 'plugins', 'kioku'))
+
+  for (const state of states) {
+    if (state.status === 'linked') {
+      result.alreadySynced++
+      continue
+    }
+    if (state.status === 'local') {
+      result.skippedLocal++
+      continue
+    }
+    if (state.status === 'foreign') {
+      result.skippedForeign++
+      continue
+    }
+    if (state.status === 'unsupported-platform') {
+      result.unsupported++
+      continue
+    }
+    if (dryRun) {
+      result.wouldLink++
+      continue
+    }
+    await mkdir(dirname(state.linkPath), { recursive: true })
+    try {
+      await symlink(target, state.linkPath, 'dir')
+      result.linked++
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      if (code === 'EEXIST' && (await symlinkPointsTo(state.linkPath, target, platform))) {
+        result.alreadySynced++
+      }
+    }
+  }
+  return result
+}
+
+// 仅移除指向全局 ~/.gemini/config/plugins/kioku 的单插件软链，不触碰真实目录、其他目标软链或整目录软链
+export async function pruneT3AgyPluginLinks({
+  env,
+  dryRun = false,
+  platform = process.platform,
+}: {
+  env: Env
+  dryRun?: boolean
+  platform?: NodeJS.Platform
+}): Promise<number> {
+  const globalPluginDir = join(agyHome(env), 'plugins', 'kioku')
+  const profiles = await t3AgyProfileDirs(env)
+  let removed = 0
+
+  for (const profileDir of profiles) {
+    const pluginsDir = join(profileDir, 'config', 'plugins')
+    const pluginsDirStat = await lstat(pluginsDir).catch(() => null)
+    if (!pluginsDirStat || pluginsDirStat.isSymbolicLink()) continue
+
+    const linkPath = join(pluginsDir, 'kioku')
+    const linkStat = await lstat(linkPath).catch(() => null)
+    if (!linkStat?.isSymbolicLink()) continue
+    if (!(await symlinkPointsTo(linkPath, globalPluginDir, platform))) continue
+    if (!dryRun) {
+      await rm(linkPath, { force: true }).catch(() => {})
+    }
+    removed++
+  }
+  return removed
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -316,6 +541,10 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
   else out.write(`${t('adapters.agy.configureMcp', { file })}\n`)
 
   if (options.dryRun) {
+    const t3Plan = await syncT3AgyPluginLinks({ env, dryRun: true }).catch(() => null)
+    if (t3Plan && t3Plan.wouldLink > 0) {
+      out.write(`${t('adapters.agy.t3SyncPlan', { count: t3Plan.wouldLink })}\n`)
+    }
     out.write(`${t('adapters.common.dryRunNoWrite')}\n`)
     return 0
   }
@@ -327,6 +556,10 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
     })
     await recordSetupFile('agy', file, text !== null, env).catch(() => {})
     if (backedUp) out.write(`${t('adapters.common.backupCreated', { file })}\n`)
+  }
+  const t3Sync = await syncT3AgyPluginLinks({ env }).catch(() => null)
+  if (t3Sync && t3Sync.linked > 0) {
+    out.write(`${t('adapters.agy.t3Synced', { count: t3Sync.linked })}\n`)
   }
   out.write(`${t('adapters.agy.setupDone')}\n`)
   if (!(await pluginInstalled(env, cwd)) && io.hints !== false) {
@@ -344,7 +577,7 @@ export async function setupAgy(options: SetupOptions, io: SetupIo): Promise<numb
 
 export async function inspectAgy(
   { env, cwd }: { env: Env; cwd: string },
-  { ok, warn }: InspectCallbacks,
+  { ok, warn, note }: InspectCallbacks,
 ): Promise<void> {
   const t = tFor(resolveCliLocale(env))
   const profile = await readProfile('agy', env).catch(() => null)
@@ -393,6 +626,23 @@ export async function inspectAgy(
     )
   } else if (await agyPluginEnabled(env)) {
     ok(t('adapters.agy.inspect.pluginOk'))
+    if (await globalAgyPluginReady(env)) {
+      const t3States = await inspectT3AgyProfiles(env).catch(() => [] as T3AgyProfileState[])
+      if (t3States.length > 0) {
+        const missing = t3States.filter((item) => item.status === 'missing').length
+        const unsupported = t3States.filter((item) => item.status === 'unsupported-platform').length
+        const synced = t3States.filter(
+          (item) => item.status === 'linked' || item.status === 'local',
+        ).length
+        if (missing > 0) {
+          warn(t('adapters.agy.inspect.t3SyncMissing', { count: missing }))
+        } else if (unsupported > 0) {
+          note?.(t('adapters.agy.inspect.t3SyncWinNote', { count: unsupported }))
+        } else if (synced > 0) {
+          ok(t('adapters.agy.inspect.t3SyncOk', { count: synced }))
+        }
+      }
+    }
   } else {
     warn(t('adapters.agy.inspect.pluginDisabled', { file: plain(agyConfigFile(env)) }))
   }

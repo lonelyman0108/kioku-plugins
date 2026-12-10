@@ -48,6 +48,14 @@ export const adapterMessages = {
   'adapters.agy.inspect.pluginOk': 'Antigravity kioku plugin is installed',
   'adapters.agy.inspect.pluginDisabled':
     'Antigravity kioku plugin is disabled in {file}: run kioku upgrade agy, or re-enable in desktop settings / agy plugin enable kioku',
+  'adapters.agy.t3SyncPlan': 'Will link kioku plugin into {count} T3 Code Antigravity profile(s)',
+  'adapters.agy.t3Synced': 'Linked kioku plugin into {count} T3 Code Antigravity profile(s)',
+  'adapters.agy.inspect.t3SyncOk':
+    'kioku plugin is synced in {count} T3 Code Antigravity profile(s)',
+  'adapters.agy.inspect.t3SyncMissing':
+    'Found {count} T3 Code Antigravity profile(s) missing the kioku plugin link: run kioku setup agy or kioku upgrade agy',
+  'adapters.agy.inspect.t3SyncWinNote':
+    'Found {count} T3 Code Antigravity profile(s); Antigravity on Windows skips directory junctions, so wait for upstream T3 Code sync support or sync manually',
   'adapters.agy.inspect.noBuiltinMemory': 'Antigravity has no built-in long-term memory to disable',
 
   'adapters.claude.memoryName': 'auto memory',

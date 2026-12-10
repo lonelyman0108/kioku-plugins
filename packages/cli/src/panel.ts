@@ -4,7 +4,7 @@
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { agyHome } from './agy.ts'
+import { agyHome, countUnsyncedT3AgyProfiles } from './agy.ts'
 import {
   databaseFailedText,
   generationProblem,
@@ -169,6 +169,7 @@ export interface PlatformRow {
   installedVersion?: string | null
   pluginUpdate?: PluginUpdateComparison
   hasConfigDrift?: boolean
+  t3PluginUnsynced?: number
   backupFiles?: string[]
   hasSetupState?: boolean
   memory: 'on' | 'off' | 'none' | null
@@ -543,6 +544,7 @@ export async function scanLocalPlatform(
     setupState,
     hasManagedBundle,
     localDrift,
+    t3PluginUnsynced,
   ] = await Promise.all([
     platform.status({ env, cwd }).catch(() => ({
       plugin: null,
@@ -561,6 +563,7 @@ export async function scanLocalPlatform(
     readPlatformSetupState(id, env).catch(() => ({ files: {}, values: {} })),
     detectManagedBundleFootprint(id, env).catch(() => false),
     detectLocalConfigDrift(id, config, env).catch(() => false),
+    id === 'agy' ? countUnsyncedT3AgyProfiles(env).catch(() => 0) : Promise.resolve(0),
   ])
 
   row.plugin = status.plugin
@@ -592,7 +595,15 @@ export async function scanLocalPlatform(
   ) {
     row.hasSetupState = true
   }
-  if (localDrift || row.otherServer || Boolean(row.legacyPlugin?.staleToolCache)) {
+  if (t3PluginUnsynced > 0) {
+    row.t3PluginUnsynced = t3PluginUnsynced
+  }
+  if (
+    localDrift ||
+    t3PluginUnsynced > 0 ||
+    row.otherServer ||
+    Boolean(row.legacyPlugin?.staleToolCache)
+  ) {
     row.hasConfigDrift = true
   }
   const withUpdate = applyUpdateCacheToRow(row, null)
@@ -806,6 +817,9 @@ export function platformDetails(
         ? tr('tui.panel.detail.pendingUnknown')
         : tr('tui.panel.detail.pendingCount', { count: row.pending.pending })
     details.push(tr('tui.panel.detail.localMemory', { count: row.local, pending }))
+  }
+  if (row.t3PluginUnsynced) {
+    details.push(tr('tui.panel.detail.t3PluginUnsynced', { count: row.t3PluginUnsynced }))
   }
   if (row.legacyPlugin?.legacySource) {
     details.push(tr('tui.panel.detail.legacySource', { source: row.legacyPlugin.legacySource }))

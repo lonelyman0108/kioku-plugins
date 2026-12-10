@@ -1235,14 +1235,11 @@ function buildDetailBody(
   )
 
   if (row.hasConfigDrift) {
+    const driftText = row.t3PluginUnsynced
+      ? tr('tui.detail.t3PluginUnsyncedDesc', { count: row.t3PluginUnsynced })
+      : tr('tui.detail.configDriftDesc')
     out.push(
-      ...kvLines(
-        tr('tui.detail.labelConfigState'),
-        theme.warn(tr('tui.detail.configDriftDesc')),
-        width,
-        theme,
-        locale,
-      ),
+      ...kvLines(tr('tui.detail.labelConfigState'), theme.warn(driftText), width, theme, locale),
     )
   }
 
@@ -1380,7 +1377,11 @@ function buildDetailBody(
     } else if (row.plugin === false) {
       pushWrapped(tr('tui.guidance.pluginMissing'))
     } else if (row.hasConfigDrift) {
-      pushWrapped(tr('tui.guidance.configDrift'))
+      pushWrapped(
+        row.t3PluginUnsynced
+          ? tr('tui.guidance.t3PluginUnsynced', { count: row.t3PluginUnsynced })
+          : tr('tui.guidance.configDrift'),
+      )
     } else {
       pushWrapped(tr('tui.guidance.healthy'))
     }

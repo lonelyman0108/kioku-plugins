@@ -3,7 +3,14 @@
 import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
-import { agyHome, bundledAgyDir, clearAgyPluginConfig, ensureAgyPluginEnabled } from './agy.ts'
+import {
+  agyHome,
+  bundledAgyDir,
+  clearAgyPluginConfig,
+  ensureAgyPluginEnabled,
+  pruneT3AgyPluginLinks,
+  syncT3AgyPluginLinks,
+} from './agy.ts'
 import { fetchMcpTools, whoami } from './api.ts'
 import { claudeHome } from './claudeCode.ts'
 import { bracketDelta, codexHome, headerOf } from './codex.ts'
@@ -294,20 +301,39 @@ async function copyBundledAgy({
     locale,
   })
   const reenabled = await ensureAgyPluginEnabled(env).catch(() => false)
+  const t3Sync = await syncT3AgyPluginLinks({ env }).catch(() => null)
+  const t3Linked = t3Sync?.linked ?? 0
+  let result = res
   if (reenabled) {
-    if (res.status === 'already') {
-      return {
-        id: 'agy',
-        status: upgrade ? 'upgraded' : 'installed',
-        message: tr('common.installer.agyReenabled'),
-      }
-    }
-    return {
-      ...res,
-      message: tr('common.installer.agyEnabledSuffix', { message: res.message }),
-    }
+    result =
+      result.status === 'already'
+        ? {
+            id: 'agy',
+            status: upgrade ? 'upgraded' : 'installed',
+            message: tr('common.installer.agyReenabled'),
+          }
+        : {
+            ...result,
+            message: tr('common.installer.agyEnabledSuffix', { message: result.message }),
+          }
   }
-  return res
+  if (t3Linked > 0) {
+    result =
+      result.status === 'already'
+        ? {
+            id: 'agy',
+            status: upgrade ? 'upgraded' : 'installed',
+            message: tr('common.installer.agyT3Synced', { count: t3Linked }),
+          }
+        : {
+            ...result,
+            message: tr('common.installer.agyT3SyncedSuffix', {
+              message: result.message,
+              count: t3Linked,
+            }),
+          }
+  }
+  return result
 }
 
 export async function persistentGeminiDir(env: Env): Promise<string> {
@@ -345,6 +371,7 @@ export async function removeManagedAgyPlugin({ env }: { env: Env }): Promise<boo
   const marker = await readManagedMarker(targetDir)
   if (!marker) return false
   await rm(targetDir, { recursive: true, force: true })
+  await pruneT3AgyPluginLinks({ env }).catch(() => 0)
   const state = await readPlatformSetupState('agy', env).catch(() => ({ files: {}, values: {} }))
   if (!Object.hasOwn(state.values, 'plugins.kioku.enabled')) {
     await clearAgyPluginConfig(env).catch(() => {})
@@ -973,7 +1000,16 @@ export async function uninstallPlugin(
       }
     }
     if (await clearAgyPluginConfig(env).catch(() => false)) {
+      await pruneT3AgyPluginLinks({ env }).catch(() => 0)
       return { id, status: 'uninstalled', message: tr('commands.uninstall.agyConfigCleared') }
+    }
+    const prunedT3 = await pruneT3AgyPluginLinks({ env }).catch(() => 0)
+    if (prunedT3 > 0) {
+      return {
+        id,
+        status: 'uninstalled',
+        message: tr('commands.uninstall.agyT3LinksCleared', { count: prunedT3 }),
+      }
     }
     return absent()
   }

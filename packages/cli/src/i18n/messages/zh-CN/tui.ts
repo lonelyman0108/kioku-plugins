@@ -68,6 +68,7 @@ export const tuiMessages = {
   'tui.panel.detail.pendingUnknown': '（未迁移 无法判断）',
   'tui.panel.detail.pendingCount': '（未迁移 {count} 条）',
   'tui.panel.detail.localMemory': '本地记忆 {count} 条{pending}',
+  'tui.panel.detail.t3PluginUnsynced': 'T3 Code 配置目录尚未同步插件（{count} 个）',
   'tui.panel.detail.legacySource': '旧插件来源 {source}',
   'tui.panel.detail.outdatedPlugin': '插件过旧 {info}',
   'tui.panel.detail.conflicts': '冲突 {tools}',
@@ -363,6 +364,8 @@ export const tuiMessages = {
   'tui.detail.labelMemory': '自带记忆',
   'tui.detail.labelConfigState': '配置状态',
   'tui.detail.configDriftDesc': '! 托管配置与当前版本存在偏差（按 Enter 或 p 同步）',
+  'tui.detail.t3PluginUnsyncedDesc':
+    '! {count} 个 T3 Code 配置目录尚未同步插件（按 Enter 或 p 同步）',
   'tui.detail.labelLegacySource': '旧插件来源',
   'tui.detail.labelLegacyPlugin': '旧版插件',
   'tui.detail.labelLegacyCache': '工具缓存',
@@ -402,6 +405,8 @@ export const tuiMessages = {
   'tui.guidance.legacy': '检测到旧版插件来源或缓存：按 Enter 或 M 预览升级计划并迁移。',
   'tui.guidance.outdated': '检测到插件有新版本：按 Enter 或 p 更新插件并同步托管配置。',
   'tui.guidance.configDrift': '托管配置存在偏差：按 Enter 或 p 幂等同步托管配置并刷新工具缓存。',
+  'tui.guidance.t3PluginUnsynced':
+    '检测到 {count} 个 T3 Code 的 Antigravity 配置目录尚未同步 kioku 插件：按 Enter 或 p 同步插件链接（不重新授权）。',
   'tui.guidance.manualPluginOn':
     '已在 /plugin 中启用插件；可直接在 /plugin 填地址与访问密钥，或按 Enter 浏览器授权写入本机配置文件。',
   'tui.guidance.manualPluginOff':
