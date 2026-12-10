@@ -39,7 +39,7 @@ npx @kioku-memory/cli login codex --server-url https://kioku.example.com
 KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --platforms codex,pi --server-url https://kioku.example.com -y
 ```
 
-`connect` 与 `login` 覆盖全部 10 个客户端：`claude-code`、`codex`、`gemini`、`agy`、`opencode`、`pi`、`hermes`、`openclaw`、`dsh`、`zcode`。其中 Claude Code 支持在终端通过 `kioku connect claude-code` 自动写入 `~/.config/kioku/claude-code.json`，也可直接在 `/plugin` 选项中填写（`/plugin` 选项优先，留空时钩子与 `mcp-stdio.mjs` 自动回退读取本机配置文件）。
+`connect` 与 `login` 覆盖全部 11 个客户端：`claude-code`、`codex`、`gemini`、`agy`、`opencode`、`pi`、`omp`、`hermes`、`openclaw`、`dsh`、`zcode`。其中 Claude Code 支持在终端通过 `kioku connect claude-code` 自动写入 `~/.config/kioku/claude-code.json`，也可直接在 `/plugin` 选项中填写（`/plugin` 选项优先，留空时钩子与 `mcp-stdio.mjs` 自动回退读取本机配置文件）。
 
 ## 平台
 
@@ -51,12 +51,13 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [Antigravity](plugins/agy/README.md) | 插件 | ● | ● | ● | MCP |
 | [OpenCode](plugins/opencode/README.md) | npm 插件 | ● | ● | ● | MCP |
 | [pi](plugins/pi/README.md) | 扩展 | ● | ● | ● | MCP |
+| [Oh My Pi](plugins/omp/README.md) | 扩展 | ● | ● | ● | 原生转发\* |
 | [Hermes](plugins/hermes/README.md) | 记忆提供方 | ● | ● | ● | 原生转发\* |
 | [OpenClaw](plugins/openclaw/README.md) | 记忆槽位 | ● | ● | ● | 原生转发\* |
 | [DeepSeek Harness](plugins/dsh/README.md) | 生命周期插件 | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | 插件市场 | ● | ● | ● | MCP |
 
-\* `Hermes` 与 `OpenClaw` 仅在本机入口下通过插件原生转发 `/v1/mcp` 工具（按访问密钥权限返回，全权共 9 个）；其余 8 个平台直接经由 MCP 接入。各插件的配置与行为见各自的 README。
+\* `Hermes` 与 `OpenClaw` 仅在本机入口下通过插件原生转发 `/v1/mcp` 工具，`Oh My Pi` 通过扩展原生桥接 `/v1/mcp` 工具（均按访问密钥权限返回，全权共 9 个）；其余 8 个平台直接经由 MCP 接入。各插件的配置与行为见各自的 README。
 
 <details>
 <summary>各平台的安装步骤</summary>
@@ -67,6 +68,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 - **Antigravity**：`kioku login agy` → `git clone https://github.com/lonelyman0108/kioku-plugins` → `mkdir -p ~/.gemini/config/plugins && cp -r kioku-plugins/plugins/agy ~/.gemini/config/plugins/kioku` → 新开会话。
 - **OpenCode**：`kioku login opencode` → 打开 `opencode`，确认 `~/.config/opencode/opencode.json` 的 `plugin` 里已有 `@kioku-memory/plugin-opencode`。
 - **pi**：`kioku login pi` → `pi install git:github.com/lonelyman0108/kioku-plugins`。
+- **Oh My Pi**：`kioku connect omp`（浏览器授权、写入 `~/.config/kioku/omp.json` 并将托管扩展安装到 `$(omp config path)/extensions/kioku`）→ 新开会话。
 - **Hermes**：`kioku login hermes` → `hermes plugins install lonelyman0108/kioku-plugins/plugins/hermes --enable`。
 - **OpenClaw**：`kioku login openclaw` → `openclaw plugins install npm:@kioku-memory/openclaw` → 重启网关。
 - **DeepSeek Harness**：`kioku login dsh` → `dsh plugin --profile <profile> add github:lonelyman0108/kioku-plugins` → 重启 dsh。

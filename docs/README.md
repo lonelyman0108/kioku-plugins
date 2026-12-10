@@ -9,7 +9,7 @@
 | [../README.zh-TW.md](../README.zh-TW.md) | Project overview & quick start in Traditional Chinese (繁體中文) |
 | [../packages/cli/README.md](../packages/cli/README.md) | Full `@kioku-memory/cli` command reference: onboarding, memory workflows, managed credentials (`kioku cred` / `kioku run`), diagnostics, migration, and local Docker controls |
 | [setup.md](setup.md) | Repository & GitHub platform configuration, branch and tag rulesets, runners, npm Trusted Publishing (OIDC), and rebuild steps |
-| Platform plugin READMEs (`plugins/*/README.md`) | Platform-specific setup, hooks, and behavior for [Claude Code](../plugins/claude-code/README.md), [Codex](../plugins/codex/README.md), [Gemini CLI](../plugins/gemini/README.md), [Antigravity](../plugins/agy/README.md), [OpenCode](../plugins/opencode/README.md), [pi](../plugins/pi/README.md), [Hermes](../plugins/hermes/README.md), [OpenClaw](../plugins/openclaw/README.md), [DeepSeek Harness](../plugins/dsh/README.md), and [ZCode](../plugins/zcode/README.md) |
+| Platform plugin READMEs (`plugins/*/README.md`) | Platform-specific setup, hooks, and behavior for [Claude Code](../plugins/claude-code/README.md), [Codex](../plugins/codex/README.md), [Gemini CLI](../plugins/gemini/README.md), [Antigravity](../plugins/agy/README.md), [OpenCode](../plugins/opencode/README.md), [pi](../plugins/pi/README.md), [Oh My Pi](../plugins/omp/README.md), [Hermes](../plugins/hermes/README.md), [OpenClaw](../plugins/openclaw/README.md), [DeepSeek Harness](../plugins/dsh/README.md), and [ZCode](../plugins/zcode/README.md) |
 
 ## Internal Governance, Plans & Templates (in Chinese)
 

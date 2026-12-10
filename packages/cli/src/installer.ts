@@ -39,6 +39,7 @@ import { hasInlineSecret, readSettings, safeWrite, serialize } from './files.ts'
 import { bundledGeminiDir, geminiHome, removeManagedGeminiBundleIfUnused } from './gemini.ts'
 import { hermesHome } from './hermes.ts'
 import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
+import { bundledOmpDir, resolveOmpHome } from './omp.ts'
 import { openclawHome, readOpenclawRestoreSlot } from './openclaw.ts'
 import {
   OPENCODE_PLUGIN,
@@ -336,6 +337,44 @@ async function copyBundledAgy({
   return result
 }
 
+async function copyBundledOmp({
+  env,
+  cwd,
+  upgrade = false,
+}: {
+  env: Env
+  cwd?: string
+  upgrade?: boolean
+}): Promise<PluginInstallResult> {
+  const locale = resolveCliLocale(env)
+  const tr = tFor(locale)
+  const home = await resolveOmpHome(env, cwd)
+  return copyManagedBundle({
+    srcDir: bundledOmpDir(),
+    targetDir: join(home, 'extensions', 'kioku'),
+    label: tr('common.installer.labelOmp'),
+    id: 'omp',
+    upgrade,
+    keepManual: true,
+    locale,
+  })
+}
+
+export async function removeManagedOmpPlugin({
+  env,
+  cwd,
+}: {
+  env: Env
+  cwd?: string
+}): Promise<boolean> {
+  const home = await resolveOmpHome(env, cwd)
+  const targetDir = join(home, 'extensions', 'kioku')
+  const marker = await readManagedMarker(targetDir)
+  if (!marker) return false
+  await rm(targetDir, { recursive: true, force: true })
+  return true
+}
+
 export async function persistentGeminiDir(env: Env): Promise<string> {
   const locale = resolveCliLocale(env)
   const tr = tFor(locale)
@@ -422,7 +461,7 @@ export async function installPlugin(
   const guide = getPlatformInstallGuide(id, locale)
 
   const currentStatus = await platform.status({ env, cwd }).catch(() => ({ plugin: null }))
-  if (currentStatus.plugin === true && !upgrade && id !== 'agy' && id !== 'dsh') {
+  if (currentStatus.plugin === true && !upgrade && id !== 'agy' && id !== 'omp' && id !== 'dsh') {
     return {
       id,
       status: 'already',
@@ -432,6 +471,10 @@ export async function installPlugin(
 
   if (id === 'agy') {
     return copyBundledAgy({ env, upgrade })
+  }
+
+  if (id === 'omp') {
+    return copyBundledOmp({ env, cwd, upgrade })
   }
 
   if (id === 'opencode') {
@@ -1017,6 +1060,25 @@ export async function uninstallPlugin(
     return absent()
   }
 
+  if (id === 'omp') {
+    if (await removeManagedOmpPlugin({ env, cwd })) {
+      return { id, status: 'uninstalled', message: tr('commands.uninstall.ompRemoved') }
+    }
+    const home = await resolveOmpHome(env, cwd)
+    const candidates = [join(home, 'extensions', 'kioku'), join(cwd, '.omp', 'extensions', 'kioku')]
+    for (const dir of candidates) {
+      if (await lstat(dir).catch(() => null)) {
+        return {
+          id,
+          status: 'manual',
+          message: tr('commands.uninstall.ompManualDir', { dir: plain(dir) }),
+          after: guide.after,
+        }
+      }
+    }
+    return absent()
+  }
+
   if (id === 'opencode') {
     const touched = await removeOpenCodePluginFromConfigs({ env, cwd })
     const cacheDir = opencodeCachePkgDir(env)
@@ -1538,10 +1600,8 @@ export async function verifyConnectionHandshake(
     let tools: Array<{ name: string; description?: string }> = []
     try {
       tools = await fetchMcpTools(config, undefined, locale)
-      if (id === 'openclaw' && tools.length) {
-        await writeToolCache('openclaw', { url: config.url, key: config.key, tools }, env).catch(
-          () => {},
-        )
+      if ((id === 'openclaw' || id === 'omp') && tools.length) {
+        await writeToolCache(id, { url: config.url, key: config.key, tools }, env).catch(() => {})
       }
     } catch {
       // MCP 握手失败不阻断身份验证展示

@@ -24,6 +24,12 @@ import { geminiHome, geminiSettingsFile } from './gemini.ts'
 import { hermesHome, withEnv } from './hermes.ts'
 import { getLocale, resolveCliLocale, t, tFor, type Locale } from './i18n/index.ts'
 import { confirm } from './import.ts'
+import {
+  isPiCodingAgentDirSharedWithPi,
+  ompBuiltInMemoryState,
+  ompPluginDirs,
+  resolveOmpHome,
+} from './omp.ts'
 import { openclawHome } from './openclaw.ts'
 import { opencodeHome, stripJsonc } from './opencode.ts'
 export { stripJsonc }
@@ -367,7 +373,7 @@ function isKiokuSpec(rawText: string): boolean {
     /(?:^|[/\\])(?:plugins|extensions|hooks|skills)[/\\]kioku(?:[-_][a-z0-9]+)?(?:[/\\.]|$|["'\s])/i.test(
       text,
     ) ||
-    /[/\\]plugins[/\\](?:agy|claude-code|codex|gemini|opencode|openclaw|pi|dsh|hermes|zcode)[/\\]hooks[/\\]forward\.mjs\b/i.test(
+    /[/\\]plugins[/\\](?:agy|claude-code|codex|gemini|opencode|openclaw|pi|omp|dsh|hermes|zcode)[/\\]hooks[/\\]forward\.mjs\b/i.test(
       text,
     ) ||
     /(?:^|[\s"'=])kioku(?:\.(?:m?js|cjs|ts|exe|cmd))?\s+(?:lifecycle|mcp|hook|run|connect)\b/i.test(
@@ -3357,6 +3363,299 @@ async function scanPiConflicts(
   }
 }
 
+// ── Oh My Pi (omp) ───────────────────────────────────────────────────────────
+
+const OMP_CONFLICT_EXTENSIONS: Array<[string, string]> = [
+  ['lore', 'lore'],
+  ['lore', 'lore-memory'],
+  ['mem0', 'mem0'],
+  ['mem0', 'openmemory'],
+  ['claude-mem', 'claude-mem'],
+  ['supermemory', 'supermemory'],
+  ['cipher', 'cipher'],
+  ['hindsight', 'hindsight'],
+]
+
+async function scanOmpConflicts(
+  items: ConflictItem[],
+  {
+    env,
+    cwd,
+    locale,
+    includeSelf,
+  }: { env: Env; cwd: string; locale: Locale; includeSelf: boolean },
+) {
+  const tr = tFor(locale)
+  const home = await resolveOmpHome(env, cwd)
+
+  for (const [tool, dirName] of OMP_CONFLICT_EXTENSIONS) {
+    const extDirs = uniquePaths([
+      join(home, 'extensions', dirName),
+      join(cwd, '.omp', 'extensions', dirName),
+    ])
+    for (const target of extDirs) {
+      await scanPathRemoval(items, {
+        platform: 'omp',
+        tool,
+        toolName: CONFLICT_TOOLS[tool],
+        kind: 'plugin',
+        target,
+        summary: tr('common.conflicts.ompExt', { target: plain(target) }),
+        // omp 扩展可能为用户手动维护目录：仅自动移除符号链接，普通目录保留并警告
+        checkDir: async () => false,
+        locale,
+      })
+    }
+  }
+
+  for (const mcpFile of uniquePaths([
+    join(home, 'mcp.json'),
+    join(home, '.mcp.json'),
+    join(cwd, '.omp', 'mcp.json'),
+    join(cwd, '.omp', '.mcp.json'),
+  ])) {
+    await scanJsonMcp(items, { platform: 'omp', file: mcpFile, containerKey: 'mcpServers', locale })
+    if (includeSelf) {
+      const mcpRes = await readJsonSafe(mcpFile, false, locale)
+      if (
+        mcpRes.ok &&
+        mcpRes.text !== null &&
+        Object.hasOwn(getNestedObject(mcpRes.settings, ['mcpServers']) ?? {}, 'kioku')
+      ) {
+        await pushSelfShadowMcpItem(items, {
+          platform: 'omp',
+          file: mcpFile,
+          path: ['mcpServers'],
+          summary: tr('commands.clean.selfShadowOmp', {
+            file: plain(mcpFile),
+            label: 'mcpServers.kioku',
+          }),
+          locale,
+        })
+      }
+    }
+  }
+
+  // 检查通过 omp plugin 重复安装的 Kioku 包或第三方记忆插件（含 XDG_DATA_HOME 与命名 profile）
+  const pluginDirs = uniquePaths(ompPluginDirs(env, home))
+  const seenPluginSpecs = new Set<string>()
+  for (const pluginDir of pluginDirs) {
+    const pkgFile = join(pluginDir, 'package.json')
+    const pkgRes = await readJsonSafe(pkgFile, false, locale)
+    if (pkgRes.ok && pkgRes.text !== null) {
+      for (const section of ['dependencies', 'optionalDependencies'] as const) {
+        const deps = pkgRes.settings[section]
+        if (!isPlainObject(deps)) continue
+        for (const [depName, depSpec] of Object.entries(deps)) {
+          const specText = `${depName} ${typeof depSpec === 'string' ? depSpec : ''}`
+          const dedupKey = `${pkgFile}#${depName.toLowerCase()}`
+          if (seenPluginSpecs.has(dedupKey)) continue
+          if (
+            depName.toLowerCase().includes('kioku') ||
+            /kioku-plugins|@kioku-memory\//i.test(specText)
+          ) {
+            seenPluginSpecs.add(dedupKey)
+            items.push({
+              id: `omp:kioku:omp-plugin:${pkgFile}#${depName}`,
+              platform: 'omp',
+              tool: 'kioku',
+              toolName: CONFLICT_TOOLS.kioku,
+              kind: 'warning',
+              summary: tr('common.conflicts.ompPluginDup', {
+                pkg: plain(depName),
+                file: plain(pkgFile),
+              }),
+              removable: false,
+              hint: tr('common.conflicts.ompPluginDupHint', { pkg: plain(depName) }),
+            })
+            continue
+          }
+          const matched = matchConflictName(depName) ?? matchConflictSpec(specText)
+          if (!matched) continue
+          seenPluginSpecs.add(dedupKey)
+          items.push({
+            id: `omp:${matched.tool}:omp-plugin:${pkgFile}#${depName}`,
+            platform: 'omp',
+            tool: matched.tool,
+            toolName: matched.toolName,
+            kind: 'warning',
+            summary: tr('common.conflicts.ompPluginThirdParty', {
+              pkg: plain(depName),
+              file: plain(pkgFile),
+            }),
+            removable: false,
+            hint: tr('common.conflicts.ompPluginDupHint', { pkg: plain(depName) }),
+          })
+        }
+      }
+    }
+
+    const lockFile = join(pluginDir, 'omp-plugins.lock.json')
+    const lockRes = await readJsonSafe(lockFile, false, locale)
+    if (lockRes.ok && lockRes.text !== null) {
+      const container = isPlainObject(lockRes.settings.plugins)
+        ? lockRes.settings.plugins
+        : lockRes.settings
+      for (const [pkgName, entry] of Object.entries(container)) {
+        const entryText = `${pkgName} ${serializeSpec(entry)}`
+        const pkgKey = `${pkgFile}#${pkgName.toLowerCase()}`
+        const lockKey = `${lockFile}#${pkgName.toLowerCase()}`
+        if (seenPluginSpecs.has(pkgKey) || seenPluginSpecs.has(lockKey)) continue
+        if (
+          pkgName.toLowerCase().includes('kioku') ||
+          /kioku-plugins|@kioku-memory\//i.test(entryText)
+        ) {
+          seenPluginSpecs.add(lockKey)
+          items.push({
+            id: `omp:kioku:omp-lock:${lockFile}#${pkgName}`,
+            platform: 'omp',
+            tool: 'kioku',
+            toolName: CONFLICT_TOOLS.kioku,
+            kind: 'warning',
+            summary: tr('common.conflicts.ompPluginDup', {
+              pkg: plain(pkgName),
+              file: plain(lockFile),
+            }),
+            removable: false,
+            hint: tr('common.conflicts.ompPluginDupHint', { pkg: plain(pkgName) }),
+          })
+          continue
+        }
+        const matched = matchConflictName(pkgName) ?? matchConflictSpec(entryText)
+        if (!matched) continue
+        seenPluginSpecs.add(lockKey)
+        items.push({
+          id: `omp:${matched.tool}:omp-lock:${lockFile}#${pkgName}`,
+          platform: 'omp',
+          tool: matched.tool,
+          toolName: matched.toolName,
+          kind: 'warning',
+          summary: tr('common.conflicts.ompPluginThirdParty', {
+            pkg: plain(pkgName),
+            file: plain(lockFile),
+          }),
+          removable: false,
+          hint: tr('common.conflicts.ompPluginDupHint', { pkg: plain(pkgName) }),
+        })
+      }
+    }
+
+    const nodeModulesDir = join(pluginDir, 'node_modules')
+    const topEntries = await readdir(nodeModulesDir).catch(() => [] as string[])
+    const moduleNames: Array<{ name: string; fullPath: string }> = []
+    for (const entry of topEntries.sort()) {
+      if (entry.startsWith('.')) continue
+      const full = join(nodeModulesDir, entry)
+      if (entry.startsWith('@')) {
+        const scoped = await readdir(full).catch(() => [] as string[])
+        for (const sub of scoped.sort()) {
+          if (sub.startsWith('.')) continue
+          moduleNames.push({ name: `${entry}/${sub}`, fullPath: join(full, sub) })
+        }
+      } else {
+        moduleNames.push({ name: entry, fullPath: full })
+      }
+    }
+    for (const { name: pkgName, fullPath } of moduleNames) {
+      const lower = pkgName.toLowerCase()
+      if (
+        seenPluginSpecs.has(`${pkgFile}#${lower}`) ||
+        seenPluginSpecs.has(`${lockFile}#${lower}`) ||
+        seenPluginSpecs.has(`${nodeModulesDir}#${lower}`)
+      ) {
+        continue
+      }
+      if (lower.includes('kioku') || lower.startsWith('@kioku-memory/')) {
+        seenPluginSpecs.add(`${nodeModulesDir}#${lower}`)
+        items.push({
+          id: `omp:kioku:omp-node-modules:${fullPath}`,
+          platform: 'omp',
+          tool: 'kioku',
+          toolName: CONFLICT_TOOLS.kioku,
+          kind: 'warning',
+          summary: tr('common.conflicts.ompPluginDup', {
+            pkg: plain(pkgName),
+            file: plain(fullPath),
+          }),
+          removable: false,
+          hint: tr('common.conflicts.ompPluginDupHint', { pkg: plain(pkgName) }),
+        })
+        continue
+      }
+      const matched = matchConflictName(pkgName) ?? matchConflictSpec(pkgName)
+      if (!matched) continue
+      seenPluginSpecs.add(`${nodeModulesDir}#${lower}`)
+      items.push({
+        id: `omp:${matched.tool}:omp-node-modules:${fullPath}`,
+        platform: 'omp',
+        tool: matched.tool,
+        toolName: matched.toolName,
+        kind: 'warning',
+        summary: tr('common.conflicts.ompPluginThirdParty', {
+          pkg: plain(pkgName),
+          file: plain(fullPath),
+        }),
+        removable: false,
+        hint: tr('common.conflicts.ompPluginDupHint', { pkg: plain(pkgName) }),
+      })
+    }
+  }
+
+  if (includeSelf) {
+    const extDir = join(home, 'extensions', 'kioku')
+    const st = await lstat(extDir).catch(() => null)
+    if (st && (st.isDirectory() || st.isSymbolicLink())) {
+      const markerRes = await readJsonSafe(join(extDir, '.kioku-managed.json'), false, locale)
+      const managed =
+        markerRes.ok &&
+        markerRes.text !== null &&
+        markerRes.settings.managedBy === '@kioku-memory/cli'
+      if (!managed) {
+        items.push({
+          id: `omp:kioku:manual-dir:${extDir}`,
+          platform: 'omp',
+          tool: 'kioku',
+          toolName: CONFLICT_TOOLS.kioku,
+          kind: 'warning',
+          summary: tr('common.conflicts.ompManualDir', { dir: plain(extDir) }),
+          removable: false,
+          hint: tr('common.conflicts.ompManualDirHint'),
+        })
+      }
+    }
+  }
+
+  if (await isPiCodingAgentDirSharedWithPi(env, home)) {
+    items.push({
+      id: `omp:kioku:shared-pi-dir:${home}`,
+      platform: 'omp',
+      tool: 'kioku',
+      toolName: CONFLICT_TOOLS.kioku,
+      kind: 'warning',
+      summary: tr('common.conflicts.ompSharedPiDir', { dir: plain(home) }),
+      removable: false,
+      hint: tr('common.conflicts.ompSharedPiDirHint'),
+    })
+  }
+
+  const mem = await ompBuiltInMemoryState(env, cwd, home)
+  if (mem) {
+    items.push({
+      id: `omp:omp-memory:config:${mem.file}`,
+      platform: 'omp',
+      tool: 'omp-memory',
+      toolName: tr('common.conflicts.ompBuiltinMemoryTool'),
+      kind: 'warning',
+      summary: tr('common.conflicts.ompBuiltinMemorySummary', {
+        backend: plain(mem.backend),
+        file: plain(mem.file),
+      }),
+      removable: false,
+      hint: tr('common.conflicts.ompBuiltinMemoryHint'),
+    })
+  }
+}
+
 // ── DeepSeek Harness (dsh) ───────────────────────────────────────────────────
 
 function hasDshManagedBlock(content: string): boolean {
@@ -4067,6 +4366,7 @@ const SCANNERS: Record<
   opencode: scanOpenCodeConflicts,
   openclaw: scanOpenclawConflicts,
   pi: scanPiConflicts,
+  omp: scanOmpConflicts,
   dsh: scanDshConflicts,
   hermes: scanHermesConflicts,
   zcode: scanZcodeConflicts,

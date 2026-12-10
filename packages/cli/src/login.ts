@@ -84,6 +84,56 @@ function seconds(value: unknown, fallback: number, min: number, max: number): nu
 // 服务端不认一次申请几个平台的写法：退回逐个平台申请
 export class LegacyServer extends KiokuFailure {}
 
+// 服务端不认某些客户端的 runtimeFamily（旧版服务端）：不得静默降级为 generic
+export class UnsupportedRuntimeFamily extends KiokuFailure {
+  readonly families: string[]
+  constructor(families: string[], message: string) {
+    super(message)
+    this.families = families
+  }
+}
+
+const DUPLICATE_FAMILY_DETAIL_RE = /重复|重複|duplicate/i
+
+function isUnsupportedFamilyDetail(detail: string): boolean {
+  return Boolean(detail.trim()) && !DUPLICATE_FAMILY_DETAIL_RE.test(detail)
+}
+
+export function formatUnsupportedRuntimeFamily(
+  family: string,
+  locale: Locale = getLocale(),
+): string {
+  const platform = Object.values(PLATFORMS).find((p) => p.runtimeFamily === family)
+  return tFor(locale)('common.login.unsupportedRuntimeFamily', {
+    name: platform?.name ?? plain(family),
+    family: plain(family),
+  })
+}
+
+function unsupportedFamiliesFromError(
+  data: Record<string, unknown> | null,
+  body: { runtimeFamily?: string; platforms?: Array<{ runtimeFamily: string }> },
+): string[] {
+  const err = typeof data?.error === 'string' ? data.error.trim() : ''
+  if (!err) return []
+  if (Array.isArray(body.platforms)) {
+    const match = /^platforms\.(\d+)\.runtimeFamily[：:]\s*(.+)$/.exec(err)
+    if (match && isUnsupportedFamilyDetail(match[2] ?? '')) {
+      const idx = Number.parseInt(match[1]!, 10)
+      const family = body.platforms[idx]?.runtimeFamily
+      return family ? [family] : []
+    }
+    return []
+  }
+  if (typeof body.runtimeFamily === 'string' && body.runtimeFamily) {
+    const match = /^runtimeFamily[：:]\s*(.+)$/.exec(err)
+    if (match && isUnsupportedFamilyDetail(match[1] ?? '')) {
+      return [body.runtimeFamily]
+    }
+  }
+  return []
+}
+
 // 旧的服务端只认单个平台的写法，收到 platforms 时按校验失败回 400，第一条问题是缺 runtimeFamily
 // （「runtimeFamily：…」）。别的 400 是申请本身有问题，照原样报
 function legacyRejection(data: Record<string, unknown> | null): boolean {
@@ -129,6 +179,13 @@ export async function requestGrant(
     throw new LegacyServer(tr('common.login.legacyServer'))
   }
   if (status === 400) {
+    const unsupported = unsupportedFamiliesFromError(data, body)
+    if (unsupported.length) {
+      throw new UnsupportedRuntimeFamily(
+        unsupported,
+        formatUnsupportedRuntimeFamily(unsupported[0]!, locale),
+      )
+    }
     const reason = typeof data?.error === 'string' ? plain(data.error) : ''
     throw new KiokuFailure(
       reason ? tr('common.login.rejectedWithReason', { reason }) : tr('common.login.rejected'),

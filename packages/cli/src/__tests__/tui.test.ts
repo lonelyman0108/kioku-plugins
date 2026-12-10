@@ -1792,10 +1792,10 @@ describe('runTui 交互工作台状态流', () => {
 
     // Tab 折叠时自动剔除被隐藏的已勾选项
     ttyIn.emit('keypress', '', { name: 'tab' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('未检出（9）'))
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('未检出（10）'))
     ttyIn.emit('keypress', 'a', { name: 'a' }) // 勾选已安装（Codex）
-    ttyIn.emit('keypress', 'a', { name: 'a' }) // 全选 10 项
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 10/10'))
+    ttyIn.emit('keypress', 'a', { name: 'a' }) // 全选 11 项
+    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 11/11'))
     ttyIn.emit('keypress', '', { name: 'tab' }) // 折叠后只剩 1 项可见
     await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 1/1'))
     ttyIn.emit('keypress', '\x1b', { name: 'escape' })

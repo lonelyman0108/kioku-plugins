@@ -4,11 +4,11 @@
 
 ## 文档归属与单一事实源矩阵
 
-每类事实只在一个权威位置展开，其余文档仅做一句话摘要并附上相对链接，避免跨文档重复抄写导致漂移。本仓文档只描述 `@kioku-memory/cli`、`packages/core` 零依赖运行时、10 个客户端平台插件以及本仓的协作与 npm 发包配置；Kioku 服务端架构、PostgreSQL 表结构、在场引擎算法、后端环境变量与 Web 控制台部署运维留在独立的 [`kioku`](https://github.com/lonelyman0108/kioku) 主仓。
+每类事实只在一个权威位置展开，其余文档仅做一句话摘要并附上相对链接，避免跨文档重复抄写导致漂移。本仓文档只描述 `@kioku-memory/cli`、`packages/core` 零依赖运行时、11 个客户端平台插件以及本仓的协作与 npm 发包配置；Kioku 服务端架构、PostgreSQL 表结构、在场引擎算法、后端环境变量与 Web 控制台部署运维留在独立的 [`kioku`](https://github.com/lonelyman0108/kioku) 主仓。
 
 | 文档 | 语言 | 负责什么（单一事实源） | 不负责什么 |
 |---|---|---|---|
-| `README.md` / `README.zh-CN.md` / `README.zh-TW.md` | 英文默认 + 简繁三语 1:1 对齐 | 仓库定位、一条命令接入概览、10 平台支持总表与折叠安装速览、CLI 子命令速查、多语言优先级、旧版升级入口、常见问题、开发入口 | 逐参数 CLI 手册、各平台钩子与配置明细、服务端内部架构或部署运维步骤 |
+| `README.md` / `README.zh-CN.md` / `README.zh-TW.md` | 英文默认 + 简繁三语 1:1 对齐 | 仓库定位、一条命令接入概览、11 平台支持总表与折叠安装速览、CLI 子命令速查、多语言优先级、旧版升级入口、常见问题、开发入口 | 逐参数 CLI 手册、各平台钩子与配置明细、服务端内部架构或部署运维步骤 |
 | [packages/cli/README.md](../packages/cli/README.md) | 英文 | `@kioku-memory/cli` 全部子命令、参数、交互控制台按键、配置与环境变量参考（随 npm 包一并发布） | 各平台插件内部钩子实现、仓库 CI 与发版配置 |
 | `plugins/<platform>/README.md` | 英文 | 对应平台插件的安装步骤、钩子触发时机、`kioku setup` 修改项、本机入口限制与排障说明（`openclaw` 与 `opencode` 随 npm 包发布） | 其他平台细节、跨平台 CLI 通用参考、服务端表结构与后端配置 |
 | [docs/README.md](README.md) | 英文 | 全仓文档导航索引、目录与命名速览、「按问题找事实源」映射 | 重复书写规范正文或具体操作手册 |
@@ -52,7 +52,7 @@
 
 | 文档常写事实 | 权威代码源 |
 |---|---|
-| 支持平台清单、安装命令与平台配置适配器 | `packages/cli/src/platforms.ts`、`packages/cli/src/{claudeCode,codex,gemini,agy,opencode,pi,hermes,openclaw,dsh,zcode}.ts` |
+| 支持平台清单、安装命令与平台配置适配器 | `packages/cli/src/platforms.ts`、`packages/cli/src/{claudeCode,codex,gemini,agy,opencode,pi,omp,hermes,openclaw,dsh,zcode}.ts` |
 | CLI 子命令分发、参数与帮助文案 | `packages/cli/src/index.ts`、`packages/cli/src/commands/{status,manage,memory,cred,migrate,lang}.ts`、`packages/cli/src/{login,setup,install,doctor,clean,import,connect}.ts` |
 | 零依赖共用运行时、`kioku run` 与 MCP/生命周期转发 | `packages/core/lib/{kioku,run,mcp,lifecycle,http,config,profile,redact,command,text,usage}.mjs` |
 | 三语国际化、语言解析优先级与词典 | `packages/core/lib/i18n.mjs`、`packages/cli/src/i18n/index.ts`、`packages/cli/src/i18n/messages/{en,zh-CN,zh-TW}/*.ts`、`plugins/hermes/i18n.py` |
@@ -88,7 +88,7 @@
 
 - **`scripts/lint/comments.sh`（配置见 `scripts/lint/comments.conf`）**：默认排除 `docs/*`、`CHANGELOG.md` 与 `pnpm-lock.yaml`，但**主动扫描 `AGENTS.md`、`*/AGENTS.md`、`CLAUDE.md` 与源码、脚本、YAML 文件**。凡是写入 `AGENTS.md` 的内容，不得包含需求号、阶段号、章节号（`§`）、工单号（`#123`）、无小数点的迭代版本标记（如 `v1`、`v2`）等流程编号，必须直接陈述规则本身。
 - **`scripts/ci/changed-kind.sh` 与 `e2e.yml`**：当 PR 仅改动 `docs/*`、根目录 `*.md`、`LICENSE*`、`.github/ISSUE_TEMPLATE/*` 或 `.gitea/ISSUE_TEMPLATE/*` 时，输出 `code=false`，CI 仅执行 `scripts/check.sh --quick`；**若改动子目录里的 `.md` 文件（例如 `packages/cli/README.md`、`plugins/*/README.md`），`changed-kind.sh` 会判定 `code=true` 并触发完整门禁 `scripts/check.sh --full`，同时命中 `.github/workflows/e2e.yml` 的 `packages/cli/**` / `plugins/**` 路径过滤而触发端到端实测**。
-- **`scripts/sync-core.mjs` 与 `vendored.test.mjs`**：纯文档改动不涉及副本同步；若联动改动了 `packages/core/lib/` 下的文案或逻辑（例如 `i18n.mjs`、`run.mjs`），必须运行 `node scripts/sync-core.mjs` 同步到 9 个 JS 插件目录（Hermes 为 Python 不收副本），否则 `vendored.test.mjs` 与 `publish-npm.sh` 均会失败。
+- **`scripts/sync-core.mjs` 与 `vendored.test.mjs`**：纯文档改动不涉及副本同步；若联动改动了 `packages/core/lib/` 下的文案或逻辑（例如 `i18n.mjs`、`run.mjs`），必须运行 `node scripts/sync-core.mjs` 同步到 10 个 JS 插件目录（Hermes 为 Python 不收副本），否则 `vendored.test.mjs` 与 `publish-npm.sh` 均会失败。
 - **`scripts/ci/publish-npm.sh` 与 `scripts/ci/release-page.sh`**：`publish-npm.sh` 发布公开 npm 包（`packages/cli`、`plugins/openclaw`、`plugins/opencode`）时会临时把根目录 `LICENSE`、`NOTICE` 复制进包目录，并连同包内 `README.md` 一并上传至 npm；`release-page.sh` 硬编码读取根目录 `CHANGELOG.md` 下的 `## [<version>]` 小节，必须保持文件名与一级版本标题格式稳定。
 - **`.githooks/` 与 `scripts/ci/*.sh` 受管文件**：顶部注释与报错信息直接指向 `CONTRIBUTING.md` 的「受管文件」「提交规范」章节，不得移动根目录 `CONTRIBUTING.md`。
 - **`.prettierignore`**：全局忽略 `*.md`，Markdown 排版与链接正确性不经 Prettier 格式化，须靠自检命令把关。

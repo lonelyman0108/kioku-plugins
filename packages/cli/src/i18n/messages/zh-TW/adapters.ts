@@ -287,6 +287,26 @@ export const adapterMessages = {
   'adapters.pi.inspect.mcpRegistered': 'MCP 服務由擴充套件於工作階段開始時註冊',
   'adapters.pi.inspect.noBuiltinMemory': 'pi 沒有內建的長期記憶需要停用',
 
+  'adapters.omp.undoUninstallHint':
+    '若需解除安裝擴充目錄：移除 {dir}（或執行 kioku uninstall omp）',
+  'adapters.omp.setupDone': 'Oh My Pi 已設定完成，開啟新工作階段生效。',
+  'adapters.omp.installExtensionHint':
+    '接下來安裝託管擴充套件：執行 kioku connect omp（或 kioku upgrade omp）',
+  'adapters.omp.inspect.missingProfile':
+    '缺少 kioku setup omp 寫入的服務位址與存取金鑰，擴充套件不會生效：執行 kioku setup omp',
+  'adapters.omp.inspect.extensionOk': 'Oh My Pi 已安裝 kioku 擴充套件',
+  'adapters.omp.inspect.extensionMissing':
+    'Oh My Pi 尚未安裝 kioku 擴充套件：執行 kioku connect omp（或 kioku upgrade omp）自動安裝',
+  'adapters.omp.inspect.mcpShadowing':
+    '{files} 中手動設定了 kioku MCP 服務，會與擴充套件橋接的原生工具重複：建議移除',
+  'adapters.omp.inspect.toolsBridged':
+    '擴充套件透過本機工具清單快取橋接原生工具，不在 omp 設定中儲存明文金鑰',
+  'adapters.omp.inspect.builtinMemoryOn':
+    '{file} 中啟用了 Oh My Pi 內建記憶（memory.backend: {backend}），建議設為 off 避免與 Kioku 重複記錄',
+  'adapters.omp.inspect.builtinMemoryOff': 'Oh My Pi 內建記憶未啟用（memory.backend: off）',
+  'adapters.omp.inspect.sharedPiAgentDir':
+    'PI_CODING_AGENT_DIR 使 Oh My Pi 與 pi 共用目錄 {dir}，建議改用 PI_CONFIG_DIR 或 OMP_PROFILE 隔離',
+
   'adapters.zcode.installHintLocal':
     '執行 kioku connect zcode 自動啟用，在 ZCode 桌面端外掛市集新增本機路徑 {path}，或手動執行：\n  zcode plugins marketplace add {quotedPath}\n  zcode plugins install kioku@kioku\n  zcode plugins enable kioku@kioku',
   'adapters.zcode.installHintGeneric':

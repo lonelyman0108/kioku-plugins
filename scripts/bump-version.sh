@@ -32,6 +32,7 @@ json_manifests=(
   plugins/agy/plugin.json
   plugins/zcode/.zcode-plugin/plugin.json
   plugins/pi/package.json
+  plugins/omp/package.json
   plugins/dsh/package.json
 )
 

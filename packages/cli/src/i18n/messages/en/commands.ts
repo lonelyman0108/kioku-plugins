@@ -653,6 +653,8 @@ Migrate legacy client plugins, caches, and revoked access keys to the latest Kio
     'Legacy plugin source was not removed; skipped plugin reinstall to avoid conflicts',
   'commands.migrate.manualDirNotice':
     'Plugin directory is manually managed ({dir}); replace it manually with kioku-plugins/plugins/agy',
+  'commands.migrate.manualDirNoticeOmp':
+    'Extension directory is manually managed ({dir}); replace it manually with kioku-plugins/plugins/omp',
   'commands.migrate.phaseReauth': 'Batch re-authorization:',
   'commands.migrate.reauthIssued': 'Issued new access key',
   'commands.migrate.reauthSkipped': 'Not selected on authorization page',
@@ -869,6 +871,8 @@ and duplicate shadowing MCP entries. Only client-side configs are modified; serv
     'Manual {label} in {file} shadows the MCP server registered by the plugin',
   'commands.clean.selfShadowPi':
     'Manual {label} in {file} shadows the MCP server registered by the extension',
+  'commands.clean.selfShadowOmp':
+    'Manual {label} in {file} duplicates native tools bridged by the extension',
   'commands.clean.selfShadowAgyLegacy':
     'Duplicate legacy {label} remains in old Antigravity config {file}',
   'commands.clean.selfShadowClaude':
@@ -881,6 +885,9 @@ and duplicate shadowing MCP entries. Only client-side configs are modified; serv
   'commands.uninstall.agyT3LinksCleared': 'Removed {count} T3 Code Antigravity plugin link(s)',
   'commands.uninstall.agyManualDir':
     'Found unmanaged Antigravity plugin directory; left untouched: {dir}',
+  'commands.uninstall.ompRemoved': 'Removed managed Oh My Pi extension directory',
+  'commands.uninstall.ompManualDir':
+    'Found unmanaged Oh My Pi extension directory; left untouched: {dir}',
   'commands.uninstall.opencodeRemoved': 'Removed Kioku plugin from {count} OpenCode config file(s)',
   'commands.uninstall.opencodeRemovedWithCache':
     'Removed Kioku plugin from {count} OpenCode config file(s) and cleared local cache',

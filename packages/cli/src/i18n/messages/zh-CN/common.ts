@@ -123,6 +123,7 @@ export const commonMessages = {
   'common.platforms.codex.after':
     '打开 Codex，在 /hooks（桌面端在 Settings > Hooks）里信任 kioku 的三个钩子，新开会话生效',
   'common.platforms.pi.after': '新开 pi 会话（或 /reload）生效',
+  'common.platforms.omp.after': '新开 Oh My Pi 会话生效（无需写入明文密钥到 omp 配置）',
   'common.platforms.hermes.after': '新开 Hermes 会话生效',
   'common.platforms.openclaw.after': '重启网关之后生效',
   'common.platforms.dsh.after':
@@ -316,6 +317,8 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.login.legacyServer': '服务端版本较旧，需要逐个确认',
   'common.login.rejected': 'Kioku 拒绝了这次申请',
   'common.login.rejectedWithReason': 'Kioku 拒绝了这次申请：{reason}',
+  'common.login.unsupportedRuntimeFamily':
+    '当前 Kioku 服务端暂不支持 {name}（runtimeFamily: {family}）：请升级 Kioku 服务端后重试',
   'common.login.unsupportedByServer':
     '这个 Kioku 还不支持浏览器授权：升级服务端，或者用 kioku setup 手动填访问密钥',
   'common.login.tooManyPending': '待确认的申请太多，稍后再试',
@@ -366,6 +369,7 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.sources.unsupported.codex':
     'Codex 自带的 Memories 存在它自己的数据库里，格式未公开，无法迁移；它在本地默认处于关闭状态',
   'common.sources.unsupported.pi': 'pi 没有自带的长期记忆',
+  'common.sources.unsupported.omp': 'Oh My Pi 内置记忆默认关闭，暂不支持直接迁移其内部存储',
   'common.sources.unsupported.dsh': 'DeepSeek Harness 没有自带的长期记忆',
   'common.sources.unsupported.opencode': 'OpenCode 没有自带的长期记忆文件',
   'common.sources.unsupported.gemini': 'Gemini CLI 没有自带的独立长期记忆目录',
@@ -435,11 +439,14 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.legacy.codexOutdated': '重构前的 Codex 插件',
   'common.legacy.agyOutdated': '重构前的 Antigravity 插件',
   'common.legacy.agyVersionOutdated': '旧版本 Antigravity 插件（{version}）',
+  'common.legacy.ompOutdated': '旧版本 Oh My Pi 扩展',
+  'common.legacy.ompVersionOutdated': '旧版本 Oh My Pi 扩展（{version}）',
   'common.legacy.geminiOutdated': '重构前的 Gemini CLI 扩展',
   'common.legacy.hermesOutdated': '重构前的 Hermes 记忆插件',
   'common.legacy.openclawOutdated': '旧版本 OpenClaw 插件',
   'common.legacy.zcodeVersionOutdated': '旧版本 ZCode 插件（{version}）',
   'common.legacy.openclawStaleCache': '包含旧版工具清单的 OpenClaw 插件缓存',
+  'common.legacy.ompStaleCache': '包含旧版工具清单的 Oh My Pi 扩展缓存',
   'common.legacy.claudeRemoved': '已移除 Claude Code 旧插件市场来源（{names}）',
   'common.legacy.claudeRemoveFailed': '未能自动移除 Claude Code 旧插件市场来源，请在会话内手动移除',
   'common.legacy.claudeNoCmd': '未找到 claude 命令，请在 Claude Code 会话内先移除旧插件市场来源',
@@ -455,6 +462,7 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.installer.labelAgy': ' Antigravity 插件',
   'common.installer.labelGemini': ' Gemini CLI 扩展',
   'common.installer.labelZcode': ' ZCode 插件',
+  'common.installer.labelOmp': ' Oh My Pi 扩展',
   'common.installer.manualDirExists': '{label}目录已存在（手动管理：{dir}）',
   'common.installer.alreadyInstalledVersion': '{label}已安装（版本 {version}）',
   'common.installer.bundleInstalled': '已安装{label}到 {dir}',
@@ -646,6 +654,19 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.conflicts.piExt': 'pi 扩展 {target}',
   'common.conflicts.piPackageEntry': '{file} 的 packages 里的 {source}',
   'common.conflicts.piExtRemoved': '已移除 pi 扩展 {source}',
+  'common.conflicts.ompExt': 'Oh My Pi 扩展 {target}',
+  'common.conflicts.ompPluginDup': '{file} 里通过 omp plugin 重复安装了 {pkg}',
+  'common.conflicts.ompPluginThirdParty': '{file} 里通过 omp plugin 安装了记忆插件 {pkg}',
+  'common.conflicts.ompPluginDupHint': '运行 omp plugin uninstall {pkg} 避免冲突或重复加载',
+  'common.conflicts.ompManualDir': '手动维护的 Oh My Pi 扩展目录 {dir}（缺少托管标记）',
+  'common.conflicts.ompManualDirHint':
+    'kioku upgrade omp 不会覆盖手动目录，如需托管更新请移除后重装',
+  'common.conflicts.ompSharedPiDir':
+    'PI_CODING_AGENT_DIR 使 Oh My Pi 与 pi 共用目录 {dir}，两边扩展可能互相加载',
+  'common.conflicts.ompSharedPiDirHint': '建议改用 PI_CONFIG_DIR 或 OMP_PROFILE 隔离 Oh My Pi 目录',
+  'common.conflicts.ompBuiltinMemoryTool': 'Oh My Pi 内置记忆',
+  'common.conflicts.ompBuiltinMemorySummary': '{file} 中启用了 memory.backend: {backend}',
+  'common.conflicts.ompBuiltinMemoryHint': '建议将 memory.backend 设为 off，避免与 Kioku 重复记录',
   'common.conflicts.packagesGone': 'packages 已不在',
   'common.conflicts.alreadyGone': '已不在',
   'common.conflicts.dshManagedBlock': '{file} 里的 Lore 托管块',
