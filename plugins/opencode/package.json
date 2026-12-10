@@ -1,6 +1,6 @@
 {
   "name": "@kioku-memory/plugin-opencode",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Kioku long-term memory plugin for OpenCode: injects boot context on session start, recalls relevant memories on each prompt, records session summaries after each turn, and registers the Kioku MCP server",
   "license": "Apache-2.0",
   "homepage": "https://github.com/lonelyman0108/kioku-plugins/tree/main/plugins/opencode",

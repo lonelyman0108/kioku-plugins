@@ -2,6 +2,32 @@
 
 ## [未发布]
 
+## [1.2.0] - 2026-12-10
+
+Aligned with Kioku server `v1.3.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.2.0`; all 11 platform plugins and manifests are synced at `1.2.0` on `main`.
+
+### Features
+
+- **Oh My Pi (`omp`) Native Extension & Full CLI Support**: Added the standalone `plugins/omp` extension (bundled and managed by `@kioku-memory/cli` into `<agentDir>/extensions/kioku/` with `.kioku-managed.json`), bridging Kioku tools via `pi.registerTool` with tiered exposure (4 top-level `essential` tools + 5 `discoverable` catalog commands, local cache sync, and background refresh), automatic write-tool hiding in subagents, stealth `boot` / `recall` injection (`display: false` with `bootNonce` delivery verification), long-session history filtering, and `turn.end` reporting. Integrated Oh My Pi across all CLI commands (`connect`, `login`, `setup`, `install`, `upgrade`, `uninstall`, `doctor`, `status`, `clean`, `migrate`, and TUI) in English, Simplified Chinese, and Traditional Chinese, resolving active agent directories via `omp config path` with `OMP_PROFILE` / `PI_PROFILE`, `PI_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, and `XDG_DATA_HOME` conflict detection. When connected to older Kioku servers that do not yet recognize `runtimeFamily: "omp"`, batch authorization splits out `omp` with clear upgrade guidance without downgrading to `generic` or blocking other clients in the same batch. Added `"omp": { "extensions": [] }` in root `package.json` to prevent `omp plugin install` from falling back to `plugins/pi` (#68).
+- **Antigravity T3 Code Isolated-Profile Compatibility**: Added boundary-anchored `extractUserPrompt` in `plugins/agy` hooks to unwrap T3 Code `<t3_code_instructions>` and `<runtime_info>` templates and extract the real `<user_request>` content cleanly (supporting nested tags and `Context handoff` while preventing empty prompts from reusing prior turns on `turn.end`). Extended CLI Antigravity detection, TUI, `kioku doctor agy`, `kioku upgrade --check`, and uninstall/cleanup to maintain idempotent single-plugin symlinks (`<profile>/config/plugins/kioku -> ~/.gemini/config/plugins/kioku`) across `~/.t3/userdata/providers/antigravity/*` on macOS and Linux while preserving sibling plugins, local directories, and external symlinks (#67).
+
+### Maintenance
+
+- **Formal Tag-Only npm Releases**: Removed the automated `main`-branch `edge` npm preview release workflow so packages are published exclusively from formal `v*` version tags; CLI semver checks remain compatible with `-edge` versions so prior `@edge` users transition smoothly back to `latest` (#66).
+
+---
+
+与 Kioku 服务端 `v1.3.0`（`api: 3`）同步对齐。`@kioku-memory/cli`、`@kioku-memory/openclaw` 与 `@kioku-memory/plugin-opencode` 一并发布至 `1.2.0`，全部 11 个平台插件清单与源码已随主干同步至 `1.2.0`。
+
+### 新功能
+
+- **Oh My Pi（`omp`）原生扩展与全链路 CLI 支持**：新增独立插件 `plugins/omp`（纳入 `@kioku-memory/cli` 内嵌托管并部署至 `<agentDir>/extensions/kioku/`，含 `.kioku-managed.json` 标记），通过 `pi.registerTool` 分层曝光 Kioku 工具（4 个 `essential` 顶层工具 + 5 个 `discoverable` 折叠命令，支持本地缓存同步注册与后台刷新），子代理自动隐藏写工具，主会话支持 `display: false` 隐身注入、`bootNonce` 精确落地确认、长会话历史过滤与 `turn.end` 上报；全套命令行（`connect`、`login`、`setup`、`install`、`upgrade`、`uninstall`、`doctor`、`status`、`clean`、`migrate` 与 TUI）及三语词典同步接入，优先经 `omp config path` 解析生效目录并支持 `OMP_PROFILE` / `PI_PROFILE`、`PI_CONFIG_DIR`、`PI_CODING_AGENT_DIR` 与 `XDG_DATA_HOME` 冲突扫描；连接尚不支持 `runtimeFamily: "omp"` 的旧版服务端时自动将 `omp` 从批量授权中拆出并提示升级，不降级 `generic`、不影响同批其他平台；根 `package.json` 新增 `"omp": { "extensions": [] }` 防止 `omp plugin install` 误回退加载 `plugins/pi`（#68）。
+- **Antigravity 兼容 T3 Code 隔离目录与提示词解包**：`plugins/agy` 钩子新增锚定边界的 `extractUserPrompt`，自动剥离 T3 Code `<t3_code_instructions>` 与 `<runtime_info>` 模板壳并提取真实 `<user_request>` 正文（兼容嵌套标签与 `Context handoff`，防止空请求在 `turn.end` 复用上一轮输入）；CLI 探测、TUI、`kioku doctor agy`、`kioku upgrade --check` 与卸载清理同步覆盖 macOS / Linux 下 `~/.t3/userdata/providers/antigravity/*`，幂等维护单插件软链 `<profile>/config/plugins/kioku -> ~/.gemini/config/plugins/kioku` 且不影响同目录其他插件、本地真实目录或外部软链（#67）。
+
+### 工程与发布
+
+- **npm 仅保留正式版本 tag 发布**：移除 `main` 合入后自动推送 npm `edge` 预览包的工作流，npm 公开包统一由正式 `v*` tag 触发发布；CLI 仍保留 `-edge` 预发布版本比较兼容，旧 `@edge` 用户可平滑引导切回 `latest`（#66）。
+
 ## [1.1.1] - 2026-12-07
 
 Aligned with Kioku server `v1.1.1` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.1.1`; all repository-installed platform plugins and manifests are synced at `1.1.1` on `main`.
