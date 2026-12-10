@@ -2,7 +2,7 @@
 // 避免仅查单一形态导致漏判或将卸载残余误判为已安装，并隔离临时 HOME 测试与宿主机真实目录。
 
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
-import { access, readdir, readFile, stat } from 'node:fs/promises'
+import { access, lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 
@@ -132,6 +132,18 @@ export function roamingAppDataOf(env: Env): string {
     return roaming
   }
   return join(home, 'AppData', 'Roaming')
+}
+
+export function t3HomeOf(env: Env): string | null {
+  if (envValue(env, 'AGY_HOME')) return null
+  const explicit = envValue(env, 'T3CODE_HOME')?.trim()
+  const hostT3 = envValue(process.env, 'T3CODE_HOME')?.trim()
+  const isolated = isIsolatedTestHome(env)
+  if (explicit && (!isolated || !hostT3 || !samePath(explicit, hostT3))) {
+    return explicit
+  }
+  if (!hasExplicitOrHostHome(env)) return null
+  return join(userHomeOf(env), '.t3')
 }
 
 function macAppDirs(env: Env): string[] {
@@ -754,6 +766,24 @@ async function hasPlatformConfigDir(id: string, env: Env): Promise<boolean> {
       const home = userHomeOf(env)
       for (const sub of ['antigravity', 'antigravity-ide', 'antigravity-cli']) {
         if (await isDir(join(home, '.gemini', sub))) return true
+      }
+    }
+    const t3Home = t3HomeOf(env)
+    if (t3Home) {
+      const root = join(t3Home, 'userdata', 'providers', 'antigravity')
+      const entries = await readdir(root).catch(() => [] as string[])
+      for (const name of entries) {
+        if (name.startsWith('.')) continue
+        const profileDir = join(root, name)
+        const st = await lstat(profileDir).catch(() => null)
+        if (!st?.isDirectory()) continue
+        const hasConfig = (await lstat(join(profileDir, 'config')).catch(() => null))?.isDirectory()
+        const hasAcp = (
+          await lstat(join(profileDir, 'antigravity-acp')).catch(() => null)
+        )?.isDirectory()
+        if (hasConfig || hasAcp) {
+          return true
+        }
       }
     }
     return false

@@ -825,6 +825,7 @@ export async function upgradeCommand(
         installedVersion: row.installedVersion ?? null,
         pluginUpdate: row.pluginUpdate ?? null,
         hasConfigDrift: Boolean(row.hasConfigDrift),
+        ...(row.t3PluginUnsynced ? { t3PluginUnsynced: row.t3PluginUnsynced } : {}),
         hasLegacy: Boolean(
           row.legacyPlugin?.legacySource ||
           row.legacyPlugin?.outdatedPlugin ||
@@ -909,8 +910,16 @@ export async function upgradeCommand(
           parts.push(tr('commands.upgrade.itemDrift'))
           anyActionable = true
         }
+        if (row.t3PluginUnsynced) {
+          parts.push(tr('commands.upgrade.itemT3Sync', { count: row.t3PluginUnsynced }))
+          anyActionable = true
+        }
         const icon =
-          upd?.status === 'outdated' || hasLegacy || row.hasConfigDrift || row.plugin === false
+          upd?.status === 'outdated' ||
+          hasLegacy ||
+          row.hasConfigDrift ||
+          Boolean(row.t3PluginUnsynced) ||
+          row.plugin === false
             ? '!'
             : upd?.status === 'up-to-date' || upd?.status === 'ahead'
               ? '✓'
@@ -983,6 +992,7 @@ export async function upgradeCommand(
             plain,
             login: null,
             hints: false,
+            skipPluginLinkSync: true,
           },
         )
       } catch (err) {

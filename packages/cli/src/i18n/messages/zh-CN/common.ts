@@ -461,6 +461,9 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.installer.bundleUpgraded': '已更新{label}到 {dir}',
   'common.installer.agyReenabled': '已重新启用 Antigravity 插件（已解除 config.json 中的禁用状态）',
   'common.installer.agyEnabledSuffix': '{message}（并已在 config.json 中启用）',
+  'common.installer.agyT3Synced':
+    '已同步 kioku 插件链接到 {count} 个 T3 Code 的 Antigravity 配置目录',
+  'common.installer.agyT3SyncedSuffix': '{message}（并已同步 {count} 个 T3 Code 配置目录）',
   'common.installer.unknownPlatform': '不认识的平台 {id}',
   'common.installer.alreadyInstalled': '{name} 插件已安装',
   'common.installer.opencodeUpgraded': '已更新 {count} 处 OpenCode 插件配置为 {plugin}',

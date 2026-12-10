@@ -14,7 +14,7 @@ import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { forwardAgyEvent } from '../hooks/forward.mjs'
+import { extractUserPrompt, forwardAgyEvent } from '../hooks/forward.mjs'
 
 const KEY = 'kioku_test_key'
 
@@ -719,5 +719,160 @@ describe('Antigravity Kioku 钩子', () => {
     } finally {
       rmSync(emptyDir, { recursive: true, force: true })
     }
+  })
+
+  it('解包 T3 Code 指令包装与运行信息，保留真实提问并兼容上下文交接与嵌套标签', async () => {
+    const wrapped = [
+      '<t3_code_instructions>',
+      '## T3 Code interaction mode: Default',
+      'x'.repeat(2000),
+      '</t3_code_instructions>',
+      '',
+      '<user_request>',
+      '查一下 <user_request>示例</user_request> 的解析逻辑',
+      '</user_request><runtime_info>In case you are asked: running in T3 Code.</runtime_info>',
+    ].join('\n')
+
+    expect(extractUserPrompt(wrapped)).toBe('查一下 <user_request>示例</user_request> 的解析逻辑')
+
+    const handoffWrapped = [
+      '<t3_code_instructions>',
+      '## T3 Code instructions',
+      '</t3_code_instructions>',
+      '',
+      '<user_request>',
+      'Context handoff (full_thread_summary):',
+      'Provider context handoff. Thread: abc',
+      '',
+      '[Historical user]',
+      '旧问题',
+      '',
+      'User message:',
+      '真正的后续问题',
+      '</user_request><runtime_info>running in T3 Code</runtime_info>',
+    ].join('\n')
+    expect(extractUserPrompt(handoffWrapped)).toBe('真正的后续问题')
+
+    expect(
+      extractUserPrompt(
+        '<user_request>\n仅附带运行信息的续轮提问\n</user_request><runtime_info>info</runtime_info>',
+      ),
+    ).toBe('仅附带运行信息的续轮提问')
+    expect(extractUserPrompt('普通提问含 <user_request>标签</user_request> 原样保留')).toBe(
+      '普通提问含 <user_request>标签</user_request> 原样保留',
+    )
+    expect(
+      extractUserPrompt(
+        '<t3_code_instructions>rules</t3_code_instructions>\n<user_request>\n  \n</user_request>',
+      ),
+    ).toBe('')
+
+    // 锚定边界：普通提问引用同名标签、以 </runtime_info> 结尾或外层无 <t3_code_instructions> 的续轮均不误伤
+    const quotedTags =
+      '请检查 forward.mjs 里 <t3_code_instructions>rules</t3_code_instructions> 和 <user_request>示例</user_request> 的逻辑'
+    expect(extractUserPrompt(quotedTags)).toBe(quotedTags)
+    expect(extractUserPrompt('请解释 <runtime_info>foo</runtime_info>')).toBe(
+      '请解释 <runtime_info>foo</runtime_info>',
+    )
+    expect(
+      extractUserPrompt(
+        '<user_request>\n请解释 <t3_code_instructions>abc</t3_code_instructions>\n</user_request><runtime_info>info</runtime_info>',
+      ),
+    ).toBe('请解释 <t3_code_instructions>abc</t3_code_instructions>')
+
+    // 大写外层 <USER_REQUEST> + 尾部附加元信息块线性剥离
+    const outerEnvelope = [
+      '<USER_REQUEST>',
+      '<t3_code_instructions>',
+      'rules',
+      '</t3_code_instructions>',
+      '',
+      '<user_request>',
+      '外层包装真实问题',
+      '</user_request><runtime_info>info</runtime_info>',
+      '</USER_REQUEST>',
+      '<ADDITIONAL_METADATA>time</ADDITIONAL_METADATA>',
+      '<USER_SETTINGS_CHANGE>model</USER_SETTINGS_CHANGE>',
+    ].join('\n')
+    expect(extractUserPrompt(outerEnvelope)).toBe('外层包装真实问题')
+
+    // CRLF 交接格式与空 User message：不泄漏历史交接全文
+    const crlfHandoff =
+      '<t3_code_instructions>rules</t3_code_instructions>\r\n<user_request>\r\nContext handoff (full):\r\nold\r\nUser message:\r\nCRLF 后续问题\r\n</user_request><runtime_info>info</runtime_info>'
+    expect(extractUserPrompt(crlfHandoff)).toBe('CRLF 后续问题')
+    const emptyHandoff =
+      '<t3_code_instructions>rules</t3_code_instructions>\n<user_request>\nContext handoff (full):\nold\nUser message:\n\n</user_request>'
+    expect(extractUserPrompt(emptyHandoff)).toBe('')
+
+    const transcript = join(dir, 'transcript-t3.jsonl')
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: wrapped }),
+        JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: '已核对解析逻辑。' }),
+      ].join('\n') + '\n',
+    )
+
+    const recall = await forwardAgyEvent(
+      'prompt.submit',
+      JSON.stringify({
+        conversationId: 'conv-t3',
+        lastUserInput: wrapped,
+        transcriptPath: transcript,
+        workspacePaths: [dir],
+      }),
+      env,
+    )
+    expect(recall).toEqual({ injectSteps: [{ systemMessage: { systemMessage: 'AGY_RECALL' } }] })
+
+    await forwardAgyEvent(
+      'turn.end',
+      JSON.stringify({
+        conversationId: 'conv-t3',
+        lastUserInput: wrapped,
+        transcriptPath: transcript,
+      }),
+      env,
+    )
+
+    // 下一轮为仅带模板壳的空请求时，turn.end 不得回落复用上一轮的 prev.prompt
+    const emptyTurnInput =
+      '<t3_code_instructions>rules</t3_code_instructions>\n<user_request>\n  \n</user_request><runtime_info>info</runtime_info>'
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: wrapped }),
+        JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: '已核对解析逻辑。' }),
+        JSON.stringify({ step_index: 3, type: 'USER_INPUT', content: emptyTurnInput }),
+        JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', content: '收到图片。' }),
+      ].join('\n') + '\n',
+    )
+    const emptyRecall = await forwardAgyEvent(
+      'prompt.submit',
+      JSON.stringify({
+        conversationId: 'conv-t3',
+        lastUserInput: emptyTurnInput,
+        transcriptPath: transcript,
+      }),
+      env,
+    )
+    expect(emptyRecall).toEqual({})
+    await forwardAgyEvent(
+      'turn.end',
+      JSON.stringify({
+        conversationId: 'conv-t3',
+        lastUserInput: emptyTurnInput,
+        transcriptPath: transcript,
+      }),
+      env,
+    )
+
+    expect(events.map((e) => e.event)).toEqual(['prompt.submit', 'turn.end'])
+    expect(events[0].prompt).toBe('查一下 <user_request>示例</user_request> 的解析逻辑')
+    expect(events[1]).toMatchObject({
+      sessionId: 'conv-t3',
+      user: '查一下 <user_request>示例</user_request> 的解析逻辑',
+      reply: '已核对解析逻辑。',
+    })
   })
 })

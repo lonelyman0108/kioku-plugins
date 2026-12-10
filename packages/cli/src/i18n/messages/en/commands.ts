@@ -197,6 +197,7 @@ and refresh the local MCP tool list cache.
   'commands.upgrade.itemUnknown': 'version unknown',
   'commands.upgrade.itemLegacy': 'legacy plugin or cache detected',
   'commands.upgrade.itemDrift': 'managed config needs sync',
+  'commands.upgrade.itemT3Sync': '{count} T3 Code profile(s) missing plugin link',
   'commands.upgrade.allUpToDate': 'CLI and detected plugins are all up to date',
   'commands.upgrade.dryRunSyncConfig': 'sync managed config',
   'commands.upgrade.dryRunRemoveLegacy': 'remove legacy plugin source',
@@ -877,6 +878,7 @@ and duplicate shadowing MCP entries. Only client-side configs are modified; serv
   'commands.uninstall.pluginAbsent': 'Kioku plugin is not installed for {name}',
   'commands.uninstall.agyRemoved': 'Removed managed Antigravity plugin directory',
   'commands.uninstall.agyConfigCleared': 'Cleared plugins.kioku entry in Antigravity config',
+  'commands.uninstall.agyT3LinksCleared': 'Removed {count} T3 Code Antigravity plugin link(s)',
   'commands.uninstall.agyManualDir':
     'Found unmanaged Antigravity plugin directory; left untouched: {dir}',
   'commands.uninstall.opencodeRemoved': 'Removed Kioku plugin from {count} OpenCode config file(s)',

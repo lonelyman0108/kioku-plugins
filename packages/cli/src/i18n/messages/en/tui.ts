@@ -70,6 +70,7 @@ export const tuiMessages = {
   'tui.panel.detail.pendingUnknown': ' (unmigrated: unknown)',
   'tui.panel.detail.pendingCount': ' ({count} pending)',
   'tui.panel.detail.localMemory': 'Local memories: {count}{pending}',
+  'tui.panel.detail.t3PluginUnsynced': 'T3 Code profile(s) missing plugin link ({count})',
   'tui.panel.detail.legacySource': 'Legacy plugin source {source}',
   'tui.panel.detail.outdatedPlugin': 'Outdated plugin {info}',
   'tui.panel.detail.conflicts': 'Conflicts: {tools}',
@@ -372,6 +373,8 @@ export const tuiMessages = {
   'tui.detail.labelMemory': 'Auto memory',
   'tui.detail.labelConfigState': 'Config state',
   'tui.detail.configDriftDesc': '! Managed config drifted (press Enter or p to sync)',
+  'tui.detail.t3PluginUnsyncedDesc':
+    '! {count} T3 Code profile(s) missing plugin link (press Enter or p to sync)',
   'tui.detail.labelLegacySource': 'Legacy source',
   'tui.detail.labelLegacyPlugin': 'Old plugin',
   'tui.detail.labelLegacyCache': 'Tool cache',
@@ -419,6 +422,8 @@ export const tuiMessages = {
     'A newer plugin version is available: press Enter or p to update and sync managed config.',
   'tui.guidance.configDrift':
     'Managed config drifted from expected settings: press Enter or p to sync and refresh cache.',
+  'tui.guidance.t3PluginUnsynced':
+    'Found {count} T3 Code Antigravity profile(s) missing the kioku plugin link: press Enter or p to sync without re-authorizing.',
   'tui.guidance.manualPluginOn':
     'Plugin enabled in /plugin; configure server URL & key there, or press Enter for browser authorization.',
   'tui.guidance.manualPluginOff':

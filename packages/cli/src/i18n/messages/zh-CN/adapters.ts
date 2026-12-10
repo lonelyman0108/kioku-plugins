@@ -44,6 +44,13 @@ export const adapterMessages = {
   'adapters.agy.inspect.pluginOk': 'Antigravity 已安装 kioku 插件',
   'adapters.agy.inspect.pluginDisabled':
     'Antigravity 的 kioku 插件在 {file} 中处于禁用状态：运行 kioku upgrade agy，或在桌面端设置 / agy plugin enable kioku 重新启用',
+  'adapters.agy.t3SyncPlan': '将同步 kioku 插件链接到 {count} 个 T3 Code 的 Antigravity 配置目录',
+  'adapters.agy.t3Synced': '已同步 kioku 插件链接到 {count} 个 T3 Code 的 Antigravity 配置目录',
+  'adapters.agy.inspect.t3SyncOk': 'T3 Code 的 Antigravity 配置目录已同步 kioku 插件（{count} 个）',
+  'adapters.agy.inspect.t3SyncMissing':
+    '检测到 {count} 个 T3 Code 的 Antigravity 配置目录尚未同步 kioku 插件：运行 kioku setup agy 或 kioku upgrade agy',
+  'adapters.agy.inspect.t3SyncWinNote':
+    '检测到 {count} 个 T3 Code 的 Antigravity 隔离配置目录；Windows 上 Antigravity 会忽略目录联接，插件需等待 T3 Code 上游支持或手动同步',
   'adapters.agy.inspect.noBuiltinMemory': 'Antigravity 没有自带的长期记忆要停用',
 
   'adapters.claude.memoryName': '自动记忆（auto memory）',

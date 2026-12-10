@@ -17,6 +17,7 @@ import {
   resolvePlatformCommand,
   resolvePlatformCommandDetailed,
   roamingAppDataOf,
+  t3HomeOf,
 } from '../detection.ts'
 import { resolveIdentity, writeCliPreferences } from '../identity.ts'
 import { detectPlatform } from '../platforms.ts'
@@ -950,6 +951,27 @@ describe('跨模块集成：identity 会话自动识别、connect 不预选 conf
       expect(geminiOpt?.hint).toBe('仅发现配置，未找到程序')
     } finally {
       spy.mockRestore()
+    }
+  })
+
+  it('t3HomeOf 正确处理测试隔离 HOME、显式 T3CODE_HOME、AGY_HOME 抑制与空环境变量', () => {
+    const customT3 = join(tmp, 'custom-t3')
+    expect(t3HomeOf({})).toBeNull()
+    expect(t3HomeOf({ HOME: tmp })).toBe(join(tmp, '.t3'))
+    expect(t3HomeOf({ HOME: tmp, T3CODE_HOME: customT3 })).toBe(customT3)
+    expect(t3HomeOf({ HOME: tmp, AGY_HOME: join(tmp, 'agy'), T3CODE_HOME: customT3 })).toBeNull()
+
+    const prevHostT3 = process.env.T3CODE_HOME
+    try {
+      const hostSimulated = join(tmp, 'host-t3')
+      process.env.T3CODE_HOME = hostSimulated
+      // 隔离测试 HOME 继承宿主 T3CODE_HOME 时不串到宿主目录
+      expect(t3HomeOf({ ...process.env, HOME: tmp })).toBe(join(tmp, '.t3'))
+      // 显式指定不同于宿主的 T3CODE_HOME 时生效
+      expect(t3HomeOf({ ...process.env, HOME: tmp, T3CODE_HOME: customT3 })).toBe(customT3)
+    } finally {
+      if (prevHostT3 === undefined) delete process.env.T3CODE_HOME
+      else process.env.T3CODE_HOME = prevHostT3
     }
   })
 })
