@@ -147,6 +147,10 @@ function createFakeTty(cols = 104, rows = 28) {
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 
+// Windows CI 在多包并行磁盘写入时单次 safeWrite 可能超过 vi.waitFor 默认 1 秒上限，统一放宽等待超时
+const WAIT_OPTIONS = { timeout: 5_000, interval: 20 } as const
+const waitFor = <T>(fn: () => T | Promise<T>): Promise<T> => vi.waitFor(fn, WAIT_OPTIONS)
+
 async function quitWhenIdle(ttyIn: EventEmitter, done: Promise<number>): Promise<number> {
   let settled = false
   let exitCode = -1
@@ -154,13 +158,10 @@ async function quitWhenIdle(ttyIn: EventEmitter, done: Promise<number>): Promise
     settled = true
     exitCode = code
   })
-  await vi.waitFor(
-    () => {
-      if (!settled) ttyIn.emit('keypress', 'q', { name: 'q' })
-      expect(settled).toBe(true)
-    },
-    { interval: 20 },
-  )
+  await waitFor(() => {
+    if (!settled) ttyIn.emit('keypress', 'q', { name: 'q' })
+    expect(settled).toBe(true)
+  })
   return exitCode
 }
 
@@ -434,14 +435,14 @@ describe('runTui 交互工作台状态流', () => {
       CODEX_HOME: '/tmp/kioku-tui-test-none/codex',
     }
     const done = runTui({ env: emptyEnv, cwd: '/tmp', stdin: ttyIn, out, deps })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
 
     // Enter 触发接入 -> 弹出接入计划确认框 -> 按 y 确认
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('接入计划'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('接入计划'))
 
     ttyIn.emit('keypress', 'y', { name: 'y' })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const text = stripAnsi(writes.join(''))
       expect(text).toContain('B C D F - G H J K')
       expect(text).toContain('https://kioku.example.com/authorize')
@@ -450,14 +451,14 @@ describe('runTui 交互工作台状态流', () => {
     // 浏览器授权弹出层响应 [o] 打开浏览器与 [c] 复制链接
     ttyIn.emit('keypress', 'o', { name: 'o' })
     ttyIn.emit('keypress', 'c', { name: 'c' })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(copied).toEqual(['BCDF-GHJK', 'https://kioku.example.com/authorize']),
     )
 
     expect(opened).toEqual(['https://kioku.example.com/authorize'])
 
     finishConnect([{ id: 'codex', status: 'connected', client: { name: 'Codex' } }])
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(installPlugin).toHaveBeenCalledWith('codex', { env: emptyEnv, cwd: '/tmp' })
       expect(stripAnsi(writes.join(''))).toContain('已安装 Codex 插件')
       expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('正在为 Codex 安装插件并验证握手')
@@ -514,10 +515,10 @@ describe('runTui 交互工作台状态流', () => {
     }
 
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
 
     ttyIn.emit('keypress', 'd', { name: 'd' })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(doctorMock).toHaveBeenCalledOnce()
       expect(stripAnsi(writes.join(''))).toContain('Antigravity 配置正常')
       expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('正在诊断')
@@ -532,10 +533,10 @@ describe('runTui 交互工作台状态流', () => {
 
     // 经 m 打开操作菜单，上移一步选中底部「卸载插件与配置」；高危确认默认选中取消，直接 Enter 不执行
     ttyIn.emit('keypress', 'm', { name: 'm' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
     ttyIn.emit('keypress', '', { name: 'up' })
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认卸载 Antigravity'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认卸载 Antigravity'))
     ttyIn.emit('keypress', '\r', { name: 'return' })
     await flush()
     expect(uninstallPluginMock).not.toHaveBeenCalled()
@@ -543,18 +544,18 @@ describe('runTui 交互工作台状态流', () => {
 
     // 再次进入卸载并按 y 确认：先调用 uninstallPlugin 再调用 setup --undo，并输出吊销提醒
     ttyIn.emit('keypress', 'm', { name: 'm' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
     ttyIn.emit('keypress', '', { name: 'up' })
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认卸载 Antigravity'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认卸载 Antigravity'))
     ttyIn.emit('keypress', 'y', { name: 'y' })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(uninstallPluginMock).toHaveBeenCalledOnce()
       expect(callOrder).toEqual(['uninstall:agy', 'setup:agy --undo'])
     })
     expect(setupCalls).toContainEqual(['agy', '--undo', '--dry-run'])
     expect(setupCalls).toContainEqual(['agy', '--undo'])
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('/settings/keys'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('/settings/keys'))
 
     expect(await quitWhenIdle(ttyIn, done)).toBe(0)
   })
@@ -594,17 +595,17 @@ describe('runTui 交互工作台状态流', () => {
       }
 
       const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('尚未设置服务地址'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('尚未设置服务地址'))
 
       ttyIn.emit('keypress', 's', { name: 's' })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('设置服务地址'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('设置服务地址'))
 
       for (const ch of 'https://kioku.example.com/') {
         ttyIn.emit('keypress', ch, { name: ch })
       }
       ttyIn.emit('keypress', '\r', { name: 'return' })
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.join(''))).toContain('已切换到 https://kioku.example.com'),
       )
 
@@ -817,11 +818,11 @@ describe('runTui 交互工作台状态流', () => {
       out,
       deps,
     })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
 
     // 按 a 原地进入多选模式并默认仅勾选已安装客户端，右侧汇总展示形态标签
     ttyIn.emit('keypress', 'a', { name: 'a' })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const text = stripAnsi(writes.at(-1) ?? '')
       expect(text).toContain('已选 2/')
       expect(text).toContain('[x] Claude Code')
@@ -831,11 +832,11 @@ describe('runTui 交互工作台状态流', () => {
 
     // Enter 打开批量操作菜单，再按 Enter 选中「授权接入」进入接入计划确认框
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量操作（已选 2）'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量操作（已选 2）'))
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('接入计划'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('接入计划'))
     ttyIn.emit('keypress', 'y', { name: 'y' })
-    await vi.waitFor(() => expect(connectedTargets.length).toBeGreaterThan(0))
+    await waitFor(() => expect(connectedTargets.length).toBeGreaterThan(0))
     expect(connectedTargets[0]).toEqual({
       url: 'https://kioku.example.com',
       ids: ['claude-code', 'codex'],
@@ -1016,37 +1017,37 @@ describe('runTui 交互工作台状态流', () => {
     }
 
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Claude Code'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Claude Code'))
 
     // 选中 Claude Code 按 o 打开设置 → 终端与密钥页面
     ttyIn.emit('keypress', 'o', { name: 'o' })
-    await vi.waitFor(() => expect(opened[0]).toBe('https://kioku.example.com/settings/keys'))
+    await waitFor(() => expect(opened[0]).toBe('https://kioku.example.com/settings/keys'))
 
     // 移动到 pi，再向下到 Hermes（otherServer）按 i 应被拦截
     ttyIn.emit('keypress', 'j', { name: 'down' })
     ttyIn.emit('keypress', 'j', { name: 'down' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('已配地址'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('已配地址'))
     ttyIn.emit('keypress', 'i', { name: 'i' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('当前接到另一台服务器'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('当前接到另一台服务器'))
     expect(planImportMock).not.toHaveBeenCalled()
 
     // 移动回 pi（同时密钥失效 + 旧版插件：密钥失效优先级更高，列表头标 ↑1，详情提示按 M 迁移）
     ttyIn.emit('keypress', 'k', { name: 'up' })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const last = stripAnsi(writes.at(-1) ?? '')
       expect(last).toContain('密钥失效')
       expect(last).toContain('↑1')
       expect(last).toContain('按 M 查看计划并一键迁移')
     })
     ttyIn.emit('keypress', 'M', { name: 'm', shift: true })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('旧版客户端迁移计划'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('旧版客户端迁移计划'))
     const modalText = stripAnsi(writes.at(-1) ?? '')
     expect(modalText).toContain('重构前的 pi 插件')
     expect(modalText).not.toContain('┌───')
 
     ttyIn.emit('keypress', 'y', { name: 'y' })
-    await vi.waitFor(() => expect(migrateCmdMock).toHaveBeenCalledOnce())
-    await vi.waitFor(() => {
+    await waitFor(() => expect(migrateCmdMock).toHaveBeenCalledOnce())
+    await waitFor(() => {
       const last = stripAnsi(writes.at(-1) ?? '')
       expect(stripAnsi(writes.join(''))).toContain('pi 已迁移完成')
       expect(last).not.toContain('正在迁移旧版客户端')
@@ -1056,16 +1057,14 @@ describe('runTui 交互工作台状态流', () => {
     const beforeEsc = writes.length
     ttyIn.emit('keypress', '', { name: 'escape' })
     ttyIn.emit('keypress', '', { name: 'escape' })
-    await vi.waitFor(() =>
-      expect(stripAnsi(writes.slice(beforeEsc).join(''))).toContain('操作指引'),
-    )
+    await waitFor(() => expect(stripAnsi(writes.slice(beforeEsc).join(''))).toContain('操作指引'))
 
     // 按 D 打开全量诊断弹窗并用 Esc 关闭，等异步收尾后按 q 退出
     ttyIn.emit('keypress', 'D', { name: 'D' })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('全量诊断第二行'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('全量诊断第二行'))
     const beforeCloseReport = writes.length
     ttyIn.emit('keypress', '', { name: 'escape' })
-    await vi.waitFor(() => expect(writes.length).toBeGreaterThan(beforeCloseReport))
+    await waitFor(() => expect(writes.length).toBeGreaterThan(beforeCloseReport))
 
     expect(await quitWhenIdle(ttyIn, done)).toBe(0)
   })
@@ -1113,10 +1112,10 @@ describe('runTui 交互工作台状态流', () => {
       }
 
       const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
-      await vi.waitFor(() => expect(callCount).toBe(1))
+      await waitFor(() => expect(callCount).toBe(1))
 
       ttyIn.emit('keypress', 's', { name: 's' })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('设置服务地址'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('设置服务地址'))
 
       for (const ch of 'https://kioku.example.com') {
         ttyIn.emit('keypress', ch, { name: ch })
@@ -1126,7 +1125,7 @@ describe('runTui 交互工作台状态流', () => {
       // 首次初始化的慢速 defaultServerUrl 在用户确认新地址后才返回 null，不应覆盖新地址
       resolveSlowUrl(null)
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.join(''))).toContain('已切换到 https://kioku.example.com'),
       )
 
@@ -1213,6 +1212,7 @@ describe('runTui 交互工作台状态流', () => {
       let needsSetup = false
       const deps: Partial<TuiDeps> = {
         defaultServerUrl: async () => null,
+        readUpdateCache: async () => null,
         serverHealth: async () => ({
           reachable: true,
           version: '0.8.0',
@@ -1234,7 +1234,7 @@ describe('runTui 交互工作台状态流', () => {
       }
 
       const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.join(''))
         expect(text).toContain('首次使用 Kioku')
         expect(text).toContain('检测到环境变量 KIOKU_URL')
@@ -1243,7 +1243,7 @@ describe('runTui 交互工作台状态流', () => {
       // 按 Esc 跳过引导，进入主面板并展示置顶提醒
       const beforeEsc = writes.length
       ttyIn.emit('keypress', '', { name: 'escape' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const after = stripAnsi(writes.slice(beforeEsc).join(''))
         expect(after).toContain('服务与权限')
         expect(after).not.toContain('首次使用 Kioku')
@@ -1254,28 +1254,28 @@ describe('runTui 交互工作台状态流', () => {
       const beforeRefresh = writes.length
       ttyIn.emit('keypress', 'r', { name: 'r' })
       await flush()
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeRefresh).join(''))).not.toContain('首次使用 Kioku'),
       )
 
       // 在未接入客户端上按 Enter 直接唤起引导弹窗，再按回车选第一项进入地址输入并保存
       const beforeEnter = writes.length
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const after = stripAnsi(writes.slice(beforeEnter).join(''))
         expect(after).toContain('首次使用 Kioku')
         expect(after).toContain('配置服务端后即可接入 Codex')
       })
 
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('设置服务地址'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('设置服务地址'))
 
       for (const ch of 'https://kioku.example.com') {
         ttyIn.emit('keypress', ch, { name: ch })
       }
       ttyIn.emit('keypress', '\r', { name: 'return' })
 
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.join(''))).toContain(
           '已切换到 https://kioku.example.com，按 [Enter] 授权接入或按 [Space] 多选批量操作',
         ),
@@ -1285,11 +1285,11 @@ describe('runTui 交互工作台状态流', () => {
       needsSetup = true
       const beforeNeedsSetup = writes.length
       ttyIn.emit('keypress', 's', { name: 's' })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeNeedsSetup).join(''))).toContain('设置服务地址'),
       )
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeNeedsSetup).join(''))).toContain(
           '请按 [o] 打开网页初始化管理员',
         ),
@@ -1341,9 +1341,9 @@ describe('runTui 交互工作台状态流', () => {
           },
         },
       })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('首次使用 Kioku'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('首次使用 Kioku'))
       ttyIn.emit('keypress', 'l', { name: 'l' })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.join(''))).toContain('本机 18920 端口已有 Kioku 运行'),
       )
       expect(await quitWhenIdle(ttyIn, done)).toBe(0)
@@ -1368,7 +1368,7 @@ describe('runTui 交互工作台状态流', () => {
           }),
         },
       })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('首次使用 Kioku'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('首次使用 Kioku'))
       ttyIn.emit('keypress', 'q', { name: 'q' })
       await expect(done).resolves.toBe(0)
     }
@@ -1398,7 +1398,7 @@ describe('runTui 交互工作台状态流', () => {
           }),
         },
       })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('配置文件损坏'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('配置文件损坏'))
       expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
       expect(await quitWhenIdle(ttyIn, done)).toBe(0)
     }
@@ -1443,25 +1443,25 @@ describe('runTui 交互工作台状态流', () => {
         },
       })
 
-      await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0))
+      await waitFor(() => expect(writes.length).toBeGreaterThan(0))
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('正在读取配置，请稍候'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('正在读取配置，请稍候'))
       expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
 
       resolveUrl('https://kioku.example.com')
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('kioku.example.com'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('kioku.example.com'))
       expect(stripAnsi(writes.join(''))).not.toContain('首次使用 Kioku')
 
       // 原地多选汇总对带内置 CLI 的编辑器扩展标明「IDE 扩展（内置 CLI）」
       ttyIn.emit('keypress', 'a', { name: 'a' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.at(-1) ?? '')
         expect(text).toContain('多选模式（已选 1）')
         expect(text).toContain('[x] Codex')
         expect(text).toContain('IDE 扩展（内置 CLI）')
       })
       ttyIn.emit('keypress', '\x1b', { name: 'escape' })
-      await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('多选模式'))
+      await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('多选模式'))
       expect(await quitWhenIdle(ttyIn, done)).toBe(0)
     }
 
@@ -1547,6 +1547,7 @@ describe('runTui 交互工作台状态流', () => {
       const localHasCompose = vi.fn(async () => true)
       const deps: Partial<TuiDeps> = {
         defaultServerUrl: async () => null,
+        readUpdateCache: async () => null,
         serverHealth: async () => ({
           reachable: true,
           version: '0.8.0',
@@ -1582,7 +1583,7 @@ describe('runTui 交互工作台状态流', () => {
       }
 
       const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.join(''))
         expect(text).toContain('首次使用 Kioku')
         expect(text).toContain('切换语言 / Language')
@@ -1592,7 +1593,7 @@ describe('runTui 交互工作台状态流', () => {
       // 按大写 L 弹出语言选择弹窗，绝不误触本机 Docker 流程
       const beforeShiftL = writes.length
       ttyIn.emit('keypress', 'L', { name: 'l', shift: true })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeShiftL).join(''))).toContain('选择显示语言'),
       )
       expect(localHealthy).not.toHaveBeenCalled()
@@ -1601,7 +1602,7 @@ describe('runTui 交互工作台状态流', () => {
       // 在语言弹窗按 Esc 取消，平滑退回引导卡且不写 config.json
       const beforeCancelLang = writes.length
       ttyIn.emit('keypress', '\x1b', { name: 'escape' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.slice(beforeCancelLang).join(''))
         expect(text).toContain('首次使用 Kioku')
         expect(text).toContain('填写已有服务地址')
@@ -1611,13 +1612,13 @@ describe('runTui 交互工作台状态流', () => {
       // 再按大写 L 切换到 English（初始在 auto 索引 3，上移一次到 English 索引 2）
       const beforeOpenLang = writes.length
       ttyIn.emit('keypress', 'L', { name: 'l', shift: true })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeOpenLang).join(''))).toContain('选择显示语言'),
       )
       ttyIn.emit('keypress', '', { name: 'up' })
       const beforeSwitchEn = writes.length
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.slice(beforeSwitchEn).join(''))
         expect(text).toContain('Welcome to Kioku')
         expect(text).toContain('Language / 语言')
@@ -1631,7 +1632,7 @@ describe('runTui 交互工作台状态流', () => {
       // 按 Esc 跳过引导回到主面板，验证后台画布已热刷新为英文（含 serverEnvHint 重译）
       const beforeSkip = writes.length
       ttyIn.emit('keypress', '\x1b', { name: 'escape' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.slice(beforeSkip).join(''))
         expect(text).toContain('Server & Access')
         expect(text).toContain('Local Environment')
@@ -1639,7 +1640,7 @@ describe('runTui 交互工作台状态流', () => {
       })
       const beforeFullRedraw = writes.length
       out.emit('resize')
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const fullFrame = stripAnsi(writes.slice(beforeFullRedraw).join(''))
         expect(fullFrame).toContain('Server URL not set')
         expect(fullFrame).toContain('Detected KIOKU_URL; Kioku uses KIOKU_SERVER_URL')
@@ -1651,7 +1652,7 @@ describe('runTui 交互工作台状态流', () => {
       // 在 Codex 上按 Enter 重新唤起带客户端名的引导卡，用方向键选 language 切回简体中文
       const beforeClientOnboard = writes.length
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.slice(beforeClientOnboard).join(''))
         expect(text).toContain('Welcome to Kioku')
         expect(text).toContain('Set a server URL to connect Codex:')
@@ -1662,7 +1663,7 @@ describe('runTui 交互工作台状态流', () => {
       ttyIn.emit('keypress', '', { name: 'down' })
       ttyIn.emit('keypress', '', { name: 'down' })
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeArrowLang).join(''))).toContain(
           'Choose display language',
         ),
@@ -1673,7 +1674,7 @@ describe('runTui 交互工作台状态流', () => {
       ttyIn.emit('keypress', '', { name: 'up' })
       const beforeSwitchZh = writes.length
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const text = stripAnsi(writes.slice(beforeSwitchZh).join(''))
         expect(text).toContain('首次使用 Kioku')
         expect(text).toContain('配置服务端后即可接入 Codex')
@@ -1684,14 +1685,14 @@ describe('runTui 交互工作台状态流', () => {
       // 在原地引导卡直接按 s 进入服务地址配置并保存
       const beforeServer = writes.length
       ttyIn.emit('keypress', 's', { name: 's' })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeServer).join(''))).toContain('设置服务地址'),
       )
       for (const ch of 'https://kioku.example.com') {
         ttyIn.emit('keypress', ch, { name: ch })
       }
       ttyIn.emit('keypress', '\r', { name: 'return' })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(stripAnsi(writes.slice(beforeServer).join(''))).toContain(
           '已切换到 https://kioku.example.com',
         ),
@@ -1704,6 +1705,73 @@ describe('runTui 交互工作台状态流', () => {
       setLocale(null)
       rmSync(tmp, { recursive: true, force: true })
     }
+  })
+
+  it('慢速持久化服务地址期间 spinner 重绘不闪烁未设地址半态，完成后正常显示切换成功提示', async () => {
+    const { ttyIn, out, writes } = createFakeTty(104, 28)
+    let releaseSave!: () => void
+    const saveStarted = new Promise<void>((resolve) => {
+      // 由 rememberServerUrl 触发，确保 spinner 计时器在持久化完成前至少重绘一帧
+      releaseSave = resolve
+    })
+    let finishSave!: () => void
+    const saveGate = new Promise<void>((resolve) => {
+      finishSave = resolve
+    })
+    const deps: Partial<TuiDeps> = {
+      defaultServerUrl: async () => null,
+      readUpdateCache: async () => null,
+      serverHealth: async () => ({
+        reachable: true,
+        version: '1.3.0',
+        problem: null,
+        needsSetup: false,
+      }),
+      rememberServerUrl: async () => {
+        releaseSave()
+        await saveGate
+      },
+      scanLocalPlatform: async (id) => ({
+        row: {
+          id,
+          name: id === 'codex' ? 'Codex' : id,
+          present: id === 'codex',
+          presence: id === 'codex' ? 'installed' : 'absent',
+          connection: 'none',
+          plugin: id === 'codex' ? false : null,
+          memory: id === 'codex' ? 'on' : null,
+        },
+        config: null,
+      }),
+    }
+
+    const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('首次使用 Kioku'))
+
+    const beforeServer = writes.length
+    ttyIn.emit('keypress', 's', { name: 's' })
+    await waitFor(() =>
+      expect(stripAnsi(writes.slice(beforeServer).join(''))).toContain('设置服务地址'),
+    )
+    for (const ch of 'https://kioku.example.com') {
+      ttyIn.emit('keypress', ch, { name: ch })
+    }
+    ttyIn.emit('keypress', '\r', { name: 'return' })
+
+    await saveStarted
+    const beforeMidSave = writes.length
+    // 等超过 140ms 的 spinner 节拍，确认中途重绘不会把详情区闪回「尚未设置 Kioku 服务地址」
+    await new Promise((resolve) => setTimeout(resolve, 220))
+    const midFrames = stripAnsi(writes.slice(beforeMidSave).join(''))
+    expect(midFrames).not.toContain('尚未设置 Kioku 服务地址')
+
+    finishSave()
+    await waitFor(() =>
+      expect(stripAnsi(writes.slice(beforeServer).join(''))).toContain(
+        '已切换到 https://kioku.example.com',
+      ),
+    )
+    expect(await quitWhenIdle(ttyIn, done)).toBe(0)
   })
 
   it('复制菜单（c / y）仅输出脱敏占位符片段、安装命令与服务地址；U 键强刷检查更新给出明确提示', async () => {
@@ -1749,7 +1817,7 @@ describe('runTui 交互工作台状态流', () => {
     }
 
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const top = stripAnsi(writes.at(-1) ?? '')
       expect(top).toContain('edge (f740dd9)')
       expect(top).not.toContain('· owner')
@@ -1757,34 +1825,34 @@ describe('runTui 交互工作台状态流', () => {
 
     // 按 c 打开 3 项复制菜单，第 1 项复制 Codex 脱敏 TOML 片段
     ttyIn.emit('keypress', 'c', { name: 'c' })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const frame = stripAnsi(writes.at(-1) ?? '')
       expect(frame).toContain('复制配置片段（脱敏）')
       expect(frame).toContain('复制安装命令')
       expect(frame).toContain('复制服务地址')
     })
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(copied).toHaveLength(1))
+    await waitFor(() => expect(copied).toHaveLength(1))
     expect(copied[0]).toContain('[mcp_servers.kioku]')
     expect(copied[0]).toContain('<KIOKU_API_KEY>')
     expect(copied[0]).not.toContain('kioku_test')
 
     // 按 y 同样打开复制菜单，选第 3 项复制服务地址
     ttyIn.emit('keypress', 'y', { name: 'y' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('复制服务地址'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('复制服务地址'))
     ttyIn.emit('keypress', '', { name: 'down' })
     ttyIn.emit('keypress', '', { name: 'down' })
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(copied[1]).toBe('https://kioku.example.com'))
+    await waitFor(() => expect(copied[1]).toBe('https://kioku.example.com'))
 
     // 按 U 检查更新：全部最新时给出明确正向确认
     ttyIn.emit('keypress', 'U', { name: 'u', shift: true })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('均为最新版本'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('均为最新版本'))
 
     // 有新版本时提示可更新并在左侧/右侧展示 ↑ 可更新
     latestVer = '9.9.0'
     ttyIn.emit('keypress', 'U', { name: 'u', shift: true })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const frame = stripAnsi(writes.at(-1) ?? '')
       expect(frame).toContain('9.9.0')
       expect(frame).toContain('可更新')
@@ -1792,12 +1860,12 @@ describe('runTui 交互工作台状态流', () => {
 
     // Tab 折叠时自动剔除被隐藏的已勾选项
     ttyIn.emit('keypress', '', { name: 'tab' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('未检出（10）'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('未检出（10）'))
     ttyIn.emit('keypress', 'a', { name: 'a' }) // 勾选已安装（Codex）
     ttyIn.emit('keypress', 'a', { name: 'a' }) // 全选 11 项
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 11/11'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 11/11'))
     ttyIn.emit('keypress', '', { name: 'tab' }) // 折叠后只剩 1 项可见
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 1/1'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 1/1'))
     ttyIn.emit('keypress', '\x1b', { name: 'escape' })
 
     expect(await quitWhenIdle(ttyIn, done)).toBe(0)
@@ -2054,9 +2122,9 @@ describe('runTui 交互工作台状态流', () => {
     }
 
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
     ttyIn.emit('keypress', 'x', { name: 'x' })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const frame = stripAnsi(writes.at(-1) ?? '')
       expect(frame).toContain('需手动处理')
       expect(frame).toContain('手动编辑 config.toml 移除对应节')
@@ -2120,21 +2188,21 @@ describe('runTui 交互工作台状态流', () => {
       }
 
       const done = runTui({ env, cwd: tmp, stdin: ttyIn, out, deps })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
 
       // pi 没有保存 profile：按 p 更新跳过 setup，不阻塞读密钥
       ttyIn.emit('keypress', 'p', { name: 'p' })
-      await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认执行'))
+      await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('确认执行'))
       ttyIn.emit('keypress', 'y', { name: 'y' })
-      await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('已更新 pi'))
+      await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('已更新 pi'))
       expect(setupCalls).toHaveLength(0)
 
       // 切到 agy（已存 profile）：按 p 更新必须传 --server-url / --no-check 与返回已存密钥的 readKey
       ttyIn.emit('keypress', 'j', { name: 'down' })
       ttyIn.emit('keypress', 'p', { name: 'p' })
-      await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('更新 Antigravity'))
+      await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('更新 Antigravity'))
       ttyIn.emit('keypress', 'y', { name: 'y' })
-      await vi.waitFor(() => expect(setupCalls).toHaveLength(1))
+      await waitFor(() => expect(setupCalls).toHaveLength(1))
       expect(setupCalls[0]).toEqual({
         args: ['agy', '--server-url', 'https://kioku.example.com', '--no-check'],
         keyFromReadKey: 'kioku_saved_agy_key',
@@ -2196,22 +2264,22 @@ describe('runTui 交互工作台状态流', () => {
     }
 
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Codex'))
 
     // 复制服务地址应使用 shownUrl 保留协议路径并去除账密与查询参数
     ttyIn.emit('keypress', 'c', { name: 'c' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('复制服务地址'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('复制服务地址'))
     ttyIn.emit('keypress', '', { name: 'down' })
     ttyIn.emit('keypress', '', { name: 'down' })
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(copied).toEqual(['https://kioku.example.com/sub']))
+    await waitFor(() => expect(copied).toEqual(['https://kioku.example.com/sub']))
 
     // 未接入且 plugin=false 的客户端勾选后不应出现「更新或安装插件与配置」
     ttyIn.emit('keypress', ' ', { name: 'space' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('多选模式（已选 1）'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('多选模式（已选 1）'))
     expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('更新或安装插件与配置')
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量操作（已选 1）'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量操作（已选 1）'))
     expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('更新或安装插件与配置')
     ttyIn.emit('keypress', '\x1b', { name: 'escape' })
     ttyIn.emit('keypress', '\x1b', { name: 'escape' })
@@ -2259,19 +2327,19 @@ describe('runTui 交互工作台状态流', () => {
     }
 
     const done = runTui({ env: {}, cwd: '/tmp', stdin: ttyIn, out, deps })
-    await vi.waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
+    await waitFor(() => expect(stripAnsi(writes.join(''))).toContain('Antigravity'))
 
     // a 选中两个已安装客户端 → Enter 批量菜单 → 上移选中「卸载插件与配置」→ Enter → y 确认
     ttyIn.emit('keypress', 'a', { name: 'a' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 2/2'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('已选 2/2'))
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('卸载插件与配置'))
     ttyIn.emit('keypress', '', { name: 'up' })
     ttyIn.emit('keypress', '\r', { name: 'return' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量卸载 2 个客户端'))
+    await waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('批量卸载 2 个客户端'))
     ttyIn.emit('keypress', 'y', { name: 'y' })
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(uninstalled).toEqual(['codex', 'agy'])
       expect(undoAttempted).toEqual(['codex', 'agy'])
       const rendered = stripAnsi(writes.join(''))
