@@ -1003,25 +1003,35 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
       } as unknown as TuiDeps['local'],
     }
 
+    const waitOpts = { timeout: 5_000, interval: 20 } as const
     const done = runTui({ env: baseEnv, cwd: dir, stdin: ttyIn, out, deps })
     // 等待初始扫描结束并渲染出主画面与语言快捷键
     await vi.waitFor(() => {
       const latest = stripAnsi(writes.at(-1) ?? '')
       expect(latest).toContain('0.6.1')
       expect(latest).toMatch(/L\s+语言/)
-    })
+    }, waitOpts)
 
     // 按 L 打开语言切换弹窗，Esc 取消
     ttyIn.emit('keypress', 'L', { name: 'l', shift: true })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('选择显示语言'))
+    await vi.waitFor(
+      () => expect(stripAnsi(writes.at(-1) ?? '')).toContain('选择显示语言'),
+      waitOpts,
+    )
     ttyIn.emit('keypress', '\x1b', { name: 'escape' })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('选择显示语言'))
+    await vi.waitFor(
+      () => expect(stripAnsi(writes.at(-1) ?? '')).not.toContain('选择显示语言'),
+      waitOpts,
+    )
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(readLocalePreferenceSync(baseEnv)).toBeNull()
 
     // 再次按 L，初始选中项为 auto（索引 3），上移一次到 English（索引 2），按 Enter 确认
     ttyIn.emit('keypress', 'L', { name: 'l', shift: true })
-    await vi.waitFor(() => expect(stripAnsi(writes.at(-1) ?? '')).toContain('选择显示语言'))
+    await vi.waitFor(
+      () => expect(stripAnsi(writes.at(-1) ?? '')).toContain('选择显示语言'),
+      waitOpts,
+    )
     ttyIn.emit('keypress', '', { name: 'up' })
     const afterSwitchMark = writes.length
     ttyIn.emit('keypress', '\r', { name: 'return' })
@@ -1033,14 +1043,14 @@ describe('TUI 与向导三语渲染与交互式语言切换', () => {
       expect(rendered).toContain('Open Codex, trust the three kioku hooks')
       expect(rendered).not.toContain('打开 Codex')
       expect(healthLocales).toContain('en')
-    })
+    }, waitOpts)
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(readLocalePreferenceSync(baseEnv)).toBe('en')
     expect(getLocale()).toBe('en')
 
     // 小写 l 仍触发本机服务动作
     ttyIn.emit('keypress', 'l', { name: 'l' })
-    await vi.waitFor(() => expect(localModalOpened).toBe(true))
+    await vi.waitFor(() => expect(localModalOpened).toBe(true), waitOpts)
     ttyIn.emit('keypress', '\x1b', { name: 'escape' })
     await new Promise<void>((resolve) => setImmediate(resolve))
 

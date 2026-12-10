@@ -3302,6 +3302,8 @@ export async function runTui({
       if (!keep) return
     }
     state.url = url
+    // 先把刚探得的健康状态同步进 state.server，避免 rememberServerUrl 慢盘期间 spinner 重绘出「已设地址却提示尚未设置」的半态帧
+    state.server = { url, ...health }
     state.serverEnvHint = null
     state.resultsById = {}
     state.pendingById = {}
@@ -4698,6 +4700,13 @@ export async function runTui({
     const local = deps.local
     if (await local.healthy(LOCAL_URL)) {
       state.url = LOCAL_URL
+      state.server = {
+        url: LOCAL_URL,
+        reachable: true,
+        problem: null,
+        needsSetup: false,
+        checking: true,
+      }
       state.serverEnvHint = null
       state.resultsById = {}
       state.pendingById = {}
@@ -4854,6 +4863,13 @@ export async function runTui({
     }
 
     state.url = LOCAL_URL
+    state.server = {
+      url: LOCAL_URL,
+      reachable: true,
+      problem: null,
+      needsSetup: false,
+      checking: true,
+    }
     state.serverEnvHint = null
     state.resultsById = {}
     state.pendingById = {}
