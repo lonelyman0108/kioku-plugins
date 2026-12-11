@@ -63,7 +63,13 @@ export const READ_TOOLS = new Set([
   'kioku_list_credentials',
 ])
 
-export const WRITE_TOOLS = new Set(['kioku_create', 'kioku_update', 'kioku_delete'])
+export const WRITE_TOOLS = new Set([
+  'kioku_create',
+  'kioku_update',
+  'kioku_delete',
+  'kioku_save_credential',
+  'kioku_reveal_credential',
+])
 
 // 进程内按 url + keyHash 共享的工具清单状态，避免并发生成的多个子代理重复请求 tools/list
 const defaultSharedTools = new Map()

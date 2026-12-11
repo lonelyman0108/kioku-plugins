@@ -1,6 +1,6 @@
 # Kioku Plugin for Claude Code
 
-Injects Kioku boot context at session start: pinned memories for the active scope, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on every prompt, reports each completed turn to Kioku for batched session summaries, exposes `kioku_*` MCP tools according to access key permissions (up to 9 with full permissions: reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs), and provides [`kioku run`](#kioku-run) to inject managed credentials via environment variables without exposing plaintext in transcripts or to the model.
+Injects Kioku boot context at session start: pinned memories for the active scope, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on every prompt, reports each completed turn to Kioku for batched session summaries, exposes `kioku_*` MCP tools according to access key permissions (up to 11 with full permissions: reading/writing memories, inspecting version history via `kioku_history`, and listing/saving/revealing managed credentials), and provides [`kioku run`](#kioku-run) to inject managed credentials via environment variables without exposing plaintext in transcripts or to the model.
 
 The plugin is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect immediately without reinstalling the plugin.
 
@@ -21,7 +21,7 @@ When enabling the plugin, fill in two fields (editable later in `/plugin`)—**o
 
 When both fields in `/plugin` are left empty, lifecycle hooks, `mcp-stdio.mjs`, and the in-session `kioku` command automatically fall back to `~/.config/kioku/claude-code.json` (written with owner-only permissions by `kioku connect` / `login` / `setup`). Explicit values set in `/plugin` take precedence.
 
-To let the agent use managed credentials (`kioku_list_credentials` to discover slugs, `kioku run` to inject environment variables), enable **Allow resolving managed credentials** when issuing the access key and configure allowed realms as needed. Raw credential values are never returned over MCP.
+To let the agent use managed credentials (`kioku_list_credentials` to discover slugs, `kioku_save_credential` to save, `kioku run` to inject environment variables), enable **Allow resolving managed credentials** when issuing the access key and configure allowed realms as needed. Direct plaintext reads via `kioku_reveal_credential` remain disabled unless **Allow direct plaintext credential reads** is also explicitly enabled.
 
 Session summaries require a configured chat model on the Kioku server and a writable access key; otherwise turns are not retained on the server.
 

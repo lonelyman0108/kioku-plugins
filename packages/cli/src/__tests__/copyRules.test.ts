@@ -124,7 +124,7 @@ const ALLOWED_URL_HOSTS = new Set([
 
 const SHARED_SECURITY_RULES: Array<[RegExp, string]> = [
   [
-    /kioku_(?!(?:list_credentials|credential_delete|credential_save)\b)[a-zA-Z0-9_-]{16,}/,
+    /kioku_(?!(?:list_credentials|save_credential|reveal_credential|credential_delete|credential_save)\b)[a-zA-Z0-9_-]{16,}/,
     '源码中不得硬编码访问密钥样例',
   ],
 ]

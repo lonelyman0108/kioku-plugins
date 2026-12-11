@@ -1,6 +1,6 @@
 # Kioku Memory Provider for Hermes
 
-Replaces Hermes's built-in long-term memory with Kioku: places Kioku startup boot context into the system prompt at session start (pinned memories, recent session summaries, project-relevant memories, and usage guidance), injects recall candidates before each turn, submits completed turns to Kioku for batched session summaries, and exposes `kioku_*` tools according to access key permissions (up to 9 with full permissions for reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs).
+Replaces Hermes's built-in long-term memory with Kioku: places Kioku startup boot context into the system prompt at session start (pinned memories, recent session summaries, project-relevant memories, and usage guidance), injects recall candidates before each turn, submits completed turns to Kioku for batched session summaries, and exposes `kioku_*` tools according to access key permissions (up to 11 with full permissions for reading/writing memories, inspecting version history via `kioku_history`, and listing/saving/revealing managed credentials).
 
 The provider is a thin forwarder—prompts and formatting are controlled by the Kioku server, so server upgrades take effect without reinstalling. It uses only the Python standard library and requires zero external dependencies.
 

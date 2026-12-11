@@ -34,6 +34,8 @@ export const TOOL_NAMES = [
   'kioku_update',
   'kioku_delete',
   'kioku_list_credentials',
+  'kioku_save_credential',
+  'kioku_reveal_credential',
 ]
 
 // OpenClaw 自己的入口（命令行、终端界面、控制界面、网关的 HTTP 接口）用的内部通道名，过了网关鉴权的才到得了

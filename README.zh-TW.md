@@ -57,7 +57,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [DeepSeek Harness](plugins/dsh/README.md) | 生命週期外掛 | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | 外掛市集 | ● | ● | ● | MCP |
 
-\* `Hermes` 與 `OpenClaw` 僅在本機入口下透過外掛原生轉發 `/v1/mcp` 工具，`Oh My Pi` 透過擴充套件原生橋接 `/v1/mcp` 工具（均依存取金鑰權限回傳，全權共 9 個）；其餘 8 個平台直接經由 MCP 接入。各外掛的詳細設定與行為請見各自的 README。
+\* `Hermes` 與 `OpenClaw` 僅在本機入口下透過外掛原生轉發 `/v1/mcp` 工具，`Oh My Pi` 透過擴充套件原生橋接 `/v1/mcp` 工具（均依存取金鑰權限回傳，全權共 11 個）；其餘 8 個平台直接經由 MCP 接入。各外掛的詳細設定與行為請見各自的 README。
 
 <details>
 <summary>各平台的安裝步驟</summary>
@@ -134,7 +134,7 @@ KIOKU_LANG=zh-TW kioku doctor # 透過環境變數暫時覆寫
 
 ## 從舊版升級
 
-- 新版 Kioku 採用單人扁平模型（介面代際 `api: 3`），MCP 工具依存取金鑰權限回傳（全權共 9 個：`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。既有舊庫資料或 Lore 備份可在管理介面 **設定 › 備份與遷移** 依兩步驟引導匯入。
+- 新版 Kioku 採用單人扁平模型（介面代際 `api: 3`），MCP 工具依存取金鑰權限回傳（全權共 11 個：`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`、`kioku_save_credential`、`kioku_reveal_credential`）。既有舊庫資料或 Lore 備份可在管理介面 **設定 › 備份與遷移** 依兩步驟引導匯入。
 - 服務端升級完成後，在終端機執行 `npx @kioku-memory/cli migrate`（或在互動控制台按 `M`）：自動清理舊外掛市集來源與包含已移除工具的舊工具清單快取、更新外掛、於瀏覽器一次批次重新授權，並以 `kioku doctor` 驗證。
 - 若服務端介面代際舊於目前命令列，新版命令列會明確提示先升級服務端。
 
