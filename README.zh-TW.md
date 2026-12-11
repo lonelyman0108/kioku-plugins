@@ -154,7 +154,7 @@ KIOKU_LANG=zh-TW kioku doctor # 透過環境變數暫時覆寫
 它們的工具呼叫直接轉發至 Kioku 的 `/v1/mcp` 端點，使用存取金鑰的全部權限範圍，不依外部聊天工作階段隔離。限制僅於本機入口啟用，可避免外部聊天管道或閘道傳送方存取個人記憶或呼叫 Kioku 工具。
 
 **`kioku run` 如何將託管憑證明文擋在 AI Agent 的上下文之外？**
-Agent 透過 `kioku_list_credentials` 只能看到憑證識別碼與欄位中繼資料。執行 `kioku run -e 變數=<識別碼>[#<欄位>] -- <命令>` 時，`kioku` 經 `POST /v1/credentials/resolve` 一次性原子取值並直接注入子程序環境變數，同時自子程序環境移除 `KIOKU_API_KEY` 與 `KIOKU_API_KEY_FILE`，並對標準輸出與標準錯誤中的明文值自動遮罩去敏。
+Agent 透過 `kioku_list_credentials` 檢索憑證識別碼、網址、使用者名稱與欄位中繼資料，並可透過 `kioku_save_credential` 寫入憑證（`kioku_reveal_credential` 直讀明文預設關閉，僅於主力終端存取金鑰明確勾選後開放）。執行 `kioku run -e 變數=<識別碼>[#<欄位>] [--platform <平台>] -- <命令>` 時，`kioku` 優先讀取環境變數並自動回退至本機已設定用戶端（Claude Code 與 OpenCode 外掛亦自動注入執行環境），經 `POST /v1/credentials/resolve` 一次性原子取值並直接注入子程序環境變數，同時移除 `KIOKU_API_KEY` 與 `KIOKU_API_KEY_FILE`，並對標準輸出與標準錯誤中的明文值自動遮罩去敏。
 
 ## 開發
 
