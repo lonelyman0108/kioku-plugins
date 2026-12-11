@@ -279,8 +279,13 @@ const PLATFORMS = {
       const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path')
       env[pathKey] = `${env.UV_TOOL_BIN_DIR}${delimiter}${env[pathKey]}`
       mkdirSync(env.HERMES_HOME, { recursive: true })
+      // hermes-agent 声明兼容 Python >=3.11,<3.14（其 DaemonThreadPoolExecutor 依赖 3.8–3.13 的 _worker 签名）；
+      // 显式约束范围，避免本机装有 Python 3.14+/3.15+ 时误选不兼容解释器导致后台 sync_turn 线程静默崩溃
       await must(
-        sh('uv', ['tool', 'install', 'hermes-agent'], { timeout: 900_000, quiet: true }),
+        sh('uv', ['tool', 'install', '--python', '>=3.11,<3.14', 'hermes-agent'], {
+          timeout: 900_000,
+          quiet: true,
+        }),
         '装上 hermes-agent',
       )
       for (const [key, value] of [
