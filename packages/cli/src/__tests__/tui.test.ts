@@ -882,10 +882,59 @@ describe('runTui 交互工作台状态流', () => {
     expect(frame).toContain('Claude 开发机')
     expect(frame).toContain('kioku_cc')
     expect(frame).toContain('工程师')
+    expect(frame).toContain('记忆权限')
     expect(frame).toContain('只读')
-    expect(frame).toContain('允许凭据注入')
+    expect(frame).toContain('凭据权限')
+    expect(frame).toContain('仅注入')
     expect(frame).toContain('mac、linux')
     expect(frame).toContain('无（仅通用）')
+
+    const revealRich = makeState({
+      ...rich,
+      platforms: [
+        {
+          ...rich.platforms[0],
+          who: {
+            ...rich.platforms[0].who!,
+            key: {
+              ...rich.platforms[0].who!.key,
+              canWrite: true,
+              canResolveCredentials: true,
+              canRevealCredentials: true,
+            },
+          },
+        },
+      ],
+    })
+    const colorTheme = createTheme({ color: true })
+    const revealAnsi = renderTuiFrame(revealRich, 96, 30, colorTheme).join('\n')
+    expect(revealAnsi).toContain(colorTheme.warn('注入与读取明文'))
+    const revealFrame = stripAnsi(revealAnsi)
+    expect(revealFrame).toContain('记忆权限')
+    expect(revealFrame).toContain('可写')
+    expect(revealFrame).toContain('凭据权限')
+    expect(revealFrame).toContain('注入与读取明文')
+
+    const denyRich = makeState({
+      ...rich,
+      platforms: [
+        {
+          ...rich.platforms[0],
+          who: {
+            ...rich.platforms[0].who!,
+            key: {
+              ...rich.platforms[0].who!.key,
+              canResolveCredentials: false,
+              canRevealCredentials: true,
+            },
+          },
+        },
+      ],
+    })
+    const denyFrame = stripAnsi(renderTuiFrame(denyRich, 96, 30, theme).join('\n'))
+    expect(denyFrame).toContain('凭据权限')
+    expect(denyFrame).toContain('禁止')
+    expect(denyFrame).not.toContain('注入与读取明文')
 
     const helpLines = Array.from({ length: 24 }, (_, idx) => `说明第 ${idx + 1} 行`)
     const scrolledHelp = stripAnsi(

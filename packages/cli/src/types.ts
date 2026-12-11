@@ -41,6 +41,7 @@ export interface WhoamiKey {
   focusRealms?: string[]
   canWrite: boolean
   canResolveCredentials: boolean
+  canRevealCredentials?: boolean
 }
 
 export interface WhoamiResponse {

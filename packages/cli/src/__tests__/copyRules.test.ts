@@ -159,6 +159,7 @@ const ZH_CN_BANNED_RULES: Array<[RegExp, string]> = [
   [/(?<!提示|弹出|外|组件|底)层(?!次|叠)/, '不再把记忆分类称为「层」'],
   [/(?<![\w/`.])Keys?(?![\w`])/, '对外术语应为「访问密钥」而非「Key」'],
   [/(?:所属|这个|该)应用|「应用」/, '服务端客户端实体应称「客户端」'],
+  [/直读/, '凭据明文读取权限应使用「读取明文」或「注入与读取明文」，避免简称「直读」'],
 ]
 
 const ZH_TW_BANNED_RULES: Array<[RegExp, string]> = [
@@ -182,6 +183,7 @@ const ZH_TW_BANNED_RULES: Array<[RegExp, string]> = [
   [/你/, '不使用第二人稱「你」'],
   [/還沒/, '應寫「暫無」或「尚未」'],
   [/座標/, '不再使用舊座標體系'],
+  [/直讀/, '憑證明文讀取權限應使用「讀取明文」或「注入與讀取明文」，避免簡稱「直讀」'],
 ]
 
 function rulesForFile(rel: string): Array<[RegExp, string]> {

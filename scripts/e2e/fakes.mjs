@@ -128,7 +128,7 @@ const TOOLS = [
   },
   {
     name: 'kioku_reveal_credential',
-    description: '仅在需要交互式登录或直读凭据时按标识读取指定字段明文（全程记审计）',
+    description: '仅在需要交互式登录或读取明文时按标识读取指定字段明文（全程记审计）',
     inputSchema: {
       type: 'object',
       properties: {
@@ -253,7 +253,7 @@ const CREDENTIAL_TOOLS = new Set([
 ])
 const REVEAL_TOOLS = new Set(['kioku_reveal_credential'])
 
-// 与服务端 MCP 工具权限裁剪契约一致：按访问密钥的写入、凭据解析与明文直读权限返回可见工具子集
+// 与服务端 MCP 工具权限裁剪契约一致：按访问密钥的写入、凭据注入与明文读取权限返回可见工具子集
 export function visibleTools({
   canWrite = true,
   canResolveCredentials = true,
@@ -338,10 +338,16 @@ function eventProblem(body) {
 // 假的 Kioku。runtimeFamily 决定生命周期输出的格式，和服务端的 hostOutput 一样
 export async function startFakeKioku(
   runtimeFamily,
-  { apiGeneration = 3, databaseState = 'ok', canWrite = true, canResolveCredentials = true } = {},
+  {
+    apiGeneration = 3,
+    databaseState = 'ok',
+    canWrite = true,
+    canResolveCredentials = true,
+    canRevealCredentials = false,
+  } = {},
 ) {
   const requests = []
-  const allowedTools = visibleTools({ canWrite, canResolveCredentials })
+  const allowedTools = visibleTools({ canWrite, canResolveCredentials, canRevealCredentials })
   const allowedToolNames = new Set(allowedTools.map((tool) => tool.name))
   const hostOutput = (event, context) => {
     if (!context) return { mode: 'none', value: null }
@@ -432,6 +438,7 @@ export async function startFakeKioku(
           focusRealms: null,
           canWrite,
           canResolveCredentials,
+          canRevealCredentials: canResolveCredentials && canRevealCredentials,
         },
         client: {
           slug: runtimeFamily,
@@ -587,15 +594,26 @@ export async function startFakeKioku(
 
 // 这次请求里模型看到了什么：注入的两个标记，以及工具清单里有没有按当前权限可见的 Kioku 工具
 // （只看 tools 字段：正文里提到工具名不算）
-function seen(raw, body, { expectWrite = true, expectCredentials = true } = {}) {
+function seen(
+  raw,
+  body,
+  { expectWrite = true, expectCredentials = true, expectReveal = false } = {},
+) {
   const toolsJson = JSON.stringify(body?.tools ?? [])
   const convoJson = JSON.stringify(body?.messages ?? body?.input ?? [])
   const matchesPermissions = (haystack) => {
     const hasRead = haystack.includes('kioku_get') && haystack.includes('kioku_history')
     const hasWrite = haystack.includes('kioku_update')
-    const hasCred = haystack.includes('kioku_list_credentials')
+    const hasCred =
+      haystack.includes('kioku_list_credentials') &&
+      (!expectWrite || haystack.includes('kioku_save_credential'))
+    const hasReveal = haystack.includes('kioku_reveal_credential')
+    const wantReveal = expectCredentials && expectReveal
     return (
-      hasRead && (expectWrite ? hasWrite : !hasWrite) && (expectCredentials ? hasCred : !hasCred)
+      hasRead &&
+      (expectWrite ? hasWrite : !hasWrite) &&
+      (expectCredentials ? hasCred : !hasCred) &&
+      (wantReveal ? hasReveal : !hasReveal)
     )
   }
   return {
@@ -628,7 +646,11 @@ const sse = (res) => {
 }
 
 // 假的模型服务：Chat Completions 与 Responses 两种接口，流式与非流式都回同一句
-export async function startFakeModel({ expectWrite = true, expectCredentials = true } = {}) {
+export async function startFakeModel({
+  expectWrite = true,
+  expectCredentials = true,
+  expectReveal = false,
+} = {}) {
   const requests = []
   let n = 0
   const server = await listen((req, res, raw) => {
@@ -642,7 +664,7 @@ export async function startFakeModel({ expectWrite = true, expectCredentials = t
     } catch {
       body = {}
     }
-    const flags = seen(raw, body, { expectWrite, expectCredentials })
+    const flags = seen(raw, body, { expectWrite, expectCredentials, expectReveal })
     const text = replyText(flags)
     const id = `e2e-${++n}`
     const created = Math.floor(Date.now() / 1000)

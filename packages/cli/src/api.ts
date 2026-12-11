@@ -297,6 +297,8 @@ export async function whoami(
     !realmsValid ||
     typeof keyInfo.canWrite !== 'boolean' ||
     typeof keyInfo.canResolveCredentials !== 'boolean' ||
+    (keyInfo.canRevealCredentials !== undefined &&
+      typeof keyInfo.canRevealCredentials !== 'boolean') ||
     typeof clientInfo?.runtimeFamily !== 'string' ||
     typeof clientInfo?.slug !== 'string' ||
     typeof clientInfo?.name !== 'string'
@@ -337,6 +339,7 @@ export async function whoami(
       ...(focusRealms !== undefined ? { focusRealms } : {}),
       canWrite: keyInfo.canWrite,
       canResolveCredentials: keyInfo.canResolveCredentials,
+      canRevealCredentials: keyInfo.canResolveCredentials && keyInfo.canRevealCredentials === true,
     },
     client: {
       slug: clientInfo.slug,

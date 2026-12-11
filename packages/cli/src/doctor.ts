@@ -253,11 +253,12 @@ async function inspectOne(
         value: key.canWrite ? tr('common.doctor.writable') : tr('common.doctor.readonly'),
       }),
     )
-    note(
-      tr('common.doctor.credResolve', {
-        value: key.canResolveCredentials ? tr('common.doctor.allowed') : tr('common.doctor.denied'),
-      }),
-    )
+    const credValue = !key.canResolveCredentials
+      ? tr('common.doctor.denied')
+      : key.canRevealCredentials
+        ? tr('common.doctor.credReveal')
+        : tr('common.doctor.credInjectOnly')
+    note(tr('common.doctor.credPermission', { value: credValue }))
     if (key.envs.length) {
       note(tr('common.doctor.defaultEnvs', { envs: key.envs.map((item) => plain(item)).join(sep) }))
     }

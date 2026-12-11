@@ -92,7 +92,7 @@ describe('kioku doctor', () => {
       '  服务端构建：v1.1.0 (f740dd9) · 2026-12-07',
       '  账号：owner',
       '  写入权限：可写',
-      '  凭据注入：禁止',
+      '  凭据权限：禁止',
       '  场域范围：不限',
       '✓ Claude Code 的 kioku 插件已启用',
       '✓ Claude Code 的自动记忆（auto memory）已停用（用户设置）',
@@ -157,11 +157,26 @@ describe('kioku doctor', () => {
     const result = await run(['claude-code'])
     expect(result.code).toBe(0)
     expect(result.text).toContain('写入权限：只读')
-    expect(result.text).toContain('凭据注入：允许')
+    expect(result.text).toContain('凭据权限：仅注入')
     expect(result.text).toContain('默认环境：mac、linux')
     expect(result.text).toContain('场域范围：work')
     expect(result.text).toContain('! 这个访问密钥的运行时不是 claudecode')
     expect(result.text).toContain('「设置 → 终端与密钥」')
+
+    reply = () => ({
+      status: 200,
+      body: {
+        ...WHO,
+        key: {
+          ...WHO.key,
+          canResolveCredentials: true,
+          canRevealCredentials: true,
+        },
+      },
+    })
+    const revealRes = await run(['claude-code'])
+    expect(revealRes.code).toBe(0)
+    expect(revealRes.text).toContain('凭据权限：注入与读取明文')
   })
 
   it('访问密钥无效、跳转、连不上、响应不对都是 ✗，退出码 1，平台的配置照查', async () => {

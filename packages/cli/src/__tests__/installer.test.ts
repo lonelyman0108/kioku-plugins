@@ -248,7 +248,19 @@ describe('installer', () => {
     expect(lines).toContain('OpenClaw 客户端')
     expect(lines).toContain('账号 owner')
     expect(lines).toContain('MCP 工具 2 个')
-    expect(lines).toContain('可写 · 允许凭据注入 · 场域 work · 环境 mac')
+    expect(lines).toContain('可写 · 仅凭据注入 · 场域 work · 环境 mac')
+
+    const revealLines = formatHandshakeLines({
+      ...ok,
+      who: {
+        ...ok.who!,
+        key: {
+          ...ok.who!.key,
+          canRevealCredentials: true,
+        },
+      },
+    }).join('\n')
+    expect(revealLines).toContain('可写 · 凭据注入与读取明文 · 场域 work · 环境 mac')
 
     const bad = await verifyConnectionHandshake(
       'openclaw',
