@@ -148,6 +148,18 @@ export async function resolveIdentity({
     return { config: cfg, source: 'env' }
   }
 
+  const envPlatform = (env.KIOKU_PLATFORM ?? '').trim()
+  if (envPlatform && Object.hasOwn(PLATFORMS, envPlatform) && PLATFORMS[envPlatform]?.readConfig) {
+    const cfg = await PLATFORMS[envPlatform].readConfig!(env).catch(() => null)
+    if (cfg) {
+      return {
+        config: { url: cfg.url, key: cfg.key },
+        source: `env-platform:${envPlatform}`,
+        platform: envPlatform,
+      }
+    }
+  }
+
   const prefs = await readCliPreferences(env)
   if (prefs.defaultPlatform && PLATFORMS[prefs.defaultPlatform]?.readConfig) {
     const cfg = await PLATFORMS[prefs.defaultPlatform].readConfig!(env).catch(() => null)

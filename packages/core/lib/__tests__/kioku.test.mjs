@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
+import { detectBundledPlatform, loadConfig } from '../config.mjs'
 import { parseRunArgs, UsageError } from '../kioku.mjs'
 import { posixOnly } from './fakeCommand.mjs'
 
@@ -76,12 +77,27 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-// 跑 bin/kioku 时的环境：默认用 KIOKU_SERVER_URL 与 KIOKU_API_KEY 指向假的 Kioku；env 里值为 null 的变量去掉
+// 跑 bin/kioku 时的环境：默认用 KIOKU_SERVER_URL 与 KIOKU_API_KEY 指向假的 Kioku，并隔离配置目录与宿主标记；env 里值为 null 的变量去掉
 function kiokuEnv(env = {}, configured = true) {
   const childEnv = { ...process.env }
-  for (const name of ['KIOKU_SERVER_URL', 'KIOKU_API_KEY', 'KIOKU_API_KEY_FILE']) {
+  for (const name of [
+    'KIOKU_SERVER_URL',
+    'KIOKU_API_KEY',
+    'KIOKU_API_KEY_FILE',
+    'KIOKU_PLATFORM',
+    'KIOKU_CONFIG_DIR',
+    'CLAUDECODE',
+    'CODEX_THREAD_ID',
+    'OPENCODE',
+    'GEMINI_CLI',
+    'ANTIGRAVITY_AGENT',
+    'AGY_SESSION_ID',
+    'ZCODE_SESSION_ID',
+    'ZCODE_PLUGIN_ROOT',
+  ]) {
     delete childEnv[name]
   }
+  childEnv.KIOKU_CONFIG_DIR = join(dir, 'config')
   if (configured) Object.assign(childEnv, { KIOKU_SERVER_URL: `${base}/`, KIOKU_API_KEY: KEY })
   for (const [name, value] of Object.entries(env)) {
     if (value === null) delete childEnv[name]
@@ -170,6 +186,17 @@ describe('kioku run 的参数', () => {
       args: ['-e', '--'],
     })
     expect(parseRunArgs(['-e', 'X=a#b', '--purpose=   ', '--', 'true']).purpose).toBeUndefined()
+    expect(parseRunArgs(['-e', 'X=a#b', '--platform', 'codex', '--', 'true']).platform).toBe(
+      'codex',
+    )
+    expect(parseRunArgs(['-e', 'X=a#b', '--platform=opencode', '--', 'true']).platform).toBe(
+      'opencode',
+    )
+    expect(usage(['-e', 'X=a#b', '--platform', '--', 'true'])).toContain('--platform')
+    expect(usage(['-e', 'X=a#b', '--platform=', '--', 'true'])).toContain('--platform')
+    expect(
+      usage(['-e', 'X=a#b', '--platform', 'codex', '--platform', 'opencode', '--', 'true']),
+    ).toContain('--platform')
     expect(parseRunArgs(['-e', 'X=a#b', '--help'])).toEqual({ help: true })
   })
 
@@ -914,5 +941,103 @@ describe('kioku run', () => {
     reply = () => ({ status: 401, body: { error: `访问密钥 ${KEY} 无效` } })
     const echoed = await kioku(['run', '-e', 'X=pg-main#password', '--', 'true'])
     expect(echoed.stderr).toBe('kioku：访问密钥 *** 无效\n')
+  })
+
+  it('无环境变量时按本地 profile 回退链自动鉴权，支持 --platform、默认平台、环境标记与多平台非 TTY 报错', async () => {
+    const cfgDir = join(dir, 'config')
+    mkdirSync(cfgDir, { recursive: true })
+    const writeLocalProfile = (name, key) =>
+      writeFileSync(join(cfgDir, `${name}.json`), JSON.stringify({ serverUrl: base, apiKey: key }))
+
+    // 1. 仅有一个已配置 profile 时自动选用，且命令输出明文照常打码
+    writeLocalProfile('codex', 'kioku_codex_only_key')
+    const sole = await kioku(
+      [
+        'run',
+        '-e',
+        'SECRET_VAL=pg-main#password',
+        ...node('console.log(process.env.SECRET_VAL); console.error(process.env.SECRET_VAL)'),
+      ],
+      { configured: false },
+    )
+    expect(sole).toMatchObject({ code: 0, stdout: '***\n', stderr: '***\n' })
+    expect(requests[0].headers.authorization).toBe('Bearer kioku_codex_only_key')
+
+    // 2. 多个已配置 profile 且无提示时报错指引 --platform
+    writeLocalProfile('opencode', 'kioku_opencode_key')
+    requests = []
+    const ambiguous = await kioku(['run', '-e', 'X=pg-main#password', '--', 'true'], {
+      configured: false,
+    })
+    expect(ambiguous.code).toBe(2)
+    expect(ambiguous.stderr).toContain('--platform')
+    expect(ambiguous.stderr).toContain('codex')
+    expect(ambiguous.stderr).toContain('opencode')
+    expect(requests).toHaveLength(0)
+
+    // 3. 显式 --platform 精确选定对应客户端
+    const explicit = await kioku(
+      ['run', '--platform', 'opencode', '-e', 'X=pg-main#password', ...node('console.log("ok")')],
+      { configured: false },
+    )
+    expect(explicit).toMatchObject({ code: 0, stdout: 'ok\n', stderr: '' })
+    expect(requests[0].headers.authorization).toBe('Bearer kioku_opencode_key')
+
+    // 4. 运行时环境标记（如 CODEX_THREAD_ID）自动命中对应客户端
+    requests = []
+    const byMarker = await kioku(
+      ['run', '-e', 'X=pg-main#password', ...node('console.log("ok")')],
+      {
+        configured: false,
+        env: { CODEX_THREAD_ID: 'thr-1' },
+      },
+    )
+    expect(byMarker.code).toBe(0)
+    expect(requests[0].headers.authorization).toBe('Bearer kioku_codex_only_key')
+
+    // 5. cli.json defaultPlatform 生效，但显式 KIOKU_PLATFORM（如 OpenCode shell.env 注入）优先级更高
+    writeFileSync(join(cfgDir, 'cli.json'), JSON.stringify({ defaultPlatform: 'codex' }))
+    requests = []
+    const byDefault = await kioku(
+      ['run', '-e', 'X=pg-main#password', ...node('console.log("ok")')],
+      { configured: false },
+    )
+    expect(byDefault.code).toBe(0)
+    expect(requests[0].headers.authorization).toBe('Bearer kioku_codex_only_key')
+
+    requests = []
+    const byRuntimeEnv = await kioku(
+      ['run', '-e', 'X=pg-main#password', ...node('console.log("ok")')],
+      {
+        configured: false,
+        env: { KIOKU_SERVER_URL: base, KIOKU_PLATFORM: 'opencode' },
+      },
+    )
+    expect(byRuntimeEnv.code).toBe(0)
+    expect(requests[0].headers.authorization).toBe('Bearer kioku_opencode_key')
+
+    // 6. 未配置的 --platform 报错清晰且不发请求
+    requests = []
+    const missingPlatform = await kioku(
+      ['run', '--platform=gemini', '-e', 'X=pg-main#password', '--', 'true'],
+      { configured: false },
+    )
+    expect(missingPlatform.code).toBe(2)
+    expect(missingPlatform.stderr).toContain('gemini')
+    expect(requests).toHaveLength(0)
+
+    // 7. 插件内置入口的 bundledPlatform 推断与回退
+    const fakeOpencodeRoot = join(dir, 'opencode-plugin')
+    mkdirSync(fakeOpencodeRoot, { recursive: true })
+    writeFileSync(
+      join(fakeOpencodeRoot, 'package.json'),
+      JSON.stringify({ name: '@kioku-memory/plugin-opencode' }),
+    )
+    expect(detectBundledPlatform(fakeOpencodeRoot)).toBe('opencode')
+    rmSync(join(cfgDir, 'cli.json'))
+    const bundledCfg = await loadConfig({ KIOKU_CONFIG_DIR: cfgDir }, 'zh-CN', {
+      bundledPlatform: 'opencode',
+    })
+    expect(bundledCfg).toEqual({ url: base, key: 'kioku_opencode_key' })
   })
 })

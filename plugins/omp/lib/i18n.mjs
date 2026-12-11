@@ -248,7 +248,11 @@ export const CORE_MESSAGES = Object.freeze({
     'core.cli.internalErrorWithKind': 'kioku：内部错误（{kind}）',
     'core.command.newlineInCmdArgs': '参数里有换行，经 cmd.exe 起的命令收不到完整的参数',
     'core.config.notConfigured':
-      '缺少 Kioku 的地址或访问密钥：在 Claude Code 里启用 kioku 插件、填好配置后新开会话，或者设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
+      '缺少 Kioku 的地址或访问密钥：运行 kioku login <平台> 完成接入，或设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
+    'core.config.platformNotConfigured':
+      '尚未配置 {platform}：先运行 kioku login {platform} 或 kioku setup {platform}',
+    'core.config.multipleProfiles':
+      '检测到多个已配置客户端（{clients}），请用 --platform <平台> 指定',
     'core.config.emptyKeyFile': '文件是空的',
     'core.config.readKeyFileFailed':
       '无法读取访问密钥文件 {file}（{problem}）：新开会话，或者设置 KIOKU_API_KEY',
@@ -279,7 +283,7 @@ export const CORE_MESSAGES = Object.freeze({
     'core.profile.invalidFile': '{file}：{problem}',
     'core.profile.writeFailed': '无法写入 {file}（{kind}）',
     'core.profile.removeFailed': '无法删除 {file}（{kind}）',
-    'core.kioku.overview': `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] [--purpose <用途>] -- <命令> [参数…]
+    'core.kioku.overview': `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] [--platform <平台>] [--purpose <用途>] -- <命令> [参数…]
 
 插件目录内置的命令行入口仅包含 kioku run（向 Kioku 取凭据，放进环境变量并打码输出）。
 向导、接入管理与记忆读写等完整功能见 @kioku-memory/cli：
@@ -294,13 +298,14 @@ export const CORE_MESSAGES = Object.freeze({
     'core.kioku.unknownSubcommand': 'kioku：不认识的子命令 {sub}',
     'core.kioku.missingLangValue': 'kioku：{flag} 后面要写语言代码（zh-CN、zh-TW、en 或 auto）',
     'core.kioku.invalidLocale': 'kioku：不支持的语言 {value}（可选 zh-CN、zh-TW、en 或 auto）',
-    'core.run.usage': `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] [--purpose <用途>] -- <命令> [参数…]
+    'core.run.usage': `用法：kioku run -e 变量=<标识>[#<字段>] [-e …] [--platform <平台>] [--purpose <用途>] -- <命令> [参数…]
 
 向 Kioku 取凭据的值，放进环境变量交给命令；命令行和对话记录里只有变量名。
 命令输出里原样出现的值换成 ***（少于 {minRedact} 个字符的值除外）。
 打码只防值顺手出现在输出里，不是安全边界。
 
   -e 变量=<标识>[#<字段>]  凭据 <标识>（或指定 <字段>）放进这个环境变量，可以写多个
+  --platform <平台>        指定本机已配置的客户端身份（如 codex、opencode、claude-code）
   --purpose <用途>         这次取用的用途，记进访问记录，最多 {maxPurpose} 个字；用途里有空格时要加引号
   -h, --help               显示本说明
 
@@ -312,10 +317,12 @@ export const CORE_MESSAGES = Object.freeze({
   kioku run -e TOKEN=github-token --purpose '查看 issue' -- sh -c 'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/issues'
 
 退出码与命令相同，命令被信号结束时 kioku 也以同一个信号结束；参数不对、取值失败时为 2。
-地址与访问密钥：Claude Code 插件在会话开始时配好；在别处用时设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY。
+地址与访问密钥：优先读取 --platform 或环境变量 KIOKU_SERVER_URL / KIOKU_API_KEY，缺省自动回退至本机已配置客户端。
 `,
     'core.run.missingEnvValue': '-e 后面要写 变量=<标识>[#<字段>]',
     'core.run.duplicateVar': '变量 {name} 写了两次',
+    'core.run.duplicatePlatform': '--platform 只能写一次',
+    'core.run.missingPlatform': '--platform 后面要写平台名',
     'core.run.duplicatePurpose': '--purpose 只能写一次',
     'core.run.missingPurpose': '--purpose 后面要写用途',
     'core.run.unknownArg': '不认识的参数 {arg}',
@@ -398,7 +405,11 @@ export const CORE_MESSAGES = Object.freeze({
     'core.cli.internalErrorWithKind': 'kioku：內部錯誤（{kind}）',
     'core.command.newlineInCmdArgs': '參數中含有換行，經由 cmd.exe 啟動的命令收不到完整參數',
     'core.config.notConfigured':
-      '缺少 Kioku 的服務位址或存取金鑰：在 Claude Code 中啟用 kioku 外掛、填好設定後開啟新工作階段，或設定 KIOKU_SERVER_URL 與 KIOKU_API_KEY',
+      '缺少 Kioku 的服務位址或存取金鑰：執行 kioku login <平台> 完成接入，或設定 KIOKU_SERVER_URL 與 KIOKU_API_KEY',
+    'core.config.platformNotConfigured':
+      '尚未設定 {platform}：請先執行 kioku login {platform} 或 kioku setup {platform}',
+    'core.config.multipleProfiles':
+      '偵測到多個已設定用戶端（{clients}），請用 --platform <平台> 指定',
     'core.config.emptyKeyFile': '檔案是空的',
     'core.config.readKeyFileFailed':
       '無法讀取存取金鑰檔案 {file}（{problem}）：開啟新工作階段，或設定 KIOKU_API_KEY',
@@ -429,7 +440,7 @@ export const CORE_MESSAGES = Object.freeze({
     'core.profile.invalidFile': '{file}：{problem}',
     'core.profile.writeFailed': '無法寫入 {file}（{kind}）',
     'core.profile.removeFailed': '無法刪除 {file}（{kind}）',
-    'core.kioku.overview': `用法：kioku run -e 變數=<識別碼>[#<欄位>] [-e …] [--purpose <用途>] -- <命令> [參數…]
+    'core.kioku.overview': `用法：kioku run -e 變數=<識別碼>[#<欄位>] [-e …] [--platform <平台>] [--purpose <用途>] -- <命令> [參數…]
 
 外掛目錄內建的命令列入口僅包含 kioku run（向 Kioku 取得憑證，放入環境變數並遮罩輸出）。
 精靈、接入管理與記憶讀寫等完整功能見 @kioku-memory/cli：
@@ -444,13 +455,14 @@ export const CORE_MESSAGES = Object.freeze({
     'core.kioku.unknownSubcommand': 'kioku：不認識的子命令 {sub}',
     'core.kioku.missingLangValue': 'kioku：{flag} 後面須填寫語言代碼（zh-CN、zh-TW、en 或 auto）',
     'core.kioku.invalidLocale': 'kioku：不支援的語言 {value}（可選 zh-CN、zh-TW、en 或 auto）',
-    'core.run.usage': `用法：kioku run -e 變數=<識別碼>[#<欄位>] [-e …] [--purpose <用途>] -- <命令> [參數…]
+    'core.run.usage': `用法：kioku run -e 變數=<識別碼>[#<欄位>] [-e …] [--platform <平台>] [--purpose <用途>] -- <命令> [參數…]
 
 向 Kioku 取得憑證的值，放入環境變數交給命令；命令列與對話紀錄中僅留變數名。
 命令輸出中原樣出現的值將替換為 ***（少於 {minRedact} 個字元的值除外）。
 遮罩僅防止值順手出現在輸出中，並非安全邊界。
 
   -e 變數=<識別碼>[#<欄位>]  將憑證 <識別碼>（或指定 <欄位>）放入此環境變數，可寫多個
+  --platform <平台>          指定本機已設定的用戶端身分（如 codex、opencode、claude-code）
   --purpose <用途>           此次取用的用途，記入存取紀錄，最多 {maxPurpose} 個字；用途含空白時須加引號
   -h, --help                 顯示本說明
 
@@ -462,10 +474,12 @@ export const CORE_MESSAGES = Object.freeze({
   kioku run -e TOKEN=github-token --purpose '查看 issue' -- sh -c 'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/issues'
 
 結束碼與命令相同，命令被訊號終止時 kioku 亦以相同訊號結束；參數錯誤或取值失敗時為 2。
-位址與存取金鑰：Claude Code 外掛於工作階段開始時自動設定；於他處使用時請設定 KIOKU_SERVER_URL 與 KIOKU_API_KEY。
+位址與存取金鑰：優先讀取 --platform 或環境變數 KIOKU_SERVER_URL / KIOKU_API_KEY，未設定時自動回退至本機已設定用戶端。
 `,
     'core.run.missingEnvValue': '-e 後面須填寫 變數=<識別碼>[#<欄位>]',
     'core.run.duplicateVar': '變數 {name} 重複指定',
+    'core.run.duplicatePlatform': '--platform 只能指定一次',
+    'core.run.missingPlatform': '--platform 後面須填寫平台名稱',
     'core.run.duplicatePurpose': '--purpose 只能指定一次',
     'core.run.missingPurpose': '--purpose 後面須填寫用途',
     'core.run.unknownArg': '不認識的參數 {arg}',
@@ -550,7 +564,11 @@ export const CORE_MESSAGES = Object.freeze({
     'core.command.newlineInCmdArgs':
       'Arguments contain line breaks, which cannot be passed intact through cmd.exe',
     'core.config.notConfigured':
-      'Missing Kioku server URL or API key: enable and configure the kioku plugin in Claude Code and start a new session, or set KIOKU_SERVER_URL and KIOKU_API_KEY',
+      'Missing Kioku server URL or API key: run kioku login <platform>, or set KIOKU_SERVER_URL and KIOKU_API_KEY',
+    'core.config.platformNotConfigured':
+      'Platform {platform} is not configured: run kioku login {platform} or kioku setup {platform} first',
+    'core.config.multipleProfiles':
+      'Multiple configured clients found ({clients}); specify one with --platform <platform>',
     'core.config.emptyKeyFile': 'file is empty',
     'core.config.readKeyFileFailed':
       'Failed to read API key file {file} ({problem}): start a new session or set KIOKU_API_KEY',
@@ -584,7 +602,7 @@ export const CORE_MESSAGES = Object.freeze({
     'core.profile.invalidFile': '{file}: {problem}',
     'core.profile.writeFailed': 'Failed to write {file} ({kind})',
     'core.profile.removeFailed': 'Failed to delete {file} ({kind})',
-    'core.kioku.overview': `Usage: kioku run -e VAR=<slug>[#<field>] [-e ...] [--purpose <purpose>] -- <command> [args...]
+    'core.kioku.overview': `Usage: kioku run -e VAR=<slug>[#<field>] [-e ...] [--platform <platform>] [--purpose <purpose>] -- <command> [args...]
 
 The plugin-bundled CLI entrypoint only includes kioku run (resolve credentials into environment variables and redact output).
 For the interactive console, client setup, and memory commands, use @kioku-memory/cli:
@@ -601,13 +619,14 @@ Run subcommand usage: kioku run --help
       'kioku: {flag} requires a locale value (zh-CN, zh-TW, en, or auto)',
     'core.kioku.invalidLocale':
       'kioku: unsupported locale {value} (choose zh-CN, zh-TW, en, or auto)',
-    'core.run.usage': `Usage: kioku run -e VAR=<slug>[#<field>] [-e ...] [--purpose <purpose>] -- <command> [args...]
+    'core.run.usage': `Usage: kioku run -e VAR=<slug>[#<field>] [-e ...] [--platform <platform>] [--purpose <purpose>] -- <command> [args...]
 
 Resolve credential values from Kioku into environment variables for a command; only variable names appear in command lines and transcripts.
 Exact values appearing in command output are redacted as *** (except values shorter than {minRedact} characters).
 Redaction only prevents accidental output exposure and is not a security boundary.
 
   -e VAR=<slug>[#<field>]  Put credential <slug> (or <field>) into VAR; can be specified multiple times
+  --platform <platform>    Use a specific locally configured client profile (e.g. codex, opencode, claude-code)
   --purpose <purpose>      Reason recorded in access logs, up to {maxPurpose} characters; quote if it contains spaces
   -h, --help               Show this help
 
@@ -619,10 +638,12 @@ to reference variables in arguments or use pipes/redirections, wrap with sh -c '
   kioku run -e TOKEN=github-token --purpose 'Check issues' -- sh -c 'curl -H "Authorization: Bearer $TOKEN" https://api.example.com/issues'
 
 Exit code matches the command (and terminating signals are re-raised when applicable); invalid arguments or resolution failures exit with 2.
-Server URL and API key: configured automatically by the Claude Code plugin at session start; elsewhere set KIOKU_SERVER_URL and KIOKU_API_KEY.
+Server URL and API key: uses --platform or KIOKU_SERVER_URL / KIOKU_API_KEY first, then falls back to locally configured client profiles.
 `,
     'core.run.missingEnvValue': '-e requires VAR=<slug>[#<field>]',
     'core.run.duplicateVar': 'Variable {name} was specified more than once',
+    'core.run.duplicatePlatform': '--platform can only be specified once',
+    'core.run.missingPlatform': '--platform requires a platform name',
     'core.run.duplicatePurpose': '--purpose can only be specified once',
     'core.run.missingPurpose': '--purpose requires a value',
     'core.run.unknownArg': 'Unknown argument {arg}',
