@@ -95,6 +95,10 @@ export const commonMessages = {
   'common.identity.platformOptionInvalid': '不认识的 --platform 参数；支持的平台：{supported}',
   'common.identity.platformOptionInvalidWithConfigured':
     '不认识的 --platform 参数；本机已配置的客户端：{configured}（支持的所有平台：{supported}）',
+  'common.identity.envPlatformInvalid':
+    '环境变量 KIOKU_PLATFORM 的值 {platform} 不可识别；支持的平台：{supported}',
+  'common.identity.envPlatformInvalidWithConfigured':
+    '环境变量 KIOKU_PLATFORM 的值 {platform} 不可识别；本机已配置的客户端：{configured}（支持的所有平台：{supported}）',
   'common.identity.platformNotConfigured': '尚未配置 {platform}：先运行 kioku connect {platform}',
   'common.identity.serverSetNoClient':
     '已设置服务地址（{url}），但尚未接入客户端：运行 kioku 或 kioku connect 完成授权，或设置 KIOKU_API_KEY',

@@ -154,7 +154,7 @@ describe('完整 CLI kioku run 接入 resolveIdentity 本地 profile 回退', ()
     expect(io4.stderr).toContain('hermes')
     expect(requests).toHaveLength(0)
 
-    // 5. 显式指定 KIOKU_PLATFORM 指向损坏的 profile 时必须直接报错，绝不静默切到其他已配置客户端
+    // 5. 显式指定 KIOKU_PLATFORM 指向损坏的 profile 时必须直接报 JSON 错误，绝不静默切到其他已配置客户端
     writeFileSync(join(cfgDir, 'opencode.json'), '{broken-json')
     requests = []
     const io5 = makeIo()
@@ -165,6 +165,22 @@ describe('完整 CLI kioku run 接入 resolveIdentity 本地 profile 回退', ()
       stdin: io5.stdin,
     })
     expect(code5).toBe(2)
+    expect(io5.stderr).toContain('不是合法的 JSON')
+    expect(requests).toHaveLength(0)
+
+    // 6. 非法 KIOKU_PLATFORM 明确指出 KIOKU_PLATFORM 来源且不打印完整 run 用法
+    requests = []
+    const io6 = makeIo()
+    const code6 = await main(['run', '-e', 'DB_PASS=prod-db', '--', 'true'], {
+      env: { ...baseEnv(), KIOKU_PLATFORM: 'Bad!' },
+      out: io6.out,
+      err: io6.err,
+      stdin: io6.stdin,
+    })
+    expect(code6).toBe(2)
+    expect(io6.stderr).toContain('KIOKU_PLATFORM')
+    expect(io6.stderr).not.toContain('--platform')
+    expect(io6.stderr).not.toContain('用法：')
     expect(requests).toHaveLength(0)
   })
 })

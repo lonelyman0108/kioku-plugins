@@ -1040,7 +1040,7 @@ describe('kioku run', () => {
     })
     expect(bundledCfg).toEqual({ url: base, key: 'kioku_opencode_key' })
 
-    // 8. 显式指定的 KIOKU_PLATFORM 或 cli.json defaultPlatform 配置损坏时直接报错，绝不静默降级至其他密钥
+    // 8. 显式指定的 KIOKU_PLATFORM 或 cli.json defaultPlatform 配置损坏时直接报错（报非合法 JSON），绝不静默降级至其他密钥
     writeFileSync(join(cfgDir, 'broken.json'), '{not-valid-json')
     requests = []
     const brokenEnvPlatform = await kioku(['run', '-e', 'X=pg-main#password', '--', 'true'], {
@@ -1048,6 +1048,7 @@ describe('kioku run', () => {
       env: { KIOKU_PLATFORM: 'broken' },
     })
     expect(brokenEnvPlatform.code).toBe(2)
+    expect(brokenEnvPlatform.stderr).toContain('不是合法的 JSON')
     expect(requests).toHaveLength(0)
 
     writeFileSync(join(cfgDir, 'cli.json'), JSON.stringify({ defaultPlatform: 'broken' }))
@@ -1056,6 +1057,18 @@ describe('kioku run', () => {
       configured: false,
     })
     expect(brokenDefault.code).toBe(2)
+    expect(brokenDefault.stderr).toContain('不是合法的 JSON')
+    expect(requests).toHaveLength(0)
+
+    // 9. 非法 KIOKU_PLATFORM 指出环境变量来源，不误报 --platform 或倾倒完整用法
+    requests = []
+    const invalidEnvPlatform = await kioku(['run', '-e', 'X=pg-main#password', '--', 'true'], {
+      configured: false,
+      env: { KIOKU_PLATFORM: 'Bad!' },
+    })
+    expect(invalidEnvPlatform.code).toBe(2)
+    expect(invalidEnvPlatform.stderr).toContain('KIOKU_PLATFORM')
+    expect(invalidEnvPlatform.stderr).not.toContain('用法：')
     expect(requests).toHaveLength(0)
   })
 })

@@ -170,7 +170,9 @@ export async function loadConfig(env, locale = undefined, options = {}) {
   const explicitEnvPlatform = (source.KIOKU_PLATFORM ?? '').trim()
   if (explicitEnvPlatform) {
     if (!PLATFORM_RE.test(explicitEnvPlatform)) {
-      throw new UsageError(tCore('core.profile.invalidPlatform', undefined, loc))
+      throw new KiokuFailure(
+        tCore('core.config.invalidEnvPlatform', { platform: explicitEnvPlatform }, loc),
+      )
     }
     const found = await readProfile(explicitEnvPlatform, source, loc)
     if (!found) {

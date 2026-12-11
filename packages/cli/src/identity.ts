@@ -167,13 +167,15 @@ export async function resolveIdentity({
   if (envPlatform) {
     if (!Object.hasOwn(PLATFORMS, envPlatform) || !PLATFORMS[envPlatform]?.readConfig) {
       const configuredIds = await listConfiguredPlatformIds(env)
-      throw new UsageError(
+      throw new KiokuFailure(
         configuredIds.length
-          ? tr('common.identity.platformOptionInvalidWithConfigured', {
+          ? tr('common.identity.envPlatformInvalidWithConfigured', {
+              platform: envPlatform,
               configured: configuredIds.join(sep),
               supported: supportedPlatformList(locale),
             })
-          : tr('common.identity.platformOptionInvalid', {
+          : tr('common.identity.envPlatformInvalid', {
+              platform: envPlatform,
               supported: supportedPlatformList(locale),
             }),
       )

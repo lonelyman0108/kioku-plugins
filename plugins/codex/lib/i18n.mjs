@@ -251,6 +251,7 @@ export const CORE_MESSAGES = Object.freeze({
       '缺少 Kioku 的地址或访问密钥：运行 kioku login <平台> 完成接入，或设置 KIOKU_SERVER_URL 与 KIOKU_API_KEY',
     'core.config.platformNotConfigured':
       '尚未配置 {platform}：先运行 kioku login {platform} 或 kioku setup {platform}',
+    'core.config.invalidEnvPlatform': '环境变量 KIOKU_PLATFORM 的值 {platform} 不是合法的平台名',
     'core.config.multipleProfiles':
       '检测到多个已配置客户端（{clients}），请用 --platform <平台> 指定',
     'core.config.emptyKeyFile': '文件是空的',
@@ -279,6 +280,7 @@ export const CORE_MESSAGES = Object.freeze({
     'core.profile.urlScheme': '服务地址要以 http:// 或 https:// 开头',
     'core.profile.urlExtras': '服务地址里不要带账号密码、查询参数',
     'core.profile.readFailed': '无法读取 {file}（{kind}）',
+    'core.profile.invalidJson': '{file} 不是合法的 JSON',
     'core.profile.missingFields': '{file} 里没有服务地址或访问密钥',
     'core.profile.invalidFile': '{file}：{problem}',
     'core.profile.writeFailed': '无法写入 {file}（{kind}）',
@@ -408,6 +410,7 @@ export const CORE_MESSAGES = Object.freeze({
       '缺少 Kioku 的服務位址或存取金鑰：執行 kioku login <平台> 完成接入，或設定 KIOKU_SERVER_URL 與 KIOKU_API_KEY',
     'core.config.platformNotConfigured':
       '尚未設定 {platform}：請先執行 kioku login {platform} 或 kioku setup {platform}',
+    'core.config.invalidEnvPlatform': '環境變數 KIOKU_PLATFORM 的值 {platform} 不是合法的平台名稱',
     'core.config.multipleProfiles':
       '偵測到多個已設定用戶端（{clients}），請用 --platform <平台> 指定',
     'core.config.emptyKeyFile': '檔案是空的',
@@ -436,6 +439,7 @@ export const CORE_MESSAGES = Object.freeze({
     'core.profile.urlScheme': '服務位址須以 http:// 或 https:// 開頭',
     'core.profile.urlExtras': '服務位址中不要帶有帳號密碼或查詢參數',
     'core.profile.readFailed': '無法讀取 {file}（{kind}）',
+    'core.profile.invalidJson': '{file} 不是合法的 JSON',
     'core.profile.missingFields': '{file} 中沒有服務位址或存取金鑰',
     'core.profile.invalidFile': '{file}：{problem}',
     'core.profile.writeFailed': '無法寫入 {file}（{kind}）',
@@ -567,6 +571,8 @@ export const CORE_MESSAGES = Object.freeze({
       'Missing Kioku server URL or API key: run kioku login <platform>, or set KIOKU_SERVER_URL and KIOKU_API_KEY',
     'core.config.platformNotConfigured':
       'Platform {platform} is not configured: run kioku login {platform} or kioku setup {platform} first',
+    'core.config.invalidEnvPlatform':
+      'Environment variable KIOKU_PLATFORM has an invalid platform name: {platform}',
     'core.config.multipleProfiles':
       'Multiple configured clients found ({clients}); specify one with --platform <platform>',
     'core.config.emptyKeyFile': 'file is empty',
@@ -598,6 +604,7 @@ export const CORE_MESSAGES = Object.freeze({
     'core.profile.urlExtras':
       'Server URL must not include credentials, query parameters, or fragments',
     'core.profile.readFailed': 'Failed to read {file} ({kind})',
+    'core.profile.invalidJson': '{file} is not valid JSON',
     'core.profile.missingFields': '{file} is missing serverUrl or apiKey',
     'core.profile.invalidFile': '{file}: {problem}',
     'core.profile.writeFailed': 'Failed to write {file} ({kind})',

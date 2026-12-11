@@ -100,6 +100,10 @@ Subcommand help: kioku <command> --help
     'Invalid --platform value; supported platforms: {supported}',
   'common.identity.platformOptionInvalidWithConfigured':
     'Invalid --platform value; configured clients on this machine: {configured} (all supported platforms: {supported})',
+  'common.identity.envPlatformInvalid':
+    'Unrecognized KIOKU_PLATFORM value "{platform}"; supported platforms: {supported}',
+  'common.identity.envPlatformInvalidWithConfigured':
+    'Unrecognized KIOKU_PLATFORM value "{platform}"; configured clients on this machine: {configured} (all supported platforms: {supported})',
   'common.identity.platformNotConfigured':
     '{platform} is not configured: run kioku connect {platform} first',
   'common.identity.serverSetNoClient':
