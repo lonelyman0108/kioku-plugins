@@ -57,7 +57,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [DeepSeek Harness](plugins/dsh/README.md) | 生命周期插件 | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | 插件市场 | ● | ● | ● | MCP |
 
-\* `Hermes` 与 `OpenClaw` 仅在本机入口下通过插件原生转发 `/v1/mcp` 工具，`Oh My Pi` 通过扩展原生桥接 `/v1/mcp` 工具（均按访问密钥权限返回，全权共 9 个）；其余 8 个平台直接经由 MCP 接入。各插件的配置与行为见各自的 README。
+\* `Hermes` 与 `OpenClaw` 仅在本机入口下通过插件原生转发 `/v1/mcp` 工具，`Oh My Pi` 通过扩展原生桥接 `/v1/mcp` 工具（均按访问密钥权限返回，全权共 11 个）；其余 8 个平台直接经由 MCP 接入。各插件的配置与行为见各自的 README。
 
 <details>
 <summary>各平台的安装步骤</summary>
@@ -134,7 +134,7 @@ KIOKU_LANG=zh-TW kioku doctor # 通过环境变量临时覆盖
 
 ## 从旧版升级
 
-- 新版 Kioku 采用单人扁平模型（接口代际 `api: 3`），MCP 工具按访问密钥权限返回（全权共 9 个：`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`）。已有旧库数据或 Lore 备份可在管理界面 **设置 › 备份与迁移** 按两步引导导入。
+- 新版 Kioku 采用单人扁平模型（接口代际 `api: 3`），MCP 工具按访问密钥权限返回（全权共 11 个：`kioku_boot`、`kioku_search`、`kioku_get`、`kioku_history`、`kioku_browse`、`kioku_create`、`kioku_update`、`kioku_delete`、`kioku_list_credentials`、`kioku_save_credential`、`kioku_reveal_credential`）。已有旧库数据或 Lore 备份可在管理界面 **设置 › 备份与迁移** 按两步引导导入。
 - 服务端升级完成后，在终端运行 `npx @kioku-memory/cli migrate`（或在交互控制台按 `M`）：自动清理旧插件市场来源与包含已移除工具的旧工具清单缓存、更新插件、在浏览器内批量重新授权并用 `kioku doctor` 验证。
 - 若服务端接口代际旧于当前命令行，新版命令行会明确提示先升级服务端。
 
@@ -154,7 +154,7 @@ KIOKU_LANG=zh-TW kioku doctor # 通过环境变量临时覆盖
 它们的工具调用直接转发到 Kioku 的 `/v1/mcp` 端点，使用访问密钥的全部权限范围，不按外部聊天会话做隔离。限制仅在本机入口启用，可避免外部聊天渠道或网关发送方访问个人记忆或调用 Kioku 工具。
 
 **`kioku run` 如何把托管凭据明文挡在 AI Agent 的上下文之外？**
-Agent 通过 `kioku_list_credentials` 只能看到凭据标识与字段元数据。执行 `kioku run -e 变量=<标识>[#<字段>] -- <命令>` 时，`kioku` 经 `POST /v1/credentials/resolve` 一次性原子取值并直接注入子进程环境变量，同时从子进程环境中移除 `KIOKU_API_KEY` 与 `KIOKU_API_KEY_FILE`，并对标准输出与标准错误中的明文值自动脱敏。
+Agent 通过 `kioku_list_credentials` 检索凭据标识、网址、用户名与字段元数据，并可通过 `kioku_save_credential` 写入凭据（`kioku_reveal_credential` 直读明文默认关闭，仅在主力终端访问密钥显式勾选后开放）。执行 `kioku run -e 变量=<标识>[#<字段>] [--platform <平台>] -- <命令>` 时，`kioku` 优先读取环境变量并自动回退至本机已配置客户端（Claude Code 与 OpenCode 插件亦自动注入运行环境），经 `POST /v1/credentials/resolve` 一次性原子取值并直接注入子进程环境变量，同时移除 `KIOKU_API_KEY` 与 `KIOKU_API_KEY_FILE`，并对标准输出与标准错误中的明文值自动脱敏。
 
 ## 开发
 

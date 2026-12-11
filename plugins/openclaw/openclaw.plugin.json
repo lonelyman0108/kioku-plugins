@@ -13,7 +13,9 @@
       "kioku_create",
       "kioku_update",
       "kioku_delete",
-      "kioku_list_credentials"
+      "kioku_list_credentials",
+      "kioku_save_credential",
+      "kioku_reveal_credential"
     ]
   },
   "activation": {

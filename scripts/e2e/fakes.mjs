@@ -65,7 +65,7 @@ const TOOLS = [
   },
   {
     name: 'kioku_get',
-    description: '按短 ID（m-xxxxxx）或精确标题读取记忆正文、元数据、双链邻居与凭据引用状态',
+    description: '按短 ID（m-xxxxxx）或精确标题读取记忆正文、元数据与双链邻居',
     inputSchema: {
       type: 'object',
       properties: {
@@ -96,8 +96,52 @@ const TOOLS = [
   },
   {
     name: 'kioku_list_credentials',
-    description: '列出当前访问密钥允许使用的凭据标识与说明（仅元数据，绝不返回明文值）',
-    inputSchema: { type: 'object', properties: {} },
+    description: '按网址或关键词检索当前访问密钥允许使用的凭据元数据（绝不返回明文值）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '按服务地址、域名或主机:端口筛选' },
+        query: { type: 'string', description: '按名称、标识、用户名或标签筛选' },
+        limit: { type: 'integer', description: '返回条数上限，默认 50' },
+      },
+    },
+  },
+  {
+    name: 'kioku_save_credential',
+    description: '新增或更新一条加密托管凭据（冲突时返回既有非密摘要，需带版本号重试）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', description: '凭据名称' },
+        url: { type: 'string', description: '服务网址（可选）' },
+        username: { type: 'string', description: '用户名（可选）' },
+        secret: { type: 'string', description: '主秘密值' },
+        fields: { type: 'object', description: '附加字段键值表（可选）' },
+        description: { type: 'string', description: '用途说明（可选）' },
+        realms: { type: 'array', items: { type: 'string' }, description: '允许场域（可选）' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签（可选）' },
+        slug: { type: 'string', description: '已有凭据标识（更新时传）' },
+        expected_updated_at: { type: 'string', description: '更新时的乐观锁时间戳' },
+      },
+      required: ['label', 'secret'],
+    },
+  },
+  {
+    name: 'kioku_reveal_credential',
+    description: '仅在需要交互式登录或直读凭据时按标识读取指定字段明文（全程记审计）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: '凭据标识' },
+        fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '指定字段列表（默认主字段）',
+        },
+        purpose: { type: 'string', description: '本次读取用途说明' },
+      },
+      required: ['slug', 'purpose'],
+    },
   },
   {
     name: 'kioku_browse',
@@ -124,8 +168,7 @@ const TOOLS = [
   },
   {
     name: 'kioku_create',
-    description:
-      '新建一条扁平长期记忆，正文支持 Markdown、[[m-xxxxxx]] 双链与 {{cred:<slug>}} 占位符',
+    description: '新建一条扁平长期记忆，正文支持 Markdown 与 [[m-xxxxxx]] 双链',
     inputSchema: {
       type: 'object',
       properties: {
@@ -197,14 +240,29 @@ const TOOLS = [
   },
 ]
 
-const WRITE_TOOLS = new Set(['kioku_create', 'kioku_update', 'kioku_delete'])
-const CREDENTIAL_TOOLS = new Set(['kioku_list_credentials'])
+const WRITE_TOOLS = new Set([
+  'kioku_create',
+  'kioku_update',
+  'kioku_delete',
+  'kioku_save_credential',
+])
+const CREDENTIAL_TOOLS = new Set([
+  'kioku_list_credentials',
+  'kioku_save_credential',
+  'kioku_reveal_credential',
+])
+const REVEAL_TOOLS = new Set(['kioku_reveal_credential'])
 
-// 与服务端 MCP 工具权限裁剪契约一致：按访问密钥的写入与凭据解析权限返回可见工具子集
-export function visibleTools({ canWrite = true, canResolveCredentials = true } = {}) {
+// 与服务端 MCP 工具权限裁剪契约一致：按访问密钥的写入、凭据解析与明文直读权限返回可见工具子集
+export function visibleTools({
+  canWrite = true,
+  canResolveCredentials = true,
+  canRevealCredentials = false,
+} = {}) {
   return TOOLS.filter((tool) => {
     if (WRITE_TOOLS.has(tool.name) && !canWrite) return false
     if (CREDENTIAL_TOOLS.has(tool.name) && !canResolveCredentials) return false
+    if (REVEAL_TOOLS.has(tool.name) && !canRevealCredentials) return false
     return true
   })
 }

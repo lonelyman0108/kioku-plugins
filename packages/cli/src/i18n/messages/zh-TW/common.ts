@@ -94,8 +94,13 @@ export const commonMessages = {
   'common.secret.promptPlain': '存取金鑰（不回顯）：',
 
   // identity.ts
-  'common.identity.platformOptionInvalid':
-    '--platform 僅接受本機已儲存設定的用戶端，可用項目：{supported}（全部平台：{all}）',
+  'common.identity.platformOptionInvalid': '無效的 --platform 參數；支援的平台：{supported}',
+  'common.identity.platformOptionInvalidWithConfigured':
+    '無效的 --platform 參數；本機已設定的用戶端：{configured}（支援的所有平台：{supported}）',
+  'common.identity.envPlatformInvalid':
+    '環境變數 KIOKU_PLATFORM 的值 {platform} 無法識別；支援的平台：{supported}',
+  'common.identity.envPlatformInvalidWithConfigured':
+    '環境變數 KIOKU_PLATFORM 的值 {platform} 無法識別；本機已設定的用戶端：{configured}（支援的所有平台：{supported}）',
   'common.identity.platformNotConfigured': '尚未設定 {platform}：請先執行 kioku connect {platform}',
   'common.identity.serverSetNoClient':
     '已設定服務位址（{url}），但尚未接入用戶端：請執行 kioku 或 kioku connect 完成授權，或設定 KIOKU_API_KEY',

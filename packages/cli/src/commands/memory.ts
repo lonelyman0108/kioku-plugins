@@ -210,13 +210,6 @@ export interface EntryLinkNeighborData {
   contextSnippet?: string | null
 }
 
-export interface CredentialRefStatusData {
-  slug: string
-  field: string | null
-  available: boolean
-  label: string | null
-}
-
 export interface EntryViewData {
   id: string
   shortId: string
@@ -248,7 +241,6 @@ export interface EntryDetailData {
   outboundLinks?: EntryLinkNeighborData[]
   backlinks?: EntryLinkNeighborData[]
   unresolvedLinks?: string[]
-  credentialRefs?: CredentialRefStatusData[]
 }
 
 export interface RecallCandidateData {
@@ -826,21 +818,6 @@ function renderEntryCard(
   ]
   if (allLinks.length) {
     sections.push({ title: tr('commands.memory.card.sectionLinks'), lines: allLinks })
-  }
-
-  const creds = Array.isArray(detail.credentialRefs) ? detail.credentialRefs : []
-  if (creds.length) {
-    sections.push({
-      title: tr('commands.memory.card.sectionCredRefs'),
-      lines: creds.map((ref) => {
-        const token = `{{cred:${plain(ref.slug)}${ref.field ? `#${plain(ref.field)}` : ''}}}`
-        const state = ref.available
-          ? theme.ok(tr('commands.memory.card.credAvailable'))
-          : theme.warn(tr('commands.memory.card.credUnavailable'))
-        const label = ref.label ? `  ${theme.muted(plain(ref.label))}` : ''
-        return `${token}  ${state}${label}`
-      }),
-    })
   }
 
   return renderBox({

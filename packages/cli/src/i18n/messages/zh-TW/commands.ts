@@ -325,9 +325,6 @@ export const commandMessages = {
   'commands.memory.card.linkRelation': '（{relation}）',
   'commands.memory.card.unresolvedLink':
     '未解析斷鏈：[[{shortId}]]（目標不存在、已刪除或不在目前範圍）',
-  'commands.memory.card.sectionCredRefs': '憑證參照',
-  'commands.memory.card.credAvailable': '可用',
-  'commands.memory.card.credUnavailable': '不可用',
   'commands.memory.card.untitled': '未命名記憶',
 
   'commands.memory.search.usage': `用法：kioku search <查詢> [--exact | --mode <hybrid|exact>] [--offset <0..5000>]
@@ -788,10 +785,8 @@ export const commandMessages = {
   'commands.cred.savedCreated': '已建立加密憑證',
   'commands.cred.savedUpdated': '已更新加密憑證',
   'commands.cred.savedHeader': '{action}  {label}（{slug} · {kind}）',
-  'commands.cred.memoryRefPair': '記憶參照：{primary} 或 {field}',
   'commands.cred.runExamplePair':
     '執行範例：kioku run -e CRED={slug} -e FIELD={slug}#{field} -- <命令>',
-  'commands.cred.memoryRefSingle': '記憶參照：{primary}',
   'commands.cred.runExampleSingle': '執行範例：kioku run -e CRED={slug} -- <命令>',
   'commands.cred.interactive.intro': '設定加密憑證 · {slug}',
   'commands.cred.interactive.selectKind': '選擇憑證類型範本',

@@ -71,11 +71,13 @@ export const USAGE = runUsage('zh-CN')
 export { UsageError }
 
 // 解析 kioku run 的参数。要看说明时返回 { help: true }；否则返回 refs（要取的标识与可选字段，同一项只取一次）、
-// variables（[变量名, 值在 refs 里的下标]）、purpose、command 与 args
+// variables（[变量名, 值在 refs 里的下标]）、platform、purpose、command 与 args
 export function parseRunArgs(argv, locale = getLocale()) {
   const refs = []
   const refIndex = new Map()
   const variables = new Map()
+  let platform
+  let platformGiven = false
   let purpose
   let purposeGiven = false
   let i = 0
@@ -96,6 +98,19 @@ export function parseRunArgs(argv, locale = getLocale()) {
         refs.push(field === undefined ? { identifier } : { identifier, field })
       }
       variables.set(name, refIndex.get(ref))
+    } else if (arg === '--platform' || arg.startsWith('--platform=')) {
+      if (platformGiven) {
+        throw new UsageError(tCore('core.run.duplicatePlatform', undefined, locale))
+      }
+      platformGiven = true
+      if (arg === '--platform' && ++i >= argv.length) {
+        throw new UsageError(tCore('core.run.missingPlatform', undefined, locale))
+      }
+      const rawPlatform = (arg === '--platform' ? argv[i] : arg.slice('--platform='.length)).trim()
+      if (!rawPlatform || rawPlatform.startsWith('-')) {
+        throw new UsageError(tCore('core.run.missingPlatform', undefined, locale))
+      }
+      platform = rawPlatform
     } else if (arg === '--purpose' || arg.startsWith('--purpose=')) {
       if (purposeGiven) throw new UsageError(tCore('core.run.duplicatePurpose', undefined, locale))
       purposeGiven = true
@@ -118,7 +133,7 @@ export function parseRunArgs(argv, locale = getLocale()) {
   if (refs.length > MAX_REFS) {
     throw new UsageError(tCore('core.run.tooManyRefs', { max: MAX_REFS }, locale))
   }
-  return { refs, variables: [...variables], purpose, command, args: argv.slice(i + 2) }
+  return { refs, variables: [...variables], platform, purpose, command, args: argv.slice(i + 2) }
 }
 
 // 等号后面写错时只说格式，不复述写的内容：那里可能误填了值本身
@@ -361,30 +376,45 @@ function runCommand(command, args, env, values, locale) {
   })
 }
 
-export async function run(argv, { locale } = {}) {
-  const loc = resolveLocale(process.env, locale)
+export async function run(
+  argv,
+  {
+    locale,
+    env: baseEnv = process.env,
+    out = process.stdout,
+    err = process.stderr,
+    bundledPlatform,
+    resolveTarget,
+  } = {},
+) {
+  const loc = resolveLocale(baseEnv, locale)
   const usage = runUsage(loc)
   let options
   try {
     options = parseRunArgs(argv, loc)
-  } catch (err) {
-    if (!(err instanceof UsageError)) throw err
-    process.stderr.write(
-      `${tCore('core.cli.errorPrefix', { message: err.message }, loc)}\n\n${usage}`,
-    )
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error
+    err.write(`${tCore('core.cli.errorPrefix', { message: error.message }, loc)}\n\n${usage}`)
     return 2
   }
   if (options.help) {
-    process.stdout.write(usage)
+    out.write(usage)
     return 0
   }
-  const { refs, variables, purpose, command, args } = options
+  const { refs, variables, platform, purpose, command, args } = options
   let resolved
   try {
-    resolved = await resolveValues(await loadConfig(process.env, loc), refs, purpose, loc)
-  } catch (err) {
-    if (!(err instanceof KiokuFailure)) throw err
-    process.stderr.write(`${tCore('core.cli.errorPrefix', { message: err.message }, loc)}\n`)
+    const target = resolveTarget
+      ? await resolveTarget({ platform, env: baseEnv, locale: loc })
+      : await loadConfig(baseEnv, loc, { platform, bundledPlatform })
+    resolved = await resolveValues(target, refs, purpose, loc)
+  } catch (error) {
+    if (error instanceof UsageError) {
+      err.write(`${tCore('core.cli.errorPrefix', { message: error.message }, loc)}\n\n${usage}`)
+      return 2
+    }
+    if (!(error instanceof KiokuFailure)) throw error
+    err.write(`${tCore('core.cli.errorPrefix', { message: error.message }, loc)}\n`)
     return 2
   }
   const { values, expired } = resolved
@@ -392,10 +422,10 @@ export async function run(argv, { locale } = {}) {
   if (withNul !== -1) {
     const { identifier, field } = refs[withNul]
     const label = field === undefined ? identifier : `${identifier}#${field}`
-    process.stderr.write(`${tCore('core.run.valueContainsNul', { label }, loc)}\n`)
+    err.write(`${tCore('core.run.valueContainsNul', { label }, loc)}\n`)
     return 2
   }
-  const env = { ...process.env }
+  const env = { ...baseEnv }
   if (process.platform === 'win32') {
     const blocked = new Set(KEY_VARIABLES.map((n) => n.toUpperCase()))
     for (const k of Object.keys(env)) {
@@ -408,11 +438,11 @@ export async function run(argv, { locale } = {}) {
   const short = variables.filter(([, index]) => !redactable(values[index])).map(([name]) => name)
   if (short.length > 0) {
     const vars = short.join(tCore('core.listSeparator', undefined, loc))
-    process.stderr.write(`${tCore('core.run.shortValueWarning', { vars }, loc)}\n`)
+    err.write(`${tCore('core.run.shortValueWarning', { vars }, loc)}\n`)
   }
   // 已到期的照常交给命令，提示一句：值可能已失效，命令失败时先想到它
   for (const { identifier, expiresAt } of expired) {
-    process.stderr.write(`${tCore('core.run.expiredWarning', { identifier, expiresAt }, loc)}\n`)
+    err.write(`${tCore('core.run.expiredWarning', { identifier, expiresAt }, loc)}\n`)
   }
   return runCommand(command, args, env, values, loc)
 }

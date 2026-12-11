@@ -26,6 +26,8 @@ const ALL_SERVER_TOOLS = [
   'kioku_update',
   'kioku_delete',
   'kioku_list_credentials',
+  'kioku_save_credential',
+  'kioku_reveal_credential',
 ].map((name) => ({
   name,
   description: `Description for ${name}`,
@@ -361,7 +363,7 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
 
     const h = createHarness()
     expect(requests).toHaveLength(0)
-    expect(h.registeredTools.size).toBe(10)
+    expect(h.registeredTools.size).toBe(12)
 
     const discoverableTools = [
       'kioku_boot',
@@ -369,6 +371,8 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
       'kioku_history',
       'kioku_delete',
       'kioku_list_credentials',
+      'kioku_save_credential',
+      'kioku_reveal_credential',
     ]
     for (const name of ESSENTIAL_TOOLS) {
       const def = h.registeredTools.get(name)
@@ -489,7 +493,7 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
     })
     await restricted.emit('session_start')
     await restricted.inst.idle()
-    expect(restricted.registeredTools.size).toBe(9)
+    expect(restricted.registeredTools.size).toBe(ALL_SERVER_TOOLS.length)
     expect(restricted.setActiveCalls).toHaveLength(0)
     expect(restricted.getActiveTools()).toEqual(['read', 'bash'])
 

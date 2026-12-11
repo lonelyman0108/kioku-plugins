@@ -5,6 +5,8 @@
 // 任何网络或配置问题都不阻塞对话（fail-open），只记录到 stderr
 
 import { randomUUID } from 'node:crypto'
+import { delimiter } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { failureText, KiokuFailure } from './lib/http.mjs'
 import { detectLocale, tCore } from './lib/i18n.mjs'
@@ -23,6 +25,7 @@ import { readProfile } from './lib/profile.mjs'
 
 const MARKER_START = '<!-- kioku:system:start -->'
 const MARKER_END = '<!-- kioku:system:end -->'
+const PLUGIN_BIN_DIR = fileURLToPath(new URL('./bin', import.meta.url))
 const QUIET_MS = 60_000
 const MAX_TRACKED = 200
 const RECALL_MARKER = 'kioku:prompt-context'
@@ -203,6 +206,34 @@ export async function createKiokuPlugin({
             headers: { Authorization: `Bearer ${profile.key}` },
             enabled: true,
           }
+        }
+      } catch (err) {
+        logOnce(failureText(err, locale))
+      }
+    },
+
+    // 为 OpenCode 的 shell 工具注入内置 bin/ 目录与非密运行环境，使 kioku run 开箱即用且不把明文访问密钥暴露到 env
+    'shell.env': async (_input, output) => {
+      try {
+        if (!profile || !output || typeof output !== 'object') return
+        output.env ??= {}
+        const pathKey =
+          process.platform === 'win32'
+            ? (Object.keys(output.env).find((k) => k.toUpperCase() === 'PATH') ??
+              Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ??
+              'PATH')
+            : 'PATH'
+        const currentPath = output.env[pathKey] ?? env[pathKey] ?? ''
+        const parts = currentPath ? currentPath.split(delimiter) : []
+        if (!parts.includes(PLUGIN_BIN_DIR)) {
+          output.env[pathKey] = currentPath
+            ? `${PLUGIN_BIN_DIR}${delimiter}${currentPath}`
+            : PLUGIN_BIN_DIR
+        }
+        if (!output.env.KIOKU_SERVER_URL) output.env.KIOKU_SERVER_URL = profile.url
+        if (!output.env.KIOKU_PLATFORM) output.env.KIOKU_PLATFORM = 'opencode'
+        if (env.KIOKU_CONFIG_DIR && !output.env.KIOKU_CONFIG_DIR) {
+          output.env.KIOKU_CONFIG_DIR = env.KIOKU_CONFIG_DIR
         }
       } catch (err) {
         logOnce(failureText(err, locale))

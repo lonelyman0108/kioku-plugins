@@ -1,7 +1,9 @@
+import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
@@ -24,6 +26,19 @@ beforeAll(async () => {
       body,
     })
     res.writeHead(200, { 'content-type': 'application/json' })
+    if (req.url === '/v1/credentials/resolve') {
+      res.end(
+        JSON.stringify({
+          values: (body.refs ?? []).map((ref) => ({
+            identifier: ref.identifier,
+            field: ref.field ?? 'value',
+            value: 'opencode-secret-val',
+          })),
+          expired: [],
+        }),
+      )
+      return
+    }
     const context =
       body.event === 'session.start'
         ? 'BOOT_RULES'
@@ -210,5 +225,57 @@ describe('OpenCode Kioku 插件', () => {
       })
       expect(logs[0]).toContain(item.inactivePrefix)
     }
+  })
+
+  it('shell.env 注入内置 bin PATH 与 KIOKU_PLATFORM（不暴露明文密钥），使 kioku run 开箱即用', async () => {
+    const plugin = await createKiokuPlugin({
+      directory: dir,
+      env: { ...env, PATH: '/usr/bin' },
+    })
+    const output = { env: {} }
+    await plugin['shell.env']({ cwd: dir }, output)
+    // 重复调用去重 PATH
+    await plugin['shell.env']({ cwd: dir }, output)
+
+    const expectedBin = fileURLToPath(new URL('../bin', import.meta.url))
+    const pathParts = output.env.PATH.split(delimiter)
+    expect(pathParts[0]).toBe(expectedBin)
+    expect(pathParts.filter((p) => p === expectedBin)).toHaveLength(1)
+    expect(output.env.KIOKU_SERVER_URL).toBe(base)
+    expect(output.env.KIOKU_PLATFORM).toBe('opencode')
+    expect(output.env.KIOKU_CONFIG_DIR).toBe(dir)
+    expect(output.env.KIOKU_API_KEY).toBeUndefined()
+    expect(output.env.KIOKU_API_KEY_FILE).toBeUndefined()
+
+    // 用 shell.env 产物直接调用内置 bin/kioku run 验证开箱即用与输出打码
+    const bundledKioku = join(expectedBin, 'kioku')
+    const childEnv = { ...process.env, ...output.env }
+    delete childEnv.KIOKU_API_KEY
+    delete childEnv.KIOKU_API_KEY_FILE
+    const res = await new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [
+          bundledKioku,
+          'run',
+          '-e',
+          'DEMO_SECRET=demo-cred',
+          '--',
+          process.execPath,
+          '-e',
+          'console.log(process.env.DEMO_SECRET)',
+        ],
+        { env: childEnv },
+      )
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => (stdout += d))
+      child.stderr.on('data', (d) => (stderr += d))
+      child.on('close', (status) => resolve({ status, stdout, stderr }))
+    })
+    expect(res).toEqual({ status: 0, stdout: '***\n', stderr: '' })
+    expect(
+      events.some((e) => e.url === '/v1/credentials/resolve' && e.auth === `Bearer ${KEY}`),
+    ).toBe(true)
   })
 })

@@ -1383,15 +1383,8 @@ function renderCredentialSaved(
   const extraField = meta.fieldMeta.find((f) => f.name !== meta.primaryField)?.name
   if (extraField) {
     const cleanField = plain(extraField)
-    lines.push(
-      `  ${tr('commands.cred.memoryRefPair', {
-        primary: `{{cred:${slug}}}`,
-        field: `{{cred:${slug}#${cleanField}}}`,
-      })}`,
-    )
     lines.push(`  ${tr('commands.cred.runExamplePair', { slug, field: cleanField })}`)
   } else {
-    lines.push(`  ${tr('commands.cred.memoryRefSingle', { primary: `{{cred:${slug}}}` })}`)
     lines.push(`  ${tr('commands.cred.runExampleSingle', { slug })}`)
   }
   return `${lines.join('\n')}\n`

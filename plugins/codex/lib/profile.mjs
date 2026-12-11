@@ -65,7 +65,10 @@ export async function readProfile(platform, env, locale = undefined) {
   try {
     data = JSON.parse(text)
   } catch {
-    data = null
+    throw new KiokuFailure(tCore('core.profile.invalidJson', { file }, loc))
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new KiokuFailure(tCore('core.profile.invalidJson', { file }, loc))
   }
   const url = typeof data?.serverUrl === 'string' ? data.serverUrl.trim().replace(/\/+$/, '') : ''
   const key = typeof data?.apiKey === 'string' ? data.apiKey.trim() : ''

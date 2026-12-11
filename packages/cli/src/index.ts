@@ -54,6 +54,7 @@ import {
   tFor,
   type Locale,
 } from './i18n/index.ts'
+import { resolveIdentity } from './identity.ts'
 import { getImportUsage, importMemories } from './import.ts'
 import { getInstallUsage, install } from './install.ts'
 import { getLoginUsage, login } from './login.ts'
@@ -318,7 +319,23 @@ export async function main(
         io,
       )
     }
-    if (sub === 'run') return await run(rest, { locale })
+    if (sub === 'run') {
+      return await run(rest, {
+        locale,
+        env: effectiveEnv,
+        out,
+        err,
+        resolveTarget: async ({ platform, env: runEnv }) => {
+          const resolved = await resolveIdentity({
+            platform,
+            env: runEnv,
+            stdin,
+            out,
+          })
+          return resolved.config
+        },
+      })
+    }
     if (sub === 'cred') {
       if (rest[0] === 'ls') {
         return await guarded(

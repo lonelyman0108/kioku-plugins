@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { KiokuFailure, UsageError, loadConfig, serverUrlProblem, shownUrl } from './core.ts'
 import { readText, safeWrite } from './files.ts'
 import { resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
-import { detectPlatform, platformNames, PLATFORMS } from './platforms.ts'
+import { detectPlatform, PLATFORMS } from './platforms.ts'
 import { isCancel, loadPrompts } from './prompts.ts'
 import { cliConfigDir } from './target.ts'
 import type { Env, Reader, SavedProfile, TargetConfig, Writer } from './types.ts'
@@ -105,6 +105,16 @@ function supportedPlatformList(locale: Locale): string {
     .join(tFor(locale)('common.listSeparator'))
 }
 
+async function listConfiguredPlatformIds(env: Env): Promise<string[]> {
+  const ids: string[] = []
+  for (const [id, desc] of Object.entries(PLATFORMS)) {
+    if (!desc.readConfig) continue
+    const cfg = await desc.readConfig(env).catch(() => null)
+    if (cfg) ids.push(id)
+  }
+  return ids
+}
+
 export async function resolveIdentity({
   platform,
   env = process.env,
@@ -122,11 +132,16 @@ export async function resolveIdentity({
 
   if (platform !== undefined) {
     if (!Object.hasOwn(PLATFORMS, platform) || !PLATFORMS[platform].readConfig) {
+      const configuredIds = await listConfiguredPlatformIds(env)
       throw new UsageError(
-        tr('common.identity.platformOptionInvalid', {
-          supported: supportedPlatformList(locale),
-          all: platformNames(locale),
-        }),
+        configuredIds.length
+          ? tr('common.identity.platformOptionInvalidWithConfigured', {
+              configured: configuredIds.join(sep),
+              supported: supportedPlatformList(locale),
+            })
+          : tr('common.identity.platformOptionInvalid', {
+              supported: supportedPlatformList(locale),
+            }),
       )
     }
     const cfg = await PLATFORMS[platform].readConfig(env)
@@ -148,9 +163,37 @@ export async function resolveIdentity({
     return { config: cfg, source: 'env' }
   }
 
+  const envPlatform = (env.KIOKU_PLATFORM ?? '').trim()
+  if (envPlatform) {
+    if (!Object.hasOwn(PLATFORMS, envPlatform) || !PLATFORMS[envPlatform]?.readConfig) {
+      const configuredIds = await listConfiguredPlatformIds(env)
+      throw new KiokuFailure(
+        configuredIds.length
+          ? tr('common.identity.envPlatformInvalidWithConfigured', {
+              platform: envPlatform,
+              configured: configuredIds.join(sep),
+              supported: supportedPlatformList(locale),
+            })
+          : tr('common.identity.envPlatformInvalid', {
+              platform: envPlatform,
+              supported: supportedPlatformList(locale),
+            }),
+      )
+    }
+    const cfg = await PLATFORMS[envPlatform].readConfig!(env)
+    if (!cfg) {
+      throw new KiokuFailure(tr('common.identity.platformNotConfigured', { platform: envPlatform }))
+    }
+    return {
+      config: { url: cfg.url, key: cfg.key },
+      source: `env-platform:${envPlatform}`,
+      platform: envPlatform,
+    }
+  }
+
   const prefs = await readCliPreferences(env)
   if (prefs.defaultPlatform && PLATFORMS[prefs.defaultPlatform]?.readConfig) {
-    const cfg = await PLATFORMS[prefs.defaultPlatform].readConfig!(env).catch(() => null)
+    const cfg = await PLATFORMS[prefs.defaultPlatform].readConfig!(env)
     if (cfg) {
       return {
         config: { url: cfg.url, key: cfg.key },

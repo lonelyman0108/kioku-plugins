@@ -51,7 +51,13 @@ export {
   writeProfile,
 } from '../../core/lib/profile.mjs'
 
-export { NotConfigured, loadConfig } from '../../core/lib/config.mjs'
+export {
+  KNOWN_PROFILE_PLATFORMS,
+  NotConfigured,
+  detectBundledPlatform,
+  detectEnvPlatform,
+  loadConfig,
+} from '../../core/lib/config.mjs'
 export { plain, shownUrl } from '../../core/lib/text.mjs'
 export { UsageError } from '../../core/lib/usage.mjs'
 
@@ -97,4 +103,24 @@ export {
   writeToolCache,
 } from '../../core/lib/mcp.mjs'
 
-export { USAGE as RUN_USAGE, parseRunArgs, run, runUsage } from '../../core/lib/run.mjs'
+import { run as coreRun } from '../../core/lib/run.mjs'
+import type { Locale } from './i18n/index.ts'
+import type { TargetConfig, Writer } from './types.ts'
+
+export { USAGE as RUN_USAGE, parseRunArgs, runUsage } from '../../core/lib/run.mjs'
+
+export interface RunCommandOptions {
+  locale?: Locale
+  env?: Env
+  out?: Writer
+  err?: Writer
+  bundledPlatform?: string | null
+  resolveTarget?: (input: { platform?: string; env: Env; locale: Locale }) => Promise<TargetConfig>
+}
+
+export function run(argv: string[], options?: RunCommandOptions): Promise<number> {
+  return (coreRun as unknown as (a: string[], o?: RunCommandOptions) => Promise<number>)(
+    argv,
+    options,
+  )
+}

@@ -1,6 +1,6 @@
 # Kioku Plugin for Codex
 
-Injects Kioku boot context at session start: pinned memories for the active scope, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt and reports completed turns to Kioku for batched session summaries. Kioku MCP tools (`kioku_*`, returned according to access key permissions, up to 9 with full permissions for reading/writing memories, inspecting version history via `kioku_history`, and listing available credential slugs) are configured in Codex by `kioku setup codex`.
+Injects Kioku boot context at session start: pinned memories for the active scope, recent session summaries, recently updated memories, and project-relevant recall. Injects recall candidates on each prompt and reports completed turns to Kioku for batched session summaries. Kioku MCP tools (`kioku_*`, returned according to access key permissions, up to 11 with full permissions for reading/writing memories, inspecting version history via `kioku_history`, and listing/saving/revealing managed credentials) are configured in Codex by `kioku setup codex`.
 
 The plugin is a thin forwarder—prompts and output formats are controlled by the Kioku server, so server upgrades take effect without reinstalling the plugin.
 

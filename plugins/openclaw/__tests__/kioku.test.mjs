@@ -213,6 +213,8 @@ describe('OpenClaw 插件：注入与上报', () => {
       'kioku_update',
       'kioku_delete',
       'kioku_list_credentials',
+      'kioku_save_credential',
+      'kioku_reveal_credential',
     ])
     expect(manifest.kind).toBe('memory')
   })
@@ -770,5 +772,48 @@ describe('OpenClaw 插件：三语言输出与 Accept-Language 请求头', () =>
       await missing.emit('before_prompt_build', { prompt: 'hi' }, cli())
       expect(missing.warnings[0]).toContain(item.notConfigured)
     }
+  })
+
+  it('白名单包含 kioku_save_credential 与 kioku_reveal_credential，仅在本机授权回合内放行转发', async () => {
+    const credTools = [
+      { name: 'kioku_list_credentials', description: '检索凭据', inputSchema: { type: 'object' } },
+      { name: 'kioku_save_credential', description: '保存凭据', inputSchema: { type: 'object' } },
+      { name: 'kioku_reveal_credential', description: '读取凭据', inputSchema: { type: 'object' } },
+      { name: 'kioku_undeclared', description: '未声明工具', inputSchema: { type: 'object' } },
+    ]
+    mcp = (body) =>
+      body.method === 'tools/list'
+        ? { body: { jsonrpc: '2.0', id: 1, result: { tools: credTools } } }
+        : {
+            body: {
+              jsonrpc: '2.0',
+              id: 1,
+              result: { content: [{ type: 'text', text: `调用 ${body.params.name}` }] },
+            },
+          }
+
+    const { api, kioku, emit } = start()
+    await settled(kioku)
+    const registered = api.registered.factory(MAIN)
+    expect(registered.map((tool) => tool.name)).toEqual([
+      'kioku_list_credentials',
+      'kioku_save_credential',
+      'kioku_reveal_credential',
+    ])
+    const saveTool = registered.find((tool) => tool.name === 'kioku_save_credential')
+    const revealTool = registered.find((tool) => tool.name === 'kioku_reveal_credential')
+
+    // 未进入本机授权回合前拒绝调用
+    expect(
+      (await revealTool.execute('c0', { slug: 'demo', purpose: 'test' })).content[0].text,
+    ).toBe('这次运行里不能用 Kioku 的工具')
+
+    await emit('before_prompt_build', { prompt: '保存并查看凭据' }, cli())
+    expect(
+      (await saveTool.execute('c1', { label: 'Demo', secret: 'val-123456' })).content[0].text,
+    ).toBe('调用 kioku_save_credential')
+    expect(
+      (await revealTool.execute('c2', { slug: 'demo', purpose: '登录后台' })).content[0].text,
+    ).toBe('调用 kioku_reveal_credential')
   })
 })

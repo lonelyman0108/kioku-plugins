@@ -57,7 +57,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | [DeepSeek Harness](plugins/dsh/README.md) | Lifecycle plugin | ● | ● | ● | MCP |
 | [ZCode](plugins/zcode/README.md) | Plugin marketplace | ● | ● | ● | MCP |
 
-\* `Hermes` and `OpenClaw` forward Kioku's memory tools natively through `/v1/mcp` on local entry points only, and `Oh My Pi` bridges them as native tools via `/v1/mcp` (returned according to access key permissions; up to 9 tools with full permissions); the other 8 platforms connect via MCP directly. See each plugin's README for platform-specific setup and behavior.
+\* `Hermes` and `OpenClaw` forward Kioku's memory tools natively through `/v1/mcp` on local entry points only, and `Oh My Pi` bridges them as native tools via `/v1/mcp` (returned according to access key permissions; up to 11 tools with full permissions); the other 8 platforms connect via MCP directly. See each plugin's README for platform-specific setup and behavior.
 
 <details>
 <summary>Per-platform installation steps</summary>
@@ -134,7 +134,7 @@ Resolution order (highest priority first):
 
 ## Upgrading from Earlier Versions
 
-- Current Kioku uses a single-user flat memory architecture (`api: 3`) with MCP tools returned according to access key permissions (up to 9 with full permissions: `kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`). Legacy backups or Lore exports can be imported through the two-step workflow in the Kioku web console under **Settings › Backup & Migration**.
+- Current Kioku uses a single-user flat memory architecture (`api: 3`) with MCP tools returned according to access key permissions (up to 11 with full permissions: `kioku_boot`, `kioku_search`, `kioku_get`, `kioku_history`, `kioku_browse`, `kioku_create`, `kioku_update`, `kioku_delete`, `kioku_list_credentials`, `kioku_save_credential`, `kioku_reveal_credential`). Legacy backups or Lore exports can be imported through the two-step workflow in the Kioku web console under **Settings › Backup & Migration**.
 - After upgrading the Kioku server, run `npx @kioku-memory/cli migrate` (or press `M` in the interactive console) to remove legacy plugin marketplace entries and stale tool-list caches, update plugins, re-authorize in the browser, and verify with `kioku doctor`.
 - If the server API generation is older than the CLI, `kioku` detects the mismatch and prompts to upgrade the server first.
 
@@ -154,7 +154,7 @@ No. Instruction files such as `AGENTS.md` and `CLAUDE.md` are never imported or 
 Their tool calls forward to Kioku's `/v1/mcp` endpoint with the access key's full scope and without per-chat session isolation. Restricting activation to local entry points prevents external chat or gateway senders from accessing personal memories or invoking Kioku tools.
 
 **How does `kioku run` keep credential secrets out of the AI agent's context?**
-Agents only see credential slugs and field metadata through `kioku_list_credentials`. When executing `kioku run -e VAR=<slug>[#<field>] -- <cmd>`, `kioku` resolves values atomically via `POST /v1/credentials/resolve` directly into child environment variables, strips `KIOKU_API_KEY` and `KIOKU_API_KEY_FILE` from the child process, and redacts resolved values from stdout and stderr.
+Agents discover credential slugs, URLs, usernames, and field metadata via `kioku_list_credentials` and save credentials via `kioku_save_credential` (direct plaintext reads via `kioku_reveal_credential` remain disabled unless explicitly enabled on an access key). When executing `kioku run -e VAR=<slug>[#<field>] [--platform <platform>] -- <cmd>`, `kioku` authenticates from environment variables or falls back automatically to locally configured client profiles (OpenCode and Claude Code plugins also inject shell environments automatically), resolves values atomically via `POST /v1/credentials/resolve` into child environment variables, strips `KIOKU_API_KEY` and `KIOKU_API_KEY_FILE`, and redacts resolved values from stdout and stderr.
 
 ## Development
 
