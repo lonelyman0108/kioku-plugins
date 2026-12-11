@@ -154,7 +154,7 @@ KIOKU_LANG=zh-TW kioku doctor # 通过环境变量临时覆盖
 它们的工具调用直接转发到 Kioku 的 `/v1/mcp` 端点，使用访问密钥的全部权限范围，不按外部聊天会话做隔离。限制仅在本机入口启用，可避免外部聊天渠道或网关发送方访问个人记忆或调用 Kioku 工具。
 
 **`kioku run` 如何把托管凭据明文挡在 AI Agent 的上下文之外？**
-Agent 通过 `kioku_list_credentials` 检索凭据标识、网址、用户名与字段元数据，并可通过 `kioku_save_credential` 写入凭据（`kioku_reveal_credential` 直读明文默认关闭，仅在主力终端访问密钥显式勾选后开放）。执行 `kioku run -e 变量=<标识>[#<字段>] [--platform <平台>] -- <命令>` 时，`kioku` 优先读取环境变量并自动回退至本机已配置客户端（Claude Code 与 OpenCode 插件亦自动注入运行环境），经 `POST /v1/credentials/resolve` 一次性原子取值并直接注入子进程环境变量，同时移除 `KIOKU_API_KEY` 与 `KIOKU_API_KEY_FILE`，并对标准输出与标准错误中的明文值自动脱敏。
+Agent 通过 `kioku_list_credentials` 检索凭据标识、网址、用户名与字段元数据，并可通过 `kioku_save_credential` 写入凭据（`kioku_reveal_credential` 读取明文默认关闭，仅在主力终端访问密钥显式勾选后开放）。执行 `kioku run -e 变量=<标识>[#<字段>] [--platform <平台>] -- <命令>` 时，`kioku` 优先读取环境变量并自动回退至本机已配置客户端（Claude Code 与 OpenCode 插件亦自动注入运行环境），经 `POST /v1/credentials/resolve` 一次性原子取值并直接注入子进程环境变量，同时移除 `KIOKU_API_KEY` 与 `KIOKU_API_KEY_FILE`，并对标准输出与标准错误中的明文值自动脱敏。
 
 ## 开发
 

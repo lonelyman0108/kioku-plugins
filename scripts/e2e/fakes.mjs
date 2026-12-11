@@ -128,7 +128,7 @@ const TOOLS = [
   },
   {
     name: 'kioku_reveal_credential',
-    description: '仅在需要交互式登录或直读凭据时按标识读取指定字段明文（全程记审计）',
+    description: '仅在需要交互式登录或读取明文时按标识读取指定字段明文（全程记审计）',
     inputSchema: {
       type: 'object',
       properties: {
@@ -253,7 +253,7 @@ const CREDENTIAL_TOOLS = new Set([
 ])
 const REVEAL_TOOLS = new Set(['kioku_reveal_credential'])
 
-// 与服务端 MCP 工具权限裁剪契约一致：按访问密钥的写入、凭据解析与明文直读权限返回可见工具子集
+// 与服务端 MCP 工具权限裁剪契约一致：按访问密钥的写入、凭据注入与明文读取权限返回可见工具子集
 export function visibleTools({
   canWrite = true,
   canResolveCredentials = true,
@@ -338,10 +338,16 @@ function eventProblem(body) {
 // 假的 Kioku。runtimeFamily 决定生命周期输出的格式，和服务端的 hostOutput 一样
 export async function startFakeKioku(
   runtimeFamily,
-  { apiGeneration = 3, databaseState = 'ok', canWrite = true, canResolveCredentials = true } = {},
+  {
+    apiGeneration = 3,
+    databaseState = 'ok',
+    canWrite = true,
+    canResolveCredentials = true,
+    canRevealCredentials = false,
+  } = {},
 ) {
   const requests = []
-  const allowedTools = visibleTools({ canWrite, canResolveCredentials })
+  const allowedTools = visibleTools({ canWrite, canResolveCredentials, canRevealCredentials })
   const allowedToolNames = new Set(allowedTools.map((tool) => tool.name))
   const hostOutput = (event, context) => {
     if (!context) return { mode: 'none', value: null }
@@ -432,6 +438,7 @@ export async function startFakeKioku(
           focusRealms: null,
           canWrite,
           canResolveCredentials,
+          canRevealCredentials,
         },
         client: {
           slug: runtimeFamily,
@@ -593,7 +600,9 @@ function seen(raw, body, { expectWrite = true, expectCredentials = true } = {}) 
   const matchesPermissions = (haystack) => {
     const hasRead = haystack.includes('kioku_get') && haystack.includes('kioku_history')
     const hasWrite = haystack.includes('kioku_update')
-    const hasCred = haystack.includes('kioku_list_credentials')
+    const hasCred =
+      haystack.includes('kioku_list_credentials') &&
+      (!expectWrite || haystack.includes('kioku_save_credential'))
     return (
       hasRead && (expectWrite ? hasWrite : !hasWrite) && (expectCredentials ? hasCred : !hasCred)
     )

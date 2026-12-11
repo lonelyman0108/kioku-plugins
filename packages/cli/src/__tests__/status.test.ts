@@ -15,6 +15,8 @@ const KEY = 'kioku_status_test_key'
 let server: Server
 let base: string
 let pendingDreamCountReply: number | undefined
+let canResolveReply = true
+let canRevealReply = false
 let healthReplyOverride: (() => { status: number; body: unknown }) | null = null
 
 beforeAll(async () => {
@@ -45,7 +47,8 @@ beforeAll(async () => {
           allowedRealms: ['work'],
           focusRealms: ['work'],
           canWrite: true,
-          canResolveCredentials: true,
+          canResolveCredentials: canResolveReply,
+          canRevealCredentials: canRevealReply,
         },
         client: {
           slug: 'codex',
@@ -71,6 +74,8 @@ let env: Env
 
 beforeEach(async () => {
   pendingDreamCountReply = undefined
+  canResolveReply = true
+  canRevealReply = false
   healthReplyOverride = null
   dir = mkdtempSync(join(tmpdir(), 'kioku-status-'))
   env = {
@@ -107,6 +112,7 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
       }),
     ).toBe(0)
     expect(zhOut).toContain('待整理建议 5 条')
+    expect(zhOut).toContain('仅凭据注入')
     expect(zhOut).not.toContain(KEY)
 
     let twOut = ''
@@ -118,6 +124,7 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
       }),
     ).toBe(0)
     expect(twOut).toContain('待整理建議 5 筆')
+    expect(twOut).toContain('僅憑證注入')
 
     let enOut = ''
     expect(
@@ -128,6 +135,33 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
       }),
     ).toBe(0)
     expect(enOut).toContain('pending suggestions: 5')
+    expect(enOut).toContain('inject credentials')
+
+    canRevealReply = true
+    let revealOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (revealOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(revealOut).toContain('注入与读取明文')
+
+    canResolveReply = false
+    canRevealReply = false
+    let denyOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (denyOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(denyOut).toContain('禁止凭据')
+
+    canResolveReply = true
+    canRevealReply = true
 
     let jsonOut = ''
     expect(
@@ -140,11 +174,16 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
     const parsed = JSON.parse(jsonOut) as {
       platforms: Array<{
         id: string
-        who?: { pendingDreamCount?: number; locale?: string; key: { focusRealms?: string[] } }
+        who?: {
+          pendingDreamCount?: number
+          locale?: string
+          key: { focusRealms?: string[]; canRevealCredentials?: boolean }
+        }
       }>
     }
     const codex = parsed.platforms.find((p) => p.id === 'codex')
     expect(codex?.who?.pendingDreamCount).toBe(5)
+    expect(codex?.who?.key.canRevealCredentials).toBe(true)
     expect(jsonOut).not.toContain(KEY)
   })
 

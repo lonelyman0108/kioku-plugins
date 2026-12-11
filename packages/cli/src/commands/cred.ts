@@ -68,6 +68,8 @@ export interface CredentialMeta {
   kind: CredentialKind
   primaryField: string
   fieldMeta: CredentialFieldMeta[]
+  uris: string[]
+  username: string | null
   tags: string[]
   provider: string
   externalRef: string | null
@@ -865,6 +867,11 @@ function parseCredentialMeta(raw: unknown): CredentialMeta | null {
       : Array.isArray(rec.allowedRealms)
         ? rec.allowedRealms.filter((item): item is string => typeof item === 'string')
         : null
+  const uris = Array.isArray(rec.uris)
+    ? rec.uris.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : []
+  const username =
+    typeof rec.username === 'string' && rec.username.trim().length > 0 ? rec.username : null
   const tags = Array.isArray(rec.tags)
     ? rec.tags.filter((item): item is string => typeof item === 'string')
     : []
@@ -880,6 +887,8 @@ function parseCredentialMeta(raw: unknown): CredentialMeta | null {
         ? rec.primaryField
         : TEMPLATE_SCHEMAS[kind].defaultPrimaryField,
     fieldMeta: normalizeFieldMetaList(rec.fieldMeta),
+    uris,
+    username,
     tags,
     provider: typeof rec.provider === 'string' ? rec.provider : 'builtin',
     externalRef: typeof rec.externalRef === 'string' ? rec.externalRef : null,
@@ -1001,6 +1010,22 @@ function renderCredentialList(
     lines.push(
       `${theme.bold(plain(item.slug))}  ${plain(item.label)}  ${theme.muted(`[${formatKindLabel(item.kind, locale)}]`)}`,
     )
+    if (item.uris.length) {
+      for (const wrapped of wrapWidth(
+        tr('commands.cred.urlsLine', { urls: item.uris.map((u) => plain(u)).join(sep) }),
+        contentMax,
+      )) {
+        lines.push(`  ${wrapped}`)
+      }
+    }
+    if (item.username) {
+      for (const wrapped of wrapWidth(
+        tr('commands.cred.usernameLine', { username: plain(item.username) }),
+        contentMax,
+      )) {
+        lines.push(`  ${wrapped}`)
+      }
+    }
     if (item.description) {
       for (const wrapped of wrapWidth(
         tr('commands.cred.descLine', { desc: plain(item.description) }),

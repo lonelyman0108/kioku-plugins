@@ -54,6 +54,7 @@ beforeEach(() => {
         focusRealms: ['work'],
         canWrite: true,
         canResolveCredentials: true,
+        canRevealCredentials: true,
       },
       client: {
         slug: 'codex',
@@ -67,9 +68,10 @@ beforeEach(() => {
 })
 
 describe('whoami 可选字段解析', () => {
-  it('保留 key.focusRealms、pendingDreamCount 与 locale', async () => {
+  it('保留 key.focusRealms、canRevealCredentials、pendingDreamCount 与 locale', async () => {
     const res = await whoami({ url: base, key: KEY })
     expect(res.key.focusRealms).toEqual(['work'])
+    expect(res.key.canRevealCredentials).toBe(true)
     expect(res.pendingDreamCount).toBe(4)
     expect(res.locale).toBe('zh-CN')
   })
@@ -101,6 +103,7 @@ describe('whoami 可选字段解析', () => {
     })
     const res = await whoami({ url: base, key: KEY })
     expect(res.key.focusRealms).toBeUndefined()
+    expect(res.key.canRevealCredentials).toBe(false)
     expect(res.pendingDreamCount).toBe(0)
     expect(res.locale).toBeUndefined()
   })

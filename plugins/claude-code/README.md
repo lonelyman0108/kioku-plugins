@@ -21,7 +21,7 @@ When enabling the plugin, fill in two fields (editable later in `/plugin`)—**o
 
 When both fields in `/plugin` are left empty, lifecycle hooks, `mcp-stdio.mjs`, and the in-session `kioku` command automatically fall back to `~/.config/kioku/claude-code.json` (written with owner-only permissions by `kioku connect` / `login` / `setup`). Explicit values set in `/plugin` take precedence.
 
-To let the agent use managed credentials (`kioku_list_credentials` to discover slugs, `kioku_save_credential` to save, `kioku run` to inject environment variables), enable **Allow resolving managed credentials** when issuing the access key and configure allowed realms as needed. Direct plaintext reads via `kioku_reveal_credential` remain disabled unless **Allow direct plaintext credential reads** is also explicitly enabled.
+To let the agent use managed credentials (`kioku_list_credentials` to discover slugs, `kioku_save_credential` to save, `kioku run` to inject environment variables), enable **Allow credential injection** when issuing the access key and configure allowed realms as needed. Plaintext reads via `kioku_reveal_credential` remain disabled unless **Allow reading credential plaintext** is also explicitly enabled.
 
 Session summaries require a configured chat model on the Kioku server and a writable access key; otherwise turns are not retained on the server.
 
@@ -41,7 +41,7 @@ After setup, run `kioku doctor` to verify server connectivity, access key validi
 
 ## Updating
 
-Update the marketplace and plugin inside `/plugin`, then start a new session (`kioku` and its environment variables are provisioned at session start). Existing server URL and access key settings are preserved. If an older access key lacks credential permission, enable **Allow resolving managed credentials** on the key in **Settings › Clients & Keys** (or issue a new key and update it in `/plugin` / re-run `kioku login claude-code`).
+Update the marketplace and plugin inside `/plugin`, then start a new session (`kioku` and its environment variables are provisioned at session start). Existing server URL and access key settings are preserved. If an older access key lacks credential permission, enable **Allow credential injection** on the key in **Settings › Clients & Keys** (or issue a new key and update it in `/plugin` / re-run `kioku login claude-code`).
 
 ## `kioku run`
 

@@ -168,14 +168,24 @@ function platformSummaryLines(
       }
       if (row.connection === 'ok' && row.who) {
         const { key } = row.who
-        const parts: string[] = [
-          key.canWrite ? tr('commands.status.canWrite') : tr('commands.status.readOnly'),
-          key.canResolveCredentials
-            ? tr('commands.status.credentialsAllowed')
-            : tr('commands.status.credentialsDenied'),
+        const isReveal = Boolean(key.canResolveCredentials && key.canRevealCredentials)
+        const credText = !key.canResolveCredentials
+          ? tr('commands.status.credentialsDenied')
+          : isReveal
+            ? tr('commands.status.credentialsReveal')
+            : tr('commands.status.credentialsInject')
+        const styledParts: string[] = [
+          theme.muted(
+            key.canWrite ? tr('commands.status.canWrite') : tr('commands.status.readOnly'),
+          ),
+          isReveal ? theme.warn(credText) : theme.muted(credText),
         ]
         if (key.envs.length) {
-          parts.push(tr('commands.status.envs', { envs: key.envs.map((e) => plain(e)).join(sep) }))
+          styledParts.push(
+            theme.muted(
+              tr('commands.status.envs', { envs: key.envs.map((e) => plain(e)).join(sep) }),
+            ),
+          )
         }
         const realmText =
           key.allowedRealms === null
@@ -185,13 +195,13 @@ function platformSummaryLines(
                   realms: key.allowedRealms.map((r) => plain(r)).join(sep),
                 })
               : tr('commands.status.generalOnly')
-        parts.push(realmText)
+        styledParts.push(theme.muted(realmText))
         const pendingCount = row.who.pendingDreamCount
         const pendingSuffix =
           typeof pendingCount === 'number' && pendingCount > 0
-            ? ` · ${theme.warn(tr('commands.status.pendingDreamCount', { count: pendingCount }))}`
+            ? `${theme.muted(' · ')}${theme.warn(tr('commands.status.pendingDreamCount', { count: pendingCount }))}`
             : ''
-        lines.push(`  ${theme.muted(parts.join(' · '))}${pendingSuffix}`)
+        lines.push(`  ${styledParts.join(theme.muted(' · '))}${pendingSuffix}`)
       }
     }
   }

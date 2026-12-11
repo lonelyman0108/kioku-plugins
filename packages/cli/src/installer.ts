@@ -1628,9 +1628,11 @@ export function formatHandshakeLines(
   }
   const { who, toolCount } = report
   const writeText = who.key.canWrite ? tr('common.doctor.writable') : tr('common.doctor.readonly')
-  const credText = who.key.canResolveCredentials
-    ? tr('common.installer.credAllowed')
-    : tr('common.installer.credDenied')
+  const credText = !who.key.canResolveCredentials
+    ? tr('common.installer.credDenied')
+    : who.key.canRevealCredentials
+      ? tr('common.installer.credReveal')
+      : tr('common.installer.credInject')
   const realmText =
     who.key.allowedRealms === null
       ? tr('common.installer.allRealms')
