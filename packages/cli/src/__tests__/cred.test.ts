@@ -369,6 +369,8 @@ describe('kioku cred ls', () => {
     const parsed = JSON.parse(jsonOut.read()) as { items: CredentialMeta[] }
     expect(parsed.items).toHaveLength(1)
     expect(parsed.items[0].slug).toBe('pg-main')
+    expect(parsed.items[0].uris).toEqual(['db.internal.example.com:5432'])
+    expect(parsed.items[0].username).toBe('app_writer')
     expect(parsed.items[0].tags).toEqual(['prod', 'db'])
     expect(parsed.items[0].lastUsedAt).toBe('2026-01-04T08:30:00.000Z')
     expect(jsonOut.read()).not.toContain(KEY)
@@ -393,14 +395,19 @@ describe('kioku cred ls', () => {
             ...SAMPLE_ITEMS[0],
             label: '名称\n伪造行\x1b[31m',
             description: '说明\r\n第二行',
+            uris: ['\u200b\x07'],
+            username: '\u202e\u200b',
           },
         ],
       },
     })
     const dirtyOut = captureOut()
     expect(await credLsCommand([], { env, out: dirtyOut.stream })).toBe(0)
-    expect(dirtyOut.read()).toContain('名称 伪造行 [31m')
-    expect(dirtyOut.read()).not.toContain('\x1b[31m')
+    const dirtyText = dirtyOut.read()
+    expect(dirtyText).toContain('名称 伪造行 [31m')
+    expect(dirtyText).not.toContain('\x1b[31m')
+    expect(dirtyText).not.toContain('网址：')
+    expect(dirtyText).not.toContain('用户名：')
 
     credReply = () => ({ status: 200, body: { items: [] } })
     const emptyOut = captureOut()

@@ -438,7 +438,7 @@ export async function startFakeKioku(
           focusRealms: null,
           canWrite,
           canResolveCredentials,
-          canRevealCredentials,
+          canRevealCredentials: canResolveCredentials && canRevealCredentials,
         },
         client: {
           slug: runtimeFamily,
@@ -594,7 +594,11 @@ export async function startFakeKioku(
 
 // 这次请求里模型看到了什么：注入的两个标记，以及工具清单里有没有按当前权限可见的 Kioku 工具
 // （只看 tools 字段：正文里提到工具名不算）
-function seen(raw, body, { expectWrite = true, expectCredentials = true } = {}) {
+function seen(
+  raw,
+  body,
+  { expectWrite = true, expectCredentials = true, expectReveal = false } = {},
+) {
   const toolsJson = JSON.stringify(body?.tools ?? [])
   const convoJson = JSON.stringify(body?.messages ?? body?.input ?? [])
   const matchesPermissions = (haystack) => {
@@ -603,8 +607,13 @@ function seen(raw, body, { expectWrite = true, expectCredentials = true } = {}) 
     const hasCred =
       haystack.includes('kioku_list_credentials') &&
       (!expectWrite || haystack.includes('kioku_save_credential'))
+    const hasReveal = haystack.includes('kioku_reveal_credential')
+    const wantReveal = expectCredentials && expectReveal
     return (
-      hasRead && (expectWrite ? hasWrite : !hasWrite) && (expectCredentials ? hasCred : !hasCred)
+      hasRead &&
+      (expectWrite ? hasWrite : !hasWrite) &&
+      (expectCredentials ? hasCred : !hasCred) &&
+      (wantReveal ? hasReveal : !hasReveal)
     )
   }
   return {
@@ -637,7 +646,11 @@ const sse = (res) => {
 }
 
 // 假的模型服务：Chat Completions 与 Responses 两种接口，流式与非流式都回同一句
-export async function startFakeModel({ expectWrite = true, expectCredentials = true } = {}) {
+export async function startFakeModel({
+  expectWrite = true,
+  expectCredentials = true,
+  expectReveal = false,
+} = {}) {
   const requests = []
   let n = 0
   const server = await listen((req, res, raw) => {
@@ -651,7 +664,7 @@ export async function startFakeModel({ expectWrite = true, expectCredentials = t
     } catch {
       body = {}
     }
-    const flags = seen(raw, body, { expectWrite, expectCredentials })
+    const flags = seen(raw, body, { expectWrite, expectCredentials, expectReveal })
     const text = replyText(flags)
     const id = `e2e-${++n}`
     const created = Math.floor(Date.now() / 1000)

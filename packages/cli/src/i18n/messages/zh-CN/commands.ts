@@ -69,7 +69,7 @@ export const commandMessages = {
   'commands.status.canWrite': '可写',
   'commands.status.readOnly': '只读',
   'commands.status.credentialsInject': '仅凭据注入',
-  'commands.status.credentialsReveal': '注入与读取明文',
+  'commands.status.credentialsReveal': '凭据注入与读取明文',
   'commands.status.credentialsDenied': '禁止凭据',
   'commands.status.envs': '环境 {envs}',
   'commands.status.allRealms': '全部场域',

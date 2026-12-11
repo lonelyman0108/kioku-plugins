@@ -868,10 +868,13 @@ function parseCredentialMeta(raw: unknown): CredentialMeta | null {
         ? rec.allowedRealms.filter((item): item is string => typeof item === 'string')
         : null
   const uris = Array.isArray(rec.uris)
-    ? rec.uris.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    ? rec.uris
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
     : []
   const username =
-    typeof rec.username === 'string' && rec.username.trim().length > 0 ? rec.username : null
+    typeof rec.username === 'string' && rec.username.trim().length > 0 ? rec.username.trim() : null
   const tags = Array.isArray(rec.tags)
     ? rec.tags.filter((item): item is string => typeof item === 'string')
     : []
@@ -1010,17 +1013,19 @@ function renderCredentialList(
     lines.push(
       `${theme.bold(plain(item.slug))}  ${plain(item.label)}  ${theme.muted(`[${formatKindLabel(item.kind, locale)}]`)}`,
     )
-    if (item.uris.length) {
+    const cleanUris = item.uris.map((u) => plain(u)).filter(Boolean)
+    if (cleanUris.length) {
       for (const wrapped of wrapWidth(
-        tr('commands.cred.urlsLine', { urls: item.uris.map((u) => plain(u)).join(sep) }),
+        tr('commands.cred.urlsLine', { urls: cleanUris.join(sep) }),
         contentMax,
       )) {
         lines.push(`  ${wrapped}`)
       }
     }
-    if (item.username) {
+    const cleanUsername = item.username ? plain(item.username) : ''
+    if (cleanUsername) {
       for (const wrapped of wrapWidth(
-        tr('commands.cred.usernameLine', { username: plain(item.username) }),
+        tr('commands.cred.usernameLine', { username: cleanUsername }),
         contentMax,
       )) {
         lines.push(`  ${wrapped}`)

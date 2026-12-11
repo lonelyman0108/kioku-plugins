@@ -906,7 +906,10 @@ describe('runTui 交互工作台状态流', () => {
         },
       ],
     })
-    const revealFrame = stripAnsi(renderTuiFrame(revealRich, 96, 30, theme).join('\n'))
+    const colorTheme = createTheme({ color: true })
+    const revealAnsi = renderTuiFrame(revealRich, 96, 30, colorTheme).join('\n')
+    expect(revealAnsi).toContain(colorTheme.warn('注入与读取明文'))
+    const revealFrame = stripAnsi(revealAnsi)
     expect(revealFrame).toContain('记忆权限')
     expect(revealFrame).toContain('可写')
     expect(revealFrame).toContain('凭据权限')
@@ -922,7 +925,7 @@ describe('runTui 交互工作台状态流', () => {
             key: {
               ...rich.platforms[0].who!.key,
               canResolveCredentials: false,
-              canRevealCredentials: false,
+              canRevealCredentials: true,
             },
           },
         },
@@ -931,6 +934,7 @@ describe('runTui 交互工作台状态流', () => {
     const denyFrame = stripAnsi(renderTuiFrame(denyRich, 96, 30, theme).join('\n'))
     expect(denyFrame).toContain('凭据权限')
     expect(denyFrame).toContain('禁止')
+    expect(denyFrame).not.toContain('注入与读取明文')
 
     const helpLines = Array.from({ length: 24 }, (_, idx) => `说明第 ${idx + 1} 行`)
     const scrolledHelp = stripAnsi(

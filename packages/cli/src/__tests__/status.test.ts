@@ -135,7 +135,7 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
       }),
     ).toBe(0)
     expect(enOut).toContain('pending suggestions: 5')
-    expect(enOut).toContain('inject credentials')
+    expect(enOut).toContain('inject credentials only')
 
     canRevealReply = true
     let revealOut = ''
@@ -146,7 +146,7 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
         out: { write: (c) => (revealOut += String(c)), columns: 100 },
       }),
     ).toBe(0)
-    expect(revealOut).toContain('注入与读取明文')
+    expect(revealOut).toContain('凭据注入与读取明文')
 
     canResolveReply = false
     canRevealReply = false

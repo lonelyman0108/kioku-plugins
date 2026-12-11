@@ -573,7 +573,7 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.installer.handshakeFailed': '✗ 连通测试失败：{problem}',
   'common.installer.unknownError': '未知错误',
   'common.installer.credInject': '仅凭据注入',
-  'common.installer.credReveal': '注入与读取明文',
+  'common.installer.credReveal': '凭据注入与读取明文',
   'common.installer.credDenied': '禁止凭据',
   'common.installer.allRealms': '全部场域',
   'common.installer.someRealms': '场域 {realms}',

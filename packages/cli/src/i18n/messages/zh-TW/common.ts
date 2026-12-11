@@ -580,7 +580,7 @@ Claude Code 不帶 --server-url 執行時僅停用自動記憶。
   'common.installer.handshakeFailed': '✗ 連通測試失敗：{problem}',
   'common.installer.unknownError': '未知錯誤',
   'common.installer.credInject': '僅憑證注入',
-  'common.installer.credReveal': '注入與讀取明文',
+  'common.installer.credReveal': '憑證注入與讀取明文',
   'common.installer.credDenied': '禁止憑證',
   'common.installer.allRealms': '全部場域',
   'common.installer.someRealms': '場域 {realms}',

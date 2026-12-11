@@ -260,7 +260,7 @@ describe('installer', () => {
         },
       },
     }).join('\n')
-    expect(revealLines).toContain('可写 · 注入与读取明文 · 场域 work · 环境 mac')
+    expect(revealLines).toContain('可写 · 凭据注入与读取明文 · 场域 work · 环境 mac')
 
     const bad = await verifyConnectionHandshake(
       'openclaw',
