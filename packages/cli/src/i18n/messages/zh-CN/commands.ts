@@ -323,9 +323,6 @@ export const commandMessages = {
   'commands.memory.card.linkRelation': '（{relation}）',
   'commands.memory.card.unresolvedLink':
     '未解析断链：[[{shortId}]]（目标不存在、已删除或不在当前范围）',
-  'commands.memory.card.sectionCredRefs': '凭据引用',
-  'commands.memory.card.credAvailable': '可用',
-  'commands.memory.card.credUnavailable': '不可用',
   'commands.memory.card.untitled': '未命名记忆',
 
   'commands.memory.search.usage': `用法：kioku search <查询> [--exact | --mode <hybrid|exact>] [--offset <0..5000>]
@@ -785,10 +782,8 @@ export const commandMessages = {
   'commands.cred.savedCreated': '已创建加密凭据',
   'commands.cred.savedUpdated': '已更新加密凭据',
   'commands.cred.savedHeader': '{action}  {label}（{slug} · {kind}）',
-  'commands.cred.memoryRefPair': '记忆引用：{primary} 或 {field}',
   'commands.cred.runExamplePair':
     '运行示例：kioku run -e CRED={slug} -e FIELD={slug}#{field} -- <命令>',
-  'commands.cred.memoryRefSingle': '记忆引用：{primary}',
   'commands.cred.runExampleSingle': '运行示例：kioku run -e CRED={slug} -- <命令>',
   'commands.cred.interactive.intro': '配置加密凭据 · {slug}',
   'commands.cred.interactive.selectKind': '选择凭据类型模板',

@@ -1039,5 +1039,23 @@ describe('kioku run', () => {
       bundledPlatform: 'opencode',
     })
     expect(bundledCfg).toEqual({ url: base, key: 'kioku_opencode_key' })
+
+    // 8. 显式指定的 KIOKU_PLATFORM 或 cli.json defaultPlatform 配置损坏时直接报错，绝不静默降级至其他密钥
+    writeFileSync(join(cfgDir, 'broken.json'), '{not-valid-json')
+    requests = []
+    const brokenEnvPlatform = await kioku(['run', '-e', 'X=pg-main#password', '--', 'true'], {
+      configured: false,
+      env: { KIOKU_PLATFORM: 'broken' },
+    })
+    expect(brokenEnvPlatform.code).toBe(2)
+    expect(requests).toHaveLength(0)
+
+    writeFileSync(join(cfgDir, 'cli.json'), JSON.stringify({ defaultPlatform: 'broken' }))
+    requests = []
+    const brokenDefault = await kioku(['run', '-e', 'X=pg-main#password', '--', 'true'], {
+      configured: false,
+    })
+    expect(brokenDefault.code).toBe(2)
+    expect(requests).toHaveLength(0)
   })
 })

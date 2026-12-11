@@ -141,7 +141,7 @@ describe('完整 CLI kioku run 接入 resolveIdentity 本地 profile 回退', ()
     expect(requests).toHaveLength(1)
     expect(requests[0].auth).toBe('Bearer kioku_cli_hermes_key')
 
-    // 4. 非法 --platform 给出用法错误且退出码 2
+    // 4. 非法 --platform 给出用法错误且退出码 2，且只把真正配置过的客户端列为已配置客户端
     requests = []
     const io4 = makeIo()
     const code4 = await main(
@@ -150,6 +150,21 @@ describe('完整 CLI kioku run 接入 resolveIdentity 本地 profile 回退', ()
     )
     expect(code4).toBe(2)
     expect(io4.stderr).toContain('--platform')
+    expect(io4.stderr).toContain('codex')
+    expect(io4.stderr).toContain('hermes')
+    expect(requests).toHaveLength(0)
+
+    // 5. 显式指定 KIOKU_PLATFORM 指向损坏的 profile 时必须直接报错，绝不静默切到其他已配置客户端
+    writeFileSync(join(cfgDir, 'opencode.json'), '{broken-json')
+    requests = []
+    const io5 = makeIo()
+    const code5 = await main(['run', '-e', 'DB_PASS=prod-db', '--', 'true'], {
+      env: { ...baseEnv(), KIOKU_PLATFORM: 'opencode' },
+      out: io5.out,
+      err: io5.err,
+      stdin: io5.stdin,
+    })
+    expect(code5).toBe(2)
     expect(requests).toHaveLength(0)
   })
 })

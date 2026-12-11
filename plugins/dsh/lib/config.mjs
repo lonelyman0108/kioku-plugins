@@ -166,14 +166,28 @@ export async function loadConfig(env, locale = undefined, options = {}) {
     return { url, key }
   }
 
-  // 环境变量未成对提供时，依次回退至显式运行时平台、cli.json 默认平台、环境标记、内置插件平台与唯一已配置客户端
+  // 环境变量未成对提供时，先严守显式指定的平台（KIOKU_PLATFORM 与 cli.json 默认平台损坏/不可用直接报错，绝不静默切到其他密钥）
   const explicitEnvPlatform = (source.KIOKU_PLATFORM ?? '').trim()
-  const candidates = [
-    explicitEnvPlatform || null,
-    await readDefaultPlatform(source),
-    detectEnvPlatform(source),
-    bundledPlatform || null,
-  ]
+  if (explicitEnvPlatform) {
+    if (!PLATFORM_RE.test(explicitEnvPlatform)) {
+      throw new UsageError(tCore('core.profile.invalidPlatform', undefined, loc))
+    }
+    const found = await readProfile(explicitEnvPlatform, source, loc)
+    if (!found) {
+      throw new NotConfigured(
+        tCore('core.config.platformNotConfigured', { platform: explicitEnvPlatform }, loc),
+      )
+    }
+    return { url: found.url, key: found.key }
+  }
+
+  const defaultPlatform = await readDefaultPlatform(source)
+  if (defaultPlatform) {
+    const found = await readProfile(defaultPlatform, source, loc)
+    if (found) return { url: found.url, key: found.key }
+  }
+
+  const candidates = [detectEnvPlatform(source), bundledPlatform || null]
   const tried = new Set()
   for (const candidate of candidates) {
     if (!candidate || tried.has(candidate)) continue

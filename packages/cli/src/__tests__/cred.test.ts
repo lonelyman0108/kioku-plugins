@@ -465,7 +465,7 @@ describe('kioku cred set', () => {
     const text = out.read()
     expect(text).toContain('已创建加密凭据')
     expect(text).toContain('分析主库')
-    expect(text).toContain('{{cred:db-analytics}}')
+    expect(text).not.toContain('{{cred:')
     expect(text).toContain('kioku run')
     expect(text).not.toContain(secretUrl)
     expect(text).not.toContain(secretPass)

@@ -886,10 +886,7 @@ describe('日常记忆读写命令（search / get / ls / add / edit / delete / b
     expect(text).toContain('x'.repeat(40))
     expect(text).toContain('→ m-345678  关联规范')
     expect(text).toContain('← m-456789  项目约定')
-    expect(text).toContain('{{cred:gh-token}}')
-    expect(text).toContain('可用')
-    expect(text).toContain('{{cred:db-pass#password}}')
-    expect(text).toContain('不可用')
+    expect(text).not.toContain('{{cred:')
     expect(lastRequests.at(-1)).toMatchObject({
       url: '/v1/mcp',
       tool: 'kioku_get',

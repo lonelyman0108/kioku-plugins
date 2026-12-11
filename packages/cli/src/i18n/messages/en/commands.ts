@@ -333,9 +333,6 @@ Run and manage a local Kioku server with Docker Compose (listens on 127.0.0.1:{p
   'commands.memory.card.linkRelation': ' ({relation})',
   'commands.memory.card.unresolvedLink':
     'Unresolved link: [[{shortId}]] (target missing, deleted, or out of scope)',
-  'commands.memory.card.sectionCredRefs': 'Credential Refs',
-  'commands.memory.card.credAvailable': 'available',
-  'commands.memory.card.credUnavailable': 'unavailable',
   'commands.memory.card.untitled': 'Untitled memory',
 
   'commands.memory.search.usage': `Usage: kioku search <query> [--exact | --mode <hybrid|exact>] [--offset <0..5000>]
@@ -814,10 +811,8 @@ Actions:
   'commands.cred.savedCreated': 'Created encrypted credential',
   'commands.cred.savedUpdated': 'Updated encrypted credential',
   'commands.cred.savedHeader': '{action}  {label} ({slug} · {kind})',
-  'commands.cred.memoryRefPair': 'Memory ref: {primary} or {field}',
   'commands.cred.runExamplePair':
     'Example: kioku run -e CRED={slug} -e FIELD={slug}#{field} -- <command>',
-  'commands.cred.memoryRefSingle': 'Memory ref: {primary}',
   'commands.cred.runExampleSingle': 'Example: kioku run -e CRED={slug} -- <command>',
   'commands.cred.interactive.intro': 'Configure encrypted credential · {slug}',
   'commands.cred.interactive.selectKind': 'Choose a credential template',
