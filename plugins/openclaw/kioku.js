@@ -122,14 +122,16 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   let problem = null
   let loading = null
   let retryAt = 0
+  let locale = detectLocale(env)
   // 工具清单：先用本机留的那一份（缺少 keyHash 的历史旧缓存不信任），取到新的再换
   const rawCached = readToolCacheSync(PLATFORM, env)
   const cached = rawCached?.keyHash ? rawCached : null
   let tools = cached?.tools ?? []
   let toolsUrl = cached?.url ?? null
   let toolsKeyHash = cached?.keyHash ?? null
-  // 清单是什么时候取的。本机那份还新的话不重新取：openclaw 的每个命令都会装载一次插件
-  let toolsAt = cached && cached.at <= now() ? cached.at : 0
+  let toolsLocale = cached?.locale ?? null
+  // 清单是什么时候取的。本机那份还新且语言一致时不重新取：openclaw 的每个命令都会装载一次插件
+  let toolsAt = cached && cached.at <= now() && cached.locale === locale ? cached.at : 0
   let refreshing = null
   let logger = null
   // 已经说过的问题，同一个不说第二遍
@@ -161,7 +163,6 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
     while (background.size) await Promise.all(background)
   }
 
-  let locale = detectLocale(env)
   const setupHint = () => tCore('plugin.setupHint', { platform: PLATFORM }, locale)
 
   function tell(text) {
@@ -188,6 +189,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   async function load() {
     // 读完之前不再起第二次
     retryAt = Infinity
+    const prevLocale = locale
     locale = detectLocale(env)
     const before = profile
     try {
@@ -202,6 +204,10 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
       quietUntil = 0
       boots.clear()
       told.clear()
+    } else if (prevLocale !== locale) {
+      // 语言变更时清理按会话缓存的启动加载与旧语言去重提示
+      boots.clear()
+      told.clear()
     }
     // 本机留的清单是别的地址、旧访问密钥或缺 keyHash 的历史旧缓存、或者现在没有配置：不用它
     const currentHash = profile ? keyHashOf(profile.key) : null
@@ -214,6 +220,10 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
       tools = []
       toolsUrl = null
       toolsKeyHash = null
+      toolsLocale = null
+      toolsAt = 0
+    } else if (toolsLocale !== locale) {
+      // 语言变更时保留手头工具清单同步可用，但立即标为过期以便后台按新语言刷新工具描述
       toolsAt = 0
     }
     retryAt = now() + PROFILE_RETRY
@@ -229,28 +239,47 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   function refreshTools() {
     if (refreshing || !profile || (toolsAt && now() - toolsAt < TOOLS_TTL)) return
     const target = profile
-    refreshing = listTools(target, undefined, locale)
+    const targetLocale = locale
+    refreshing = listTools(target, undefined, targetLocale)
       .then(async (list) => {
-        if (profile?.url !== target.url || profile?.key !== target.key) return
+        if (profile?.url !== target.url || profile?.key !== target.key || locale !== targetLocale) {
+          return
+        }
         // 一个工具都没有的回答不当真：手上那份接着用，隔一阵再取
         if (!list.length)
-          throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, locale))
+          throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, targetLocale))
         const keyHash = keyHashOf(target.key)
         tools = list
         toolsUrl = target.url
         toolsKeyHash = keyHash
+        toolsLocale = targetLocale
         toolsAt = now()
-        await writeToolCache(PLATFORM, { url: target.url, keyHash, tools: list, at: toolsAt }, env)
+        await writeToolCache(
+          PLATFORM,
+          { url: target.url, keyHash, locale: targetLocale, tools: list, at: toolsAt },
+          env,
+        )
       })
       .catch((err) => {
-        if (profile?.url !== target.url || profile?.key !== target.key) return
+        if (profile?.url !== target.url || profile?.key !== target.key || locale !== targetLocale) {
+          return
+        }
         // 隔一阵再试，不每一轮都试
         toolsAt = now() - TOOLS_TTL + BACKOFF
-        tell(tCore('plugin.tools.listFailed', { reason: failureText(err, locale) }, locale))
+        tell(
+          tCore(
+            'plugin.tools.listFailed',
+            { reason: failureText(err, targetLocale) },
+            targetLocale,
+          ),
+        )
       })
       .finally(() => {
         refreshing = null
-        if (profile && (profile.url !== target.url || profile.key !== target.key)) {
+        if (
+          profile &&
+          (profile.url !== target.url || profile.key !== target.key || locale !== targetLocale)
+        ) {
           refreshTools()
         }
       })

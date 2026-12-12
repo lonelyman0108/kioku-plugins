@@ -198,12 +198,16 @@ export async function createKiokuPlugin({
     config: async (mergedConfig) => {
       try {
         if (!profile || !mergedConfig || typeof mergedConfig !== 'object') return
+        const currentLocale = detectLocale(env)
         mergedConfig.mcp ??= {}
         if (!Object.hasOwn(mergedConfig.mcp, 'kioku')) {
           mergedConfig.mcp.kioku = {
             type: 'remote',
             url: `${profile.url}/v1/mcp`,
-            headers: { Authorization: `Bearer ${profile.key}` },
+            headers: {
+              Authorization: `Bearer ${profile.key}`,
+              'Accept-Language': currentLocale,
+            },
             enabled: true,
           }
         }

@@ -30,8 +30,8 @@ To rotate the access key or change the server URL, re-run Step 1 and run `/reloa
 - The MCP server (`kioku`) is registered dynamically at load time rather than written to `mcp.json`. If `mcp.json` defines a server with the same name, `mcp.json` takes precedence and `doctor` warns about it.
 - Injected context is stored as a hidden session message (type `kioku`) that persists with the session; after compaction, boot context is injected again on the next prompt.
 - A single user turn may span multiple internal segments (retries, post-compaction retries, queued prompts); assistant text across those segments is collected and reported once when pi settles (`agent_settled`). Thinking blocks and tool calls are excluded.
-- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
-- Lifecycle requests honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
+- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`); `kioku run` can read `~/.config/kioku/pi.json` via `--platform pi` (or automatically when `pi` is the default or only configured profile), or use `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
+- Lifecycle and MCP requests honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Troubleshooting
 

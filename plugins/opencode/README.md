@@ -7,7 +7,7 @@ Connects OpenCode to Kioku long-term memory:
 - Submits the completed turn to Kioku for session summaries on `session.idle`.
 - Automatically registers the remote `mcp.kioku` MCP server (exposing `kioku_*` MCP tools according to access key permissions—up to 11 with full permissions, including `kioku_history` and managed credential tools) inside the plugin's `config` hook while keeping the access key strictly inside `~/.config/kioku/opencode.json` (mode `600`).
 - Injects the plugin's bundled `bin/` into `PATH` alongside `KIOKU_SERVER_URL` and `KIOKU_PLATFORM=opencode` via the `shell.env` hook so `kioku run` works out of the box inside OpenCode shell commands without exposing raw access keys in shell environment variables.
-- Lifecycle hooks honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
+- Lifecycle hooks and MCP requests honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Installation & Setup
 

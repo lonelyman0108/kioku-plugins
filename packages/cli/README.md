@@ -18,19 +18,19 @@ Running `kioku` in a TTY with no arguments (Node.js 22.12+) opens the full-scree
 
 - **Scope**: Focused on local AI client onboarding, configuration files, conflict cleanup, connectivity diagnostics, and local memory migration. Server-side memory editing, organization, access key issuance, and credential viewing open directly in the Kioku web console by pressing `o`.
 - **Top server bar**: Reads the configured server URL or `KIOKU_SERVER_URL` and asynchronously probes health, server version, and setup status. Press `s` to change the server URL, or press `l` to start a local Docker instance when no server is configured or reachable.
-- **Client list + detail pane with progressive loading**: Immediately renders detected clients and collapses undetected ones (`Tab` to toggle). Background checks concurrently verify each client's access key and populate account name, key permissions (read/write, credential injection, default environment, allowed realms), plugin status, detected conflicts, and local memory counts.
+- **Client list + detail pane with progressive loading**: Immediately renders detected clients and collapses undetected ones (`Tab` to toggle). Background checks concurrently verify each client's access key and populate server build and default language, account name, key permissions (read/write, credential injection/plaintext read, default environment, allowed realms), plugin status, detected conflicts, and local memory counts.
 
-The footer provides single-key actions tailored to the selected client (`Enter` connect or re-authorize, `a` batch connect, `p` install/upgrade plugin, `d` doctor, `i` import local memories, `x` clean conflicting tools, `u` disconnect and restore built-in memory, `y` copy install command, `M` migrate legacy installations, `L` switch display language, `?` view all shortcuts). Destructive or write actions ask for confirmation first, and browser authorization runs inside an in-console overlay:
+The footer provides single-key actions tailored to the selected client (`Enter` primary action or action menu, `Space` / `a` toggle or select all in place for batch actions, `m` action menu including auto-memory & uninstall, `p` install/upgrade plugin, `d` / `D` doctor, `i` import local memories, `x` clean conflicting tools, `c` / `y` copy menu, `U` check for CLI & plugin updates, `M` migrate legacy installations, `L` switch display language, `?` view all shortcuts). Destructive or write actions ask for confirmation first, and browser authorization runs inside an in-console overlay:
 
 - **Multi-platform browser authorization**: Authorize multiple selected clients at once (up to 8). The terminal displays a spaced verification code box, attempts to copy the code automatically, and offers `[o]` open browser, `[c]` copy URL, and `[Esc]` cancel with a live 10-minute countdown. Entering the verification code once in the browser configures every selected client, disables built-in long-term memory, attempts plugin installation, and verifies both `whoami` and MCP `tools/list`.
-- **Automatic plugin installation and managed updates**: Invokes official install/update commands for Claude Code, Codex, Gemini CLI, ZCode, pi, Hermes, and OpenClaw, or syncs bundled Antigravity / Gemini / ZCode / Oh My Pi plugins (managed directories carry a `.kioku-managed.json` marker so upgrades and `kioku disconnect` never delete user-managed folders). Falls back to copyable manual commands when a client CLI is absent.
+- **Automatic plugin installation and managed updates**: Invokes official install/update commands for Claude Code, Codex, Gemini CLI, ZCode, pi, Hermes, and OpenClaw, or syncs bundled Antigravity / Gemini / ZCode / Oh My Pi plugins (managed directories carry a `.kioku-managed.json` marker so upgrades, `kioku uninstall`, and `kioku disconnect --purge` never delete user-managed folders). Falls back to copyable manual commands when a client CLI is absent.
 - **Unified Claude Code authentication**: `kioku connect claude-code` and `kioku login claude-code` authorize via browser, write `~/.config/kioku/claude-code.json`, and set `autoMemoryEnabled: false`. Values entered in `/plugin` take priority; leaving `/plugin` blank causes hooks and `mcp-stdio.mjs` to fall back to `~/.config/kioku/claude-code.json`.
 - **Local memory migration**: The console counts local entries first; selecting import compares against the server, displays an explicit plan, and supports `--select` to pick a subset.
 - **Local Kioku via Docker**: When no server is running, generates `compose.yaml` and an owner-only `.env` with random secrets under `~/kioku`, runs `docker compose up -d`, waits for health checks, prints the setup code, and opens the web console.
 
 ## Language & Internationalization (`--lang`, `kioku lang`, `KIOKU_LANG`)
 
-The CLI, interactive TUI, and all client plugins support **English (`en`)**, **Simplified Chinese (`zh-CN`)**, and **Traditional Chinese (`zh-TW`)**, and automatically attach `Accept-Language` to requests sent to the Kioku server.
+The CLI, interactive TUI, and all client plugins support **English (`en`)**, **Simplified Chinese (`zh-CN`)**, and **Traditional Chinese (`zh-TW`)**, and automatically attach `Accept-Language` to requests sent to the Kioku server so server-side messages and tool descriptions match the active display language. Default write language for memories and credentials follows the Kioku server's configured instance locale (shown in `kioku doctor` and the interactive console).
 
 ```bash
 kioku lang                    # Interactive language selector in a TTY (or print current state in non-TTY)
@@ -57,7 +57,7 @@ Resolution priority (highest first):
 | Subcommand | Description |
 |---|---|
 | `kioku search <query>` | Recall relevant memories (`hybrid` semantic/full-text/scene/links, or `--exact` / `--mode exact` literal substring match with `--offset` pagination and snippets); press Enter in a TTY to inspect full content; supports `--json` |
-| `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, showing three-state `bootMode` (`none` / `index` / `full`), scene tags, wiki links (with distinct relations and unresolved link warnings), and credential references; supports `--json` |
+| `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, showing three-state `bootMode` (`none` / `index` / `full`), scene tags, and wiki links (with distinct relations and unresolved link warnings); supports `--json` |
 | `kioku ls [group-by]` | Browse visible memories grouped by `topic`, `project`, `env`, `realm`, `runtime`, or `kind` |
 | `kioku add [title]` | Create a memory (`--topic`, `--env`, `--realm`, `--project`, `--runtime`, `--pinned`, `--disclosure`, `--valid-to`, and stdin pipe) |
 | `kioku edit <id-or-title>` | Edit a memory's title, body (full replacement or up to 10 atomic local patches via `--replace`, `--delete-text`, `--insert-under`, `--append`), `--change-summary`, scene tags, `--boot-mode <none\|index\|full>`, or expiration |
@@ -65,7 +65,8 @@ Resolution priority (highest first):
 | `kioku boot` | Preview the startup boot context (pinned memories, catalog items, recent session summaries, and referenced linked titles; supports `--project`, `--env`, `--realm`, `--runtime`, `--device-key`, `--budget`, `--episode-limit`) |
 | `kioku status [--json]` | Read-only overview of server health, local client connections, and pending organize suggestion counts |
 | `kioku connect [platforms...]` | One-stop browser authorization, disable built-in memory, install plugin, and verify MCP handshake |
-| `kioku disconnect <platform>` | Restore built-in memory, remove credential config, and clean up managed plugins |
+| `kioku disconnect <platform>` | Disconnect config and restore built-in memory (keeps plugin by default; pass `--purge` to also uninstall) |
+| `kioku uninstall <platform>` | Uninstall plugins and remove Kioku configs for one or more clients (`--all` / `--dry-run`) |
 | `kioku upgrade [platforms...]` | Upgrade installed plugins and refresh local MCP tool-list caches |
 | `kioku migrate [platforms...]` | Detect and migrate legacy plugin marketplaces, stale MCP tool caches, and revoked access keys |
 | `kioku doctor [platform] [--all] [--json]` | Diagnose server URL, access key permissions, client configs, and conflicting tools |
@@ -257,7 +258,7 @@ Verifies and writes `~/.config/kioku/zcode.json` (both lifecycle hooks and the b
 
 ## Daily Memory Workflows (`search` / `get` / `ls` / `add` / `edit` / `delete` / `boot`)
 
-Daily memory commands share a zero-config identity resolution chain: `--platform <platform>` first, then `KIOKU_SERVER_URL` + `KIOKU_API_KEY` (or `KIOKU_API_KEY_FILE`), then the saved default in `~/.config/kioku/cli.json`. If only one client is configured on the machine, it is selected automatically; when multiple clients exist, an interactive terminal prompts once and remembers the default (non-interactive invocations ask for `--platform`).
+Daily memory commands share a zero-config identity resolution chain: `--platform <platform>` first, then `KIOKU_SERVER_URL` + `KIOKU_API_KEY` (or `KIOKU_API_KEY_FILE`), then `KIOKU_PLATFORM`, then the saved default in `~/.config/kioku/cli.json`, then active host-session auto-detection. If only one client is configured on the machine, it is selected automatically; when multiple clients exist, an interactive terminal prompts once and remembers the default (non-interactive invocations ask for `--platform`).
 
 ```bash
 kioku search "release process" --limit 5
@@ -279,7 +280,7 @@ kioku boot --project kioku --env mac --budget 6000 --episode-limit 2
 ```bash
 kioku status --json                # Read-only server and client overview (never prints access keys)
 kioku connect codex gemini         # Batch authorize, write configs, disable built-in memory, install plugins, and verify MCP
-kioku disconnect codex             # Restore built-in memory, delete config, and clean up managed plugins
+kioku disconnect codex             # Disconnect config and restore built-in memory (keeps plugin unless --purge)
 kioku upgrade                      # Upgrade all installed plugins and refresh MCP tool-list caches
 kioku local up                     # Start a local 127.0.0.1:18920 Kioku instance via Docker Compose
 kioku open                         # Open the Kioku web console in the default browser
@@ -349,7 +350,7 @@ All platforms have been tested end-to-end with real models on macOS and Linux. O
 
 ## Server URL & Access Key
 
-`kioku doctor <platform>` reads the configuration written by `kioku setup` / `kioku login` for any of the 11 supported platforms. Otherwise, `doctor` and `run` read from environment variables:
+`kioku doctor <platform>` reads the configuration written by `kioku setup` / `kioku login` for any of the 11 supported platforms. `kioku run` also supports `--platform <platform>` (or `KIOKU_PLATFORM`) and falls back automatically to the default/active-session/single locally configured profile under `~/.config/kioku/<platform>.json` when `KIOKU_SERVER_URL` and `KIOKU_API_KEY` are not explicitly set. When environment variables are used:
 
 - `KIOKU_SERVER_URL`: for example `https://kioku.example.com`, without `/v1`
 - `KIOKU_API_KEY`: access key issued under **Settings › Clients & Keys** in the Kioku web console, or `KIOKU_API_KEY_FILE` pointing to a file containing only the key

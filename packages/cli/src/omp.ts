@@ -419,7 +419,7 @@ export async function setupOmp(options: SetupOptions, io: SetupIo): Promise<numb
     try {
       const tools = await listTools({ url, key, locale })
       if (tools.length) {
-        cacheUpdated = await writeToolCache('omp', { url, key, tools }, env)
+        cacheUpdated = await writeToolCache('omp', { url, key, locale, tools }, env)
       }
     } catch {
       // 留给扩展在会话启动时自行刷新

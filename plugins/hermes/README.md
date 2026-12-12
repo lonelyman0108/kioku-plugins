@@ -43,11 +43,11 @@ To migrate existing built-in memories into Kioku, preview with `npx @kioku-memor
 
 ## Differences from Other Platforms
 
-- Tools are exposed directly by the memory provider rather than via MCP config, using the same 9 tool names (`kioku_get`, `kioku_search`, `kioku_history`, `kioku_create`, etc.). The tool list is fetched once at provider registration and calls are forwarded to Kioku. Do **not** register a separate MCP server in Hermes, or messaging gateway sessions would gain tool access.
+- Tools are exposed directly by the memory provider rather than via MCP config, using the same `kioku_*` tool names (up to 11 with full permissions: `kioku_get`, `kioku_search`, `kioku_history`, `kioku_create`, `kioku_list_credentials`, etc.). The tool list is fetched once at provider registration and calls are forwarded to Kioku. Do **not** register a separate MCP server in Hermes, or messaging gateway sessions would gain tool access.
 - Because Hermes registers tool ownership when loading the provider, if Kioku is unreachable at startup, `kioku_*` tools are unavailable for that run (logged once); boot context, recall, and turn reporting remain unaffected.
 - Turn reports are dispatched sequentially on background threads so prompts are never blocked; shutdown waits for pending reports to finish.
 - HTTP requests bypass environment proxy variables (`http_proxy`, etc.) so access keys are sent only to the configured Kioku origin. Deployments reachable only through an HTTP proxy are not supported by this provider.
-- Per-turn recall runs synchronously before the model call (4-second timeout, bounded by Hermes's own timeout); trivial prompts ("ok", "continue", etc.) skip recall.
+- Per-turn recall runs synchronously before the model call (5-second timeout, bounded by Hermes's own timeout); trivial prompts ("ok", "continue", etc.) skip recall.
 - Boot context is fetched once at session start and placed in the system prompt; if the session ID changes mid-run (`/resume`, `/new`), subsequent reports follow the new ID.
 - No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
 - Supports `en`, `zh-CN`, and `zh-TW` (honoring `KIOKU_LANG` / `KIOKU_LOCALE`, `~/.config/kioku/config.json` from `kioku lang`, and system locale) and forwards `Accept-Language` on all lifecycle and tool requests.

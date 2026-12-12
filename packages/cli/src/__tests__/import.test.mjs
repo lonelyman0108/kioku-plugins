@@ -48,7 +48,6 @@ function entryDetail(entry) {
     entry,
     outboundLinks: [],
     backlinks: [],
-    credentialRefs: [],
   }
 }
 

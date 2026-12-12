@@ -106,6 +106,31 @@ describe('whoami 可选字段解析', () => {
     expect(res.key.canRevealCredentials).toBe(false)
     expect(res.pendingDreamCount).toBe(0)
     expect(res.locale).toBeUndefined()
+
+    whoamiReply = () => ({
+      status: 200,
+      body: {
+        accountName: 'Owner',
+        key: {
+          id: 'key-id',
+          name: 'Codex',
+          prefix: 'kioku_cx',
+          runtimeFamily: 'codex',
+          envs: [],
+          allowedRealms: null,
+          canWrite: false,
+          canResolveCredentials: false,
+        },
+        client: {
+          slug: 'codex',
+          name: 'Codex',
+          runtimeFamily: 'codex',
+        },
+        locale: '  \n\t  ',
+      },
+    })
+    const blankLocale = await whoami({ url: base, key: KEY })
+    expect(blankLocale.locale).toBeUndefined()
   })
 
   it('旧服务端省略 canRevealCredentials 或禁止解析时强制收敛为 false，非法类型直接报错', async () => {

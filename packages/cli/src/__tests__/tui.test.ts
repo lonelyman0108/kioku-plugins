@@ -1844,7 +1844,7 @@ describe('runTui 交互工作台状态流', () => {
           present: id === 'codex',
           presence: id === 'codex' ? 'installed' : 'absent',
           connection: id === 'codex' ? 'ok' : 'none',
-          who: id === 'codex' ? WHO('codex') : undefined,
+          who: id === 'codex' ? { ...WHO('codex'), locale: 'zh-CN' } : undefined,
           plugin: id === 'codex' ? true : null,
           installedVersion: id === 'codex' ? '1.1.0' : null,
           memory: id === 'codex' ? 'off' : null,
@@ -1869,6 +1869,8 @@ describe('runTui 交互工作台状态流', () => {
     await waitFor(() => {
       const top = stripAnsi(writes.at(-1) ?? '')
       expect(top).toContain('edge (f740dd9)')
+      expect(top).toContain('服务端语言')
+      expect(top).toContain('简体中文（zh-CN）')
       expect(top).not.toContain('· owner')
     })
 

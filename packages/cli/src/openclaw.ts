@@ -344,7 +344,7 @@ export async function setupOpenclaw(options: SetupOptions, io: SetupIo): Promise
       const tools = await listTools({ url, key, locale })
       // 一个工具都没有的回答不留：留下的话插件会当成新取到的清单用上一小时
       if (tools.length) {
-        cacheUpdated = await writeToolCache('openclaw', { url, key, tools }, env)
+        cacheUpdated = await writeToolCache('openclaw', { url, key, locale, tools }, env)
       }
     } catch {
       // 留给插件

@@ -82,7 +82,7 @@ beforeAll(async () => {
       requests.push({ url: req.url, headers: req.headers, body })
       const outcome =
         req.url === '/v1/mcp'
-          ? mcpReply(body.method, body.params)
+          ? mcpReply(body.method, body.params, req.headers)
           : lifecycleReply(body.event, body)
       if (outcome.wait) await outcome.wait
       res.writeHead(outcome.status, { 'content-type': 'application/json', ...outcome.headers })
@@ -478,6 +478,7 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
     expect(rawCache).not.toContain(KEY)
     const parsed = JSON.parse(rawCache)
     expect(parsed.keyHash).toBe(keyHashOf(KEY))
+    expect(parsed.locale).toBe('zh-CN')
     expect(parsed.tools.map((t) => t.name)).toEqual(['kioku_search', 'kioku_get'])
 
     // 已下线工具即便被直接调用也会被拒绝
@@ -567,7 +568,7 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
     await Promise.all([main.inst.idle(), sub1.inst.idle(), sub2.inst.idle()])
 
     expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
-    // 主会话保留全部 9 个工具，子代理隐藏 3 个写工具
+    // 主会话保留全部 11 个工具，子代理隐藏 5 个写与敏感工具
     expect(main.getActiveTools()).toContain('kioku_create')
     expect(main.getActiveTools()).toContain('kioku_search')
     for (const sub of [sub1, sub2]) {
@@ -576,6 +577,8 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
       expect(sub.getActiveTools()).not.toContain('kioku_create')
       expect(sub.getActiveTools()).not.toContain('kioku_update')
       expect(sub.getActiveTools()).not.toContain('kioku_delete')
+      expect(sub.getActiveTools()).not.toContain('kioku_save_credential')
+      expect(sub.getActiveTools()).not.toContain('kioku_reveal_credential')
     }
   })
 
@@ -1160,5 +1163,63 @@ describe('omp 扩展：生命周期状态机', () => {
     expect(logs).toHaveLength(1)
     expect(await broken.emit('before_agent_start', promptEvent('损坏配置'))).toBeUndefined()
     expect(requests).toHaveLength(0)
+  })
+
+  it('语言偏好变化时按新语言重新拉取工具清单并更新 omp-tools.json 中的 locale', async () => {
+    const sharedTools = new Map()
+    const zh = createHarness({
+      sharedTools,
+      customEnv: { ...env, KIOKU_LANG: 'zh-CN' },
+    })
+    await zh.emit('session_start')
+    await zh.inst.idle()
+    expect(JSON.parse(readFileSync(join(dir, 'kioku', 'omp-tools.json'), 'utf8')).locale).toBe(
+      'zh-CN',
+    )
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+
+    requests = []
+    const en = createHarness({
+      sharedTools,
+      customEnv: { ...env, KIOKU_LANG: 'en' },
+    })
+    await en.emit('session_start')
+    await en.inst.idle()
+    const listReqs = mcpRequests().filter((r) => r.body.method === 'tools/list')
+    expect(listReqs).toHaveLength(1)
+    expect(listReqs[0].headers['accept-language']).toBe('en')
+    expect(JSON.parse(readFileSync(join(dir, 'kioku', 'omp-tools.json'), 'utf8')).locale).toBe('en')
+  })
+
+  it('同实例会话内切换 config.json 语言可实时生效，且慢返回的旧语言刷新不会覆写新语言缓存', async () => {
+    writeFileSync(join(dir, 'kioku', 'config.json'), JSON.stringify({ locale: 'zh-CN' }))
+    let releaseSlowZh
+    const slowZhGate = new Promise((resolve) => {
+      releaseSlowZh = resolve
+    })
+    let zhHits = 0
+    mcpReply = (method, _body, headers) => {
+      if (method !== 'tools/list') return defaultMcp(method, {})
+      if (headers?.['accept-language'] === 'zh-CN') {
+        zhHits += 1
+        return { ...defaultMcp(method, {}), wait: slowZhGate }
+      }
+      return defaultMcp(method, {})
+    }
+
+    const h = createHarness({ customEnv: { KIOKU_CONFIG_DIR: join(dir, 'kioku') } })
+    await h.emit('session_start')
+    // 旧语言（zh-CN）仍在途时切到 en 并开启新会话
+    writeFileSync(join(dir, 'kioku', 'config.json'), JSON.stringify({ locale: 'en' }))
+    await h.emit('session_start')
+
+    // 先等待 en 刷新落盘，再放行慢返回的 zh-CN 刷新
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(JSON.parse(readFileSync(join(dir, 'kioku', 'omp-tools.json'), 'utf8')).locale).toBe('en')
+    releaseSlowZh()
+    await h.inst.idle()
+
+    expect(zhHits).toBe(1)
+    expect(JSON.parse(readFileSync(join(dir, 'kioku', 'omp-tools.json'), 'utf8')).locale).toBe('en')
   })
 })

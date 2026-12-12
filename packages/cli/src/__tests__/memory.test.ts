@@ -428,10 +428,6 @@ beforeAll(async () => {
               backlinks: [
                 { shortId: 'm-456789', title: '项目约定', kind: 'entry', direction: 'incoming' },
               ],
-              credentialRefs: [
-                { slug: 'gh-token', field: null, available: true, label: 'GitHub 令牌' },
-                { slug: 'db-pass', field: 'password', available: false, label: null },
-              ],
             })
           }
           if (id === 'm-textonly') {
@@ -489,7 +485,6 @@ beforeAll(async () => {
                 },
               ],
               unresolvedLinks: ['m-dead22'],
-              credentialRefs: [],
             })
           }
           if (id === 'm-none-mode') {
@@ -514,7 +509,6 @@ beforeAll(async () => {
               outboundLinks: [],
               backlinks: [],
               unresolvedLinks: ['m-dead33'],
-              credentialRefs: [],
             })
           }
           if (id === 'm-full-mode') {
@@ -538,7 +532,6 @@ beforeAll(async () => {
               },
               outboundLinks: [],
               backlinks: [],
-              credentialRefs: [],
             })
           }
           return sendMcpError(404, '记忆不存在或无权读取')
@@ -658,7 +651,6 @@ beforeAll(async () => {
             },
             outboundLinks: [],
             backlinks: [],
-            credentialRefs: [],
           })
         }
 
@@ -682,7 +674,6 @@ beforeAll(async () => {
             },
             outboundLinks: [],
             backlinks: [],
-            credentialRefs: [],
           })
         }
 
@@ -870,7 +861,7 @@ describe('日常记忆读写命令（search / get / ls / add / edit / delete / b
     expect(parsed.candidates[0].shortId).toBe('m-234567')
   })
 
-  it('get：通过 MCP kioku_get 渲染属性、正文、正反双链与凭据引用状态，支持文本回退与 --json', async () => {
+  it('get：通过 MCP kioku_get 渲染属性、正文与正反双链，支持文本回退与 --json', async () => {
     const out = captureOut()
     expect(await getCommand(['m-234567'], { env, out: out.stream })).toBe(0)
     const text = out.read()
@@ -1597,9 +1588,11 @@ describe('日常记忆读写命令（search / get / ls / add / edit / delete / b
     expect(() => parseEditArgs(['m-234567', '--change-summary', 'a'.repeat(301)])).toThrow(
       UsageError,
     )
-    expect(() => parseEditArgs(['m-234567', '--change-summary', '含 {{cred:gh-token}}'])).toThrow(
-      UsageError,
-    )
+    expect(() => parseEditArgs(['m-234567', '--change-summary', '含\n控制符'])).toThrow(UsageError)
+    expect(
+      parseEditArgs(['m-234567', '--change-summary', '说明 {{cred:gh-token}} 已弃用'])
+        .changeSummary,
+    ).toBe('说明 {{cred:gh-token}} 已弃用')
 
     const elevenPatches = Array.from({ length: 11 }, (_, i) => ['--append', `行 ${i}`]).flat()
     expect(() => parseEditArgs(['m-234567', ...elevenPatches], 'zh-CN')).toThrow(

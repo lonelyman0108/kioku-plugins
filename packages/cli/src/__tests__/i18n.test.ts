@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
   acceptLanguageHeader,
+  formatLocaleTag,
   initLocale,
   readLocalePreferenceSync,
   resolveCliLocale,
@@ -51,5 +52,15 @@ describe('CLI i18n 入口', () => {
     expect(resolveCliLocale({ ...env, KIOKU_LANG: 'en' })).toBe('en')
     expect(resolveCliLocale({ ...env, KIOKU_LANG: 'en' }, 'zh-CN')).toBe('zh-CN')
     expect(resolveCliLocale({ ...env, LANG: 'en_US.UTF-8' }, 'auto')).toBe('en')
+  })
+
+  it('formatLocaleTag 格式化已知语言、保留清洗后的未知语言并过滤空白与控制字符', () => {
+    expect(formatLocaleTag('zh-CN', 'zh-CN')).toBe('简体中文（zh-CN）')
+    expect(formatLocaleTag('zh-TW', 'zh-TW')).toBe('繁體中文（zh-TW）')
+    expect(formatLocaleTag('en', 'en')).toBe('English (en)')
+    expect(formatLocaleTag('zh_CN', 'en')).toBe('简体中文 (zh-CN)')
+    expect(formatLocaleTag('ja-JP', 'en')).toBe('ja-JP')
+    expect(formatLocaleTag('ja-JP\n\x1b[31m', 'en')).toBe('ja-JP [31m')
+    expect(formatLocaleTag('   \n\t  ', 'en')).toBe('')
   })
 })

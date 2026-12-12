@@ -32,7 +32,7 @@ To rotate the access key or change the server URL, re-run Step 1: lifecycle inje
 - Injected context is stored as messages with source `kioku` inside the session history. Resuming a session does not duplicate boot context; boot context is re-injected on the next prompt after clearing or compaction.
 - Reported turns include user messages (including messages queued mid-run) and assistant text replies; tool calls and tool outputs are excluded.
 - Subagent sessions skip injection and reporting (user-forked sessions work normally); MCP tools remain available across agents in the same profile.
-- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
+- No bundled `kioku run`: install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`); `kioku run` can read `~/.config/kioku/dsh.json` via `--platform dsh` (or automatically when `dsh` is the default or only configured profile), or use `KIOKU_SERVER_URL` and `KIOKU_API_KEY` to resolve managed credentials (`<slug>` or `<slug>#<field>`).
 - Lifecycle requests honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Troubleshooting

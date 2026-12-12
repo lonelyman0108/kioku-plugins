@@ -387,7 +387,7 @@ export const commandMessages = {
 
   'commands.memory.get.usage': `用法：kioku get <短ID或标题> [--platform <平台>] [--json]
 
-读取单条记忆的完整正文、属性、关联双链与凭据引用状态。
+读取单条记忆的完整正文、属性与关联双链。
 
   <短ID或标题>         例如 m-234567 或记忆标题
   --platform <平台>    指定使用哪个已配置客户端的身份
@@ -517,7 +517,7 @@ export const commandMessages = {
   'commands.memory.edit.tooManyPatches': '单次最多传入 {max} 处局部补丁',
   'commands.memory.edit.emptyChangeSummary': '--change-summary 不能为空',
   'commands.memory.edit.changeSummaryTooLong': '--change-summary 最多 {max} 个字符',
-  'commands.memory.edit.invalidChangeSummary': '--change-summary 不能含控制字符或凭据占位符',
+  'commands.memory.edit.invalidChangeSummary': '--change-summary 不能含控制字符',
   'commands.memory.edit.stdinRequiresPipe': '--stdin 只能配合管道或重定向标准输入使用',
   'commands.memory.edit.cancelled': '已取消更新',
   'commands.memory.edit.noFields':

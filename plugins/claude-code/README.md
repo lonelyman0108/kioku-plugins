@@ -64,7 +64,7 @@ kioku run -e TOKEN=github-token --purpose 'Check issues' -- sh -c 'curl -H "Auth
 
 **Where the URL and access key come from**: On session start, the hook writes the access key into a mode-`600` per-session file (`api-key.<session_id>`) inside the plugin data directory and exports `KIOKU_SERVER_URL` and `KIOKU_API_KEY_FILE` for subsequent Bash commands. Keeping the raw key out of environment variables prevents `env` from printing it accidentally, though same-user processes can still read the file. The file is removed on session end so lingering background jobs cannot fetch new credentials afterwards. Orphaned files (e.g., after a crash) unused for more than 30 days are cleaned up on future session starts (`kioku run` refreshes mtime on read; resume/compaction hooks rewrite the file).
 
-This relies on Claude Code's `CLAUDE_ENV_FILE` in `SessionStart`. If unavailable or unreadable, `kioku run` falls back to `KIOKU_API_KEY`; if both are missing, it exits with an error explaining how to configure `KIOKU_SERVER_URL` and `KIOKU_API_KEY` manually (also used when running `bin/kioku` outside Claude Code).
+This relies on Claude Code's `CLAUDE_ENV_FILE` in `SessionStart`. If unavailable or unreadable, `kioku run` falls back to `KIOKU_API_KEY` or `~/.config/kioku/claude-code.json` (and other configured local profiles when unambiguous); if none are configured, it exits with an error explaining how to configure `KIOKU_SERVER_URL` and `KIOKU_API_KEY` manually (also used when running `bin/kioku` outside Claude Code).
 
 ## Migrating from Lore
 

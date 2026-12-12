@@ -162,7 +162,14 @@ export function readToolCacheSync(platform, env) {
     if (typeof data?.url !== 'string') return null
     const at = Number.isFinite(data.at) && data.at > 0 ? data.at : 0
     const keyHash = typeof data.keyHash === 'string' && data.keyHash ? data.keyHash : undefined
-    return { url: data.url, ...(keyHash ? { keyHash } : {}), at, tools: toolsOf(data) }
+    const locale = typeof data.locale === 'string' ? normalizeLocale(data.locale) : null
+    return {
+      url: data.url,
+      ...(keyHash ? { keyHash } : {}),
+      ...(locale ? { locale } : {}),
+      at,
+      tools: toolsOf(data),
+    }
   } catch {
     return null
   }
@@ -184,6 +191,7 @@ export function keyHashOf(key) {
  *   url: string
  *   key?: string
  *   keyHash?: string
+ *   locale?: string
  *   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>
  *   at?: number
  * }} cache
@@ -192,7 +200,7 @@ export function keyHashOf(key) {
  */
 export async function writeToolCache(
   platform,
-  { url, key = undefined, keyHash = undefined, tools, at = Date.now() },
+  { url, key = undefined, keyHash = undefined, locale = undefined, tools, at = Date.now() },
   env,
 ) {
   const file = toolCacheFile(platform, env)
@@ -203,9 +211,16 @@ export async function writeToolCache(
       : typeof key === 'string' && key
         ? keyHashOf(key)
         : undefined
+  const resolvedLocale = typeof locale === 'string' ? normalizeLocale(locale) : null
   try {
     await mkdir(profileDir(env), { recursive: true, mode: 0o700 })
-    const body = { url, ...(resolvedHash ? { keyHash: resolvedHash } : {}), at, tools }
+    const body = {
+      url,
+      ...(resolvedHash ? { keyHash: resolvedHash } : {}),
+      ...(resolvedLocale ? { locale: resolvedLocale } : {}),
+      at,
+      tools,
+    }
     await writeFile(temp, `${JSON.stringify(body)}\n`, { mode: 0o600, flag: 'wx' })
     await chmod(temp, 0o600)
     await rename(temp, file)

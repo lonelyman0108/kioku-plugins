@@ -199,6 +199,7 @@ describe('compareSemver / isEdgeVersion / isDevCliRuntime / formatServerBuild', 
   it('formatServerBuild 正确补 v、附短 commit、支持 compact 且不重复拼接', () => {
     expect(formatServerBuild('1.1.0', 'F740DD91234567890')).toBe('v1.1.0 (f740dd9)')
     expect(formatServerBuild('v1.1.0', 'f740dd9')).toBe('v1.1.0 (f740dd9)')
+    expect(formatServerBuild('V1.1.0', 'f740dd9')).toBe('v1.1.0 (f740dd9)')
     expect(formatServerBuild('1.1.0')).toBe('v1.1.0')
     expect(formatServerBuild('1.1.0', null)).toBe('v1.1.0')
     expect(formatServerBuild('1.1.0', 'not-a-sha')).toBe('v1.1.0')
@@ -214,7 +215,14 @@ describe('compareSemver / isEdgeVersion / isDevCliRuntime / formatServerBuild', 
       'v1.1.1-edge.20261204000000.gf740dd9',
     )
     expect(formatServerBuild('dev', 'f740dd9')).toBe('dev (f740dd9)')
+    expect(formatServerBuild('DEV', 'f740dd9')).toBe('dev (f740dd9)')
     expect(formatServerBuild('dev', 'f740dd9', true)).toBe('dev')
+    expect(formatServerBuild('1.3.0-dirty', 'f740dd9')).toBe('v1.3.0-dirty (f740dd9)')
+    expect(formatServerBuild('1.3.0-dirty', 'f740dd9', true)).toBe('v1.3.0-dirty')
+    expect(formatServerBuild('v1.3.0-5-gf740dd9-dirty', 'f740dd9abcdef')).toBe(
+      'v1.3.0-5-gf740dd9-dirty',
+    )
+    expect(formatServerBuild('f740dd9abcdef1234-dirty', 'f740dd9abcdef1234')).toBe('f740dd9-dirty')
     expect(formatServerBuild('')).toBe('')
     expect(formatServerBuild('1.1.0\nfake')).not.toContain('\n')
   })

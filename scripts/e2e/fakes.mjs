@@ -560,7 +560,6 @@ export async function startFakeKioku(
                         },
                         outboundLinks: [],
                         backlinks: [],
-                        credentialRefs: [],
                       }
                     : undefined
         return reply({

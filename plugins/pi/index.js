@@ -134,7 +134,10 @@ export function createKioku(pi, { env = process.env, stderr = () => {}, now = Da
       // mcp.json 里同名的服务优先；每次加载都要重新注册
       pi.registerMcpServer('kioku', {
         url: `${profile.url}/v1/mcp`,
-        headers: { Authorization: `Bearer ${profile.key}` },
+        headers: {
+          Authorization: `Bearer ${profile.key}`,
+          'Accept-Language': locale,
+        },
         description: tCore('plugin.pi.mcpDescription', undefined, locale),
       })
     } catch {

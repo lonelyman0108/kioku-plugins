@@ -400,7 +400,7 @@ In an interactive terminal, select a result to view its full content.
 
   'commands.memory.get.usage': `Usage: kioku get <short-id-or-title> [--platform <platform>] [--json]
 
-Read the full content, properties, links, and credential ref status of a memory.
+Read the full content, properties, and links of a memory.
 
   <short-id-or-title>    For example m-234567 or a memory title
   --platform <platform>  Use a specific configured client identity
@@ -534,7 +534,7 @@ boot loading mode, or expiration.
   'commands.memory.edit.emptyChangeSummary': '--change-summary cannot be empty',
   'commands.memory.edit.changeSummaryTooLong': '--change-summary must be at most {max} characters',
   'commands.memory.edit.invalidChangeSummary':
-    '--change-summary must not contain control characters or credential placeholders',
+    '--change-summary must not contain control characters',
   'commands.memory.edit.stdinRequiresPipe': '--stdin requires piped or redirected standard input',
   'commands.memory.edit.cancelled': 'Cancelled update',
   'commands.memory.edit.noFields':

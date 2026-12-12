@@ -103,7 +103,10 @@ describe('pi 扩展', () => {
     const { pi } = await start()
     expect(pi.servers.kioku).toMatchObject({
       url: `${base}/v1/mcp`,
-      headers: { Authorization: `Bearer ${KEY}` },
+      headers: {
+        Authorization: `Bearer ${KEY}`,
+        'Accept-Language': 'zh-CN',
+      },
     })
   })
 
@@ -479,6 +482,7 @@ describe('pi 扩展', () => {
 
       const ok = await start()
       expect(ok.pi.servers.kioku.description).toBe(item.mcpDesc)
+      expect(ok.pi.servers.kioku.headers['Accept-Language']).toBe(item.lang)
       await ok.emit('session_start')
       await ok.emit('before_agent_start', user('hello'))
       expect(requests.every((r) => r.headers['accept-language'] === item.lang)).toBe(true)

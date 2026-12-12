@@ -419,7 +419,7 @@ export async function migrateCommand(
         const tools = await fetchMcpTools(cfg, undefined, locale)
         if (Array.isArray(tools) && tools.length) {
           if (item.id === 'openclaw' || item.id === 'omp') {
-            await writeToolCache(item.id, { url: cfg.url, key: cfg.key, tools }, env).catch(
+            await writeToolCache(item.id, { url: cfg.url, key: cfg.key, locale, tools }, env).catch(
               () => {},
             )
             out.write(

@@ -78,7 +78,10 @@ describe('OpenCode Kioku 插件', () => {
     expect(cfg.mcp.kioku).toEqual({
       type: 'remote',
       url: `${base}/v1/mcp`,
-      headers: { Authorization: `Bearer ${KEY}` },
+      headers: {
+        Authorization: `Bearer ${KEY}`,
+        'Accept-Language': 'zh-CN',
+      },
       enabled: true,
     })
 
@@ -212,6 +215,9 @@ describe('OpenCode Kioku 插件', () => {
         directory: dir,
         env: { ...env, KIOKU_LANG: item.lang },
       })
+      const cfg = {}
+      await plugin.config(cfg)
+      expect(cfg.mcp.kioku.headers['Accept-Language']).toBe(item.lang)
       const sys = { system: ['base'] }
       await plugin['experimental.chat.system.transform']({ sessionID: 's-lang' }, sys)
       expect(events[0].acceptLanguage).toBe(item.lang)

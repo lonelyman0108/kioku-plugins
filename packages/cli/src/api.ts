@@ -325,8 +325,8 @@ export async function whoami(
     record.pendingDreamCount >= 0
       ? record.pendingDreamCount
       : undefined
-  const responseLocale =
-    typeof record.locale === 'string' && record.locale ? record.locale : undefined
+  const cleanLocale = typeof record.locale === 'string' ? plain(record.locale).trim() : ''
+  const responseLocale = cleanLocale || undefined
   return {
     accountName: record.accountName,
     key: {

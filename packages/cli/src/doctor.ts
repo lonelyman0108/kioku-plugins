@@ -16,7 +16,7 @@ import {
   serverUrlProblem,
   shownUrl,
 } from './core.ts'
-import { getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
+import { formatLocaleTag, getLocale, resolveCliLocale, tFor, type Locale } from './i18n/index.ts'
 import { detectLegacyPlugin } from './legacy.ts'
 import {
   detectPlatformPresence,
@@ -82,6 +82,7 @@ interface DoctorTargetReport {
   name: string | null
   url?: string
   serverBuild?: ServerBuildSummary
+  serverLocale?: string
   profileFile?: string
   accountName?: string
   key?: WhoamiResponse['key']
@@ -245,6 +246,13 @@ async function inspectOne(
         const build = formatServerBuild(probe.version, probe.commit)
         const date = formatBuiltDate(probe.builtAt)
         note(tr('common.doctor.serverBuild', { build: date ? `${build} · ${date}` : build }))
+      }
+    }
+    if (who.locale) {
+      const sanitizedLocale = plain(who.locale).trim()
+      if (sanitizedLocale) {
+        report.serverLocale = sanitizedLocale
+        note(tr('common.doctor.serverLocale', { locale: formatLocaleTag(sanitizedLocale, locale) }))
       }
     }
     note(tr('common.doctor.account', { account: plain(accountName) }))

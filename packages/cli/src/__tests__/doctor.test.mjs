@@ -333,4 +333,36 @@ describe('kioku doctor', () => {
     expect(result.text).toContain('检测到环境变量 KIOKU_URL，Kioku 使用 KIOKU_SERVER_URL')
     expect(result.text).not.toContain('在 Claude Code 里启用 kioku 插件')
   })
+
+  it('whoami 返回服务端默认语言时展示清洗后的语言信息并写入 JSON 报告', async () => {
+    settings({ enabledPlugins: { 'kioku@kioku': true }, autoMemoryEnabled: false })
+    reply = () => ({ status: 200, body: { ...WHO, locale: 'zh-CN' } })
+
+    const zhRes = await run(['claude-code'])
+    expect(zhRes.code).toBe(0)
+    expect(zhRes.lines).toContain('  服务端语言：简体中文（zh-CN）')
+
+    const jsonRes = await run(['claude-code', '--json'])
+    const parsed = JSON.parse(jsonRes.text)
+    expect(parsed.targets[0].serverLocale).toBe('zh-CN')
+
+    env = { ...env, KIOKU_LANG: 'en' }
+    reply = () => ({ status: 200, body: { ...WHO, locale: 'en' } })
+    const enRes = await run(['claude-code'])
+    expect(enRes.code).toBe(0)
+    expect(enRes.lines).toContain('  Server language: English (en)')
+
+    env = { ...env, KIOKU_LANG: 'zh-TW' }
+    reply = () => ({ status: 200, body: { ...WHO, locale: 'zh-TW' } })
+    const twRes = await run(['claude-code'])
+    expect(twRes.code).toBe(0)
+    expect(twRes.lines).toContain('  服務端語言：繁體中文（zh-TW）')
+
+    env = { ...env, KIOKU_LANG: 'en' }
+    reply = () => ({ status: 200, body: { ...WHO, locale: 'ja-JP\n\x1b[31mfake' } })
+    const dirtyRes = await run(['claude-code'])
+    expect(dirtyRes.code).toBe(0)
+    expect(dirtyRes.lines).toContain('  Server language: ja-JP [31mfake')
+    expect(dirtyRes.text).not.toContain('\x1b')
+  })
 })

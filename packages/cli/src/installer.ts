@@ -1601,7 +1601,9 @@ export async function verifyConnectionHandshake(
     try {
       tools = await fetchMcpTools(config, undefined, locale)
       if ((id === 'openclaw' || id === 'omp') && tools.length) {
-        await writeToolCache(id, { url: config.url, key: config.key, tools }, env).catch(() => {})
+        await writeToolCache(id, { url: config.url, key: config.key, locale, tools }, env).catch(
+          () => {},
+        )
       }
     } catch {
       // MCP 握手失败不阻断身份验证展示

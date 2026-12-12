@@ -374,11 +374,7 @@ function validateTopicTag(raw: string, locale: Locale): string {
   const tr = tFor(locale)
   const clean = raw.trim().toLowerCase()
   if (!clean) throw new UsageError(tr('commands.memory.missingTopic'))
-  if (
-    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]/u.test(clean) ||
-    clean.length > 64 ||
-    clean.includes('{{cred:')
-  ) {
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]/u.test(clean) || clean.length > 64) {
     throw new UsageError(tr('commands.memory.invalidTopic', { value: raw.trim() }))
   }
   return clean
@@ -403,7 +399,7 @@ function validateSceneTag(raw: string, flagName: string, locale: Locale): string
   const tr = tFor(locale)
   const clean = raw.trim().toLowerCase()
   if (!clean) throw new UsageError(tr('commands.memory.missingSceneTag', { flag: flagName }))
-  if (!SCENE_SLUG_RE.test(clean) || clean.includes('{{cred:')) {
+  if (!SCENE_SLUG_RE.test(clean)) {
     throw new UsageError(
       tr('commands.memory.invalidSceneTag', { flag: flagName, value: raw.trim() }),
     )
@@ -475,7 +471,7 @@ function parseChangeSummaryValue(raw: string, locale: Locale): string {
       tr('commands.memory.edit.changeSummaryTooLong', { max: CHANGE_SUMMARY_MAX }),
     )
   }
-  if (CONTROL_CHAR_RE.test(clean) || clean.includes('{{cred:')) {
+  if (CONTROL_CHAR_RE.test(clean)) {
     throw new UsageError(tr('commands.memory.edit.invalidChangeSummary'))
   }
   return clean

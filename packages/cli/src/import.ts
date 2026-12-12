@@ -176,7 +176,12 @@ async function compare(
   locale: Locale,
 ): Promise<ComparedEntry> {
   let effectiveTitle = item.title
-  let res = await callMemoryTool<EntryDetailData>(config, 'kioku_get', { id: effectiveTitle })
+  let res = await callMemoryTool<EntryDetailData>(
+    config,
+    'kioku_get',
+    { id: effectiveTitle },
+    locale,
+  )
 
   const proj = item.projects?.[0]
   if (
@@ -188,18 +193,33 @@ async function compare(
     const projTitle = titleWithSuffix(effectiveTitle, `（${proj}）`)
     if (projTitle !== effectiveTitle) {
       effectiveTitle = projTitle
-      res = await callMemoryTool<EntryDetailData>(config, 'kioku_get', { id: effectiveTitle })
+      res = await callMemoryTool<EntryDetailData>(
+        config,
+        'kioku_get',
+        { id: effectiveTitle },
+        locale,
+      )
     }
   } else if (res.isError && res.errorStatus === 409) {
     const disambiguated = titleWithSuffix(effectiveTitle, `（${sourceHash6(item.source)}）`)
     if (disambiguated !== effectiveTitle) {
       effectiveTitle = disambiguated
-      res = await callMemoryTool<EntryDetailData>(config, 'kioku_get', { id: effectiveTitle })
+      res = await callMemoryTool<EntryDetailData>(
+        config,
+        'kioku_get',
+        { id: effectiveTitle },
+        locale,
+      )
     }
   } else if (isNotFound(res) && item.baseTitle && item.baseTitle !== effectiveTitle) {
-    const baseRes = await callMemoryTool<EntryDetailData>(config, 'kioku_get', {
-      id: item.baseTitle,
-    })
+    const baseRes = await callMemoryTool<EntryDetailData>(
+      config,
+      'kioku_get',
+      {
+        id: item.baseTitle,
+      },
+      locale,
+    )
     if (!baseRes.isError && hasSameProjects(baseRes.structured, item)) {
       effectiveTitle = item.baseTitle
       res = baseRes
@@ -212,9 +232,14 @@ async function compare(
   ) {
     const suffixedTitle = titleWithSuffix(effectiveTitle, `（${proj}）`)
     if (suffixedTitle !== effectiveTitle) {
-      const suffixedRes = await callMemoryTool<EntryDetailData>(config, 'kioku_get', {
-        id: suffixedTitle,
-      })
+      const suffixedRes = await callMemoryTool<EntryDetailData>(
+        config,
+        'kioku_get',
+        {
+          id: suffixedTitle,
+        },
+        locale,
+      )
       if (!suffixedRes.isError && hasSameProjects(suffixedRes.structured, item)) {
         effectiveTitle = suffixedTitle
         res = suffixedRes
@@ -261,20 +286,30 @@ async function write(
 
   let res =
     item.state === 'differs'
-      ? await callMemoryTool<EntryDetailData>(config, 'kioku_update', {
-          id: item.shortId ?? item.title,
-          ...commonArgs,
-          ...(Number.isInteger(item.version) ? { expected_version: item.version } : {}),
-        })
-      : await callMemoryTool<EntryDetailData>(config, 'kioku_create', commonArgs)
+      ? await callMemoryTool<EntryDetailData>(
+          config,
+          'kioku_update',
+          {
+            id: item.shortId ?? item.title,
+            ...commonArgs,
+            ...(Number.isInteger(item.version) ? { expected_version: item.version } : {}),
+          },
+          locale,
+        )
+      : await callMemoryTool<EntryDetailData>(config, 'kioku_create', commonArgs, locale)
 
   if (item.state === 'new' && res.isError && res.errorStatus === 409 && !item.projects?.length) {
     const disambiguated = titleWithSuffix(item.title, `（${sourceHash6(item.source)}）`)
     if (disambiguated !== item.title) {
-      res = await callMemoryTool<EntryDetailData>(config, 'kioku_create', {
-        ...commonArgs,
-        title: disambiguated,
-      })
+      res = await callMemoryTool<EntryDetailData>(
+        config,
+        'kioku_create',
+        {
+          ...commonArgs,
+          title: disambiguated,
+        },
+        locale,
+      )
     }
   }
   if (!res.isError) return { ok: true }
