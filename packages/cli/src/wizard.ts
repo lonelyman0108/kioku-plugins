@@ -411,7 +411,7 @@ async function migrate(ctx: WizardContext, id: string): Promise<void> {
     ctx.pending.set(id, { pending: 0 })
     return
   }
-  ctx.pending.set(id, pendingOf(plan))
+  ctx.pending.set(id, pendingOf(plan, ctx.locale))
   if (!plan.todo.length) {
     ui.log.info(tr('tui.wizard.importNothing'))
     return
@@ -421,7 +421,7 @@ async function migrate(ctx: WizardContext, id: string): Promise<void> {
   })
   if (cancelled(ui, ok) || !ok) return
   ctx.pending.delete(id)
-  await deps.writeImport(config, plan, { out })
+  await deps.writeImport(config, plan, { out, env, locale: ctx.locale })
 }
 
 async function cleanConflictsAction(ctx: WizardContext, state: PanelState): Promise<void> {

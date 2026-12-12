@@ -22,7 +22,7 @@ import { zcodeHome } from './zcode.ts'
 export const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i
 
 const SEMVER_RE =
-  /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
+  /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/i
 const NUMERIC_ID_RE = /^\d+$/
 const MANAGED_MARKER = '.kioku-managed.json'
 const MANAGED_BY = '@kioku-memory/cli'
@@ -180,7 +180,9 @@ export function isDevCliRuntime(argv1: string | undefined = process.argv[1]): bo
   return false
 }
 
-// 格式化服务端构建版本：semver 补 v，edge 原样；非紧凑模式（以及 edge 紧凑模式）附 7 位短 commit 且不重复拼接
+// 格式化服务端构建版本：semver 补 v，edge/dev 规范小写，裸提交或带 -dirty 的提交缩为 7 位；非紧凑模式（以及 edge 紧凑模式）附 7 位短 commit 且不重复拼接
+const DIRTY_SHA_RE = /^([0-9a-f]{7,40})-dirty$/i
+
 export function formatServerBuild(
   version: string,
   commit?: string | null,
@@ -190,13 +192,17 @@ export function formatServerBuild(
   if (!raw) return ''
   const trimmedCommit = typeof commit === 'string' ? plain(commit).trim() : ''
   const short = COMMIT_SHA_RE.test(trimmedCommit) ? trimmedCommit.slice(0, 7).toLowerCase() : null
+  const lower = raw.toLowerCase()
+  const dirtySha = DIRTY_SHA_RE.exec(raw)
   const label = SEMVER_RE.test(raw)
     ? `v${raw.replace(/^v/i, '')}`
-    : raw.toLowerCase() === 'edge'
-      ? 'edge'
-      : COMMIT_SHA_RE.test(raw)
-        ? raw.slice(0, 7).toLowerCase()
-        : raw
+    : lower === 'edge' || lower === 'dev'
+      ? lower
+      : dirtySha
+        ? `${dirtySha[1].slice(0, 7).toLowerCase()}-dirty`
+        : COMMIT_SHA_RE.test(raw)
+          ? raw.slice(0, 7).toLowerCase()
+          : raw
   if (!short || label.toLowerCase().includes(short)) return label
   if (compact && label !== 'edge') return label
   return `${label} (${short})`

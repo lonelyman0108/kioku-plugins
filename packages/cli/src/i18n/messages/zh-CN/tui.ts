@@ -341,6 +341,7 @@ export const tuiMessages = {
   'tui.detail.checkUpdateHint': '按 U 立即检查',
   'tui.detail.serviceSection': '服务与权限',
   'tui.detail.labelServerBuild': '服务端构建',
+  'tui.detail.labelServerLocale': '服务端语言',
   'tui.detail.labelStatus': '接入状态',
   'tui.detail.labelKey': '访问密钥',
   'tui.detail.labelAccount': '所属账号',

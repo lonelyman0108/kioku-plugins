@@ -71,7 +71,7 @@ export const WRITE_TOOLS = new Set([
   'kioku_reveal_credential',
 ])
 
-// 进程内按 url + keyHash 共享的工具清单状态，避免并发生成的多个子代理重复请求 tools/list
+// 进程内按 url + keyHash + locale 共享的工具清单状态，避免并发生成的多个子代理重复请求 tools/list
 const defaultSharedTools = new Map()
 
 function canonicalModuleUrl(url) {
@@ -282,12 +282,12 @@ export function createKioku(
     return projects.get(cwd)
   }
 
-  function sharedKeyOf(target) {
-    return `${target.url}\0${keyHashOf(target.key)}`
+  function sharedKeyOf(target, targetLocale = locale) {
+    return `${target.url}\0${keyHashOf(target.key)}\0${targetLocale}`
   }
 
-  function getOrCreateSharedEntry(target) {
-    const key = sharedKeyOf(target)
+  function getOrCreateSharedEntry(target, targetLocale = locale) {
+    const key = sharedKeyOf(target, targetLocale)
     let entry = sharedTools.get(key)
     if (!entry) {
       entry = { tools: [], refreshedAt: 0, refreshing: null, nextRetryAt: 0 }
@@ -296,8 +296,8 @@ export function createKioku(
     return entry
   }
 
-  function seedToolsFromCache(target) {
-    const entry = getOrCreateSharedEntry(target)
+  function seedToolsFromCache(target, targetLocale = locale) {
+    const entry = getOrCreateSharedEntry(target, targetLocale)
     if (!entry.tools.length) {
       const keyHash = keyHashOf(target.key)
       const cached = readToolCacheSync(PLATFORM, env)
@@ -422,8 +422,9 @@ export function createKioku(
     if (entry.tools.length > 0) registerToolList(entry.tools)
   }
 
-  // 重新读取 profile；如果地址或密钥变了，重置失败状态并清理旧工具状态
+  // 重新读取 profile；每次进入先同步当前语言偏好，地址或密钥变了则重置失败状态并清理旧工具状态
   async function ensureProfile({ force = false } = {}) {
+    locale = detectLocale(env)
     if (!force && profile && !problem) return
     if (profileLoading) return profileLoading
     profileLoading = (async () => {
@@ -467,16 +468,19 @@ export function createKioku(
     return profileLoading
   }
 
-  // 异步刷新工具清单：同一 url + keyHash 在进程内复用同一进行中请求，完成后更新缓存与激活工具集
+  // 异步刷新工具清单：同一 url + keyHash + locale 在进程内复用同一进行中请求，完成后更新缓存与激活工具集
   function scheduleToolRefresh(ctx) {
     if (!profile || problem) return
     const target = profile
-    const entry = getOrCreateSharedEntry(target)
+    const targetLocale = locale
+    const entry = getOrCreateSharedEntry(target, targetLocale)
     const fresh = entry.refreshedAt > 0 && now() - entry.refreshedAt < TOOLS_TTL
     const inBackoff = entry.nextRetryAt > 0 && now() < entry.nextRetryAt
 
     const syncAfter = async () => {
-      if (profile?.url !== target.url || profile?.key !== target.key) return
+      if (profile?.url !== target.url || profile?.key !== target.key || locale !== targetLocale) {
+        return
+      }
       registerToolList(entry.tools, { subagent: isSubAgent(ctx) })
       await pruneActiveTools(ctx)
     }
@@ -491,26 +495,37 @@ export function createKioku(
     }
 
     const keyHash = keyHashOf(target.key)
-    const request = listTools(target, undefined, locale)
+    const request = listTools(target, undefined, targetLocale)
       .then(async (list) => {
         if (!list.length) {
-          throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, locale))
+          throw new KiokuFailure(tCore('core.http.invalidResponse', undefined, targetLocale))
         }
         entry.tools = list
         entry.refreshedAt = now()
         entry.nextRetryAt = 0
-        await writeToolCache(
-          PLATFORM,
-          { url: target.url, keyHash, tools: list, at: entry.refreshedAt },
-          env,
-        )
+        if (profile?.url === target.url && profile?.key === target.key && locale === targetLocale) {
+          await writeToolCache(
+            PLATFORM,
+            { url: target.url, keyHash, locale: targetLocale, tools: list, at: entry.refreshedAt },
+            env,
+          )
+        }
       })
       .catch((err) => {
         entry.nextRetryAt = now() + BACKOFF
-        if (isMainAgent(ctx)) {
+        if (
+          isMainAgent(ctx) &&
+          profile?.url === target.url &&
+          profile?.key === target.key &&
+          locale === targetLocale
+        ) {
           tell(
             ctx,
-            tCore('plugin.tools.listFailed', { reason: failureText(err, locale) }, locale),
+            tCore(
+              'plugin.tools.listFailed',
+              { reason: failureText(err, targetLocale) },
+              targetLocale,
+            ),
             'info',
           )
         }

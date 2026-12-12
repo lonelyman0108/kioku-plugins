@@ -85,16 +85,17 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku` (no arguments) | Interactive full-screen console: inspect clients, batch connect, run diagnostics, switch language (`L`), and import local memories |
 | `kioku status [--json]` | Read-only overview of Kioku server health and local client connections |
 | `kioku connect [platforms...]` | One-stop onboarding: browser authorization, disable built-in memory, install plugin, and verify MCP handshake |
-| `kioku disconnect <platform>` | Disconnect a client, restore built-in memory, and safely remove managed plugin files |
+| `kioku disconnect <platform>` | Disconnect a client's Kioku config and restore built-in memory (keeps plugin by default; pass `--purge` to also uninstall) |
+| `kioku uninstall <platform>` | Uninstall plugins and remove Kioku configs for one or more clients (`--all` / `--dry-run`) |
 | `kioku upgrade [platforms...]` | Upgrade installed plugins and refresh local MCP tool-list caches |
 | `kioku migrate [platforms...]` | Detect and migrate legacy plugin marketplaces, outdated plugins, stale tool caches, and invalid access keys |
 | `kioku doctor [platform] [--all] [--json]` | Diagnose server URL, access key permissions, client configs, and conflicting tools |
 | `kioku boot` | Preview startup boot context (pinned memories and recent session summaries for the active scope) |
 | `kioku search <query>` | Search memories with hybrid recall (expand details interactively or output `--json`) |
-| `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, including scene tags, links, and credential references |
+| `kioku get <id-or-title>` | Read a single memory by short ID (`m-xxxxxx`) or exact title, including scene tags and wiki links |
 | `kioku ls [group-by]` | Browse visible memories grouped by `topic`, `project`, `env`, `realm`, `runtime`, or `kind` |
 | `kioku add [title]` | Create a memory (`--env`, `--realm`, `--project`, `--runtime`, `--topic`, `--pinned`, `--disclosure`, `--valid-to`, and stdin pipe) |
-| `kioku edit <id-or-title>` | Update a memory's title, body, scene tags, pinned state, or expiration |
+| `kioku edit <id-or-title>` | Update a memory's title, body, scene tags, boot mode, or expiration |
 | `kioku delete <id-or-title>` | Soft-delete a memory to the trash (alias: `kioku rm`) |
 | `kioku cred ls` | List visible managed credentials, field schemas, and allowed realms (metadata only, no secret values) |
 | `kioku cred set <slug>` | Create or partially update an encrypted managed credential (common presets, multi-field, stdin pipe, or interactive prompts) |
@@ -112,7 +113,7 @@ Full CLI reference: [packages/cli/README.md](packages/cli/README.md). Plugin bun
 
 ## Language & Internationalization
 
-The `kioku` CLI, interactive TUI, and all client plugins (Node.js and Python Hermes) support **English (`en`)**, **Simplified Chinese (`zh-CN`)**, and **Traditional Chinese (`zh-TW`)**, and forward `Accept-Language` to the Kioku server so server-side responses match the active language.
+The `kioku` CLI, interactive TUI, and all client plugins (Node.js and Python Hermes) support **English (`en`)**, **Simplified Chinese (`zh-CN`)**, and **Traditional Chinese (`zh-TW`)**, and forward `Accept-Language` to the Kioku server so server-side messages and tool descriptions match the active display language. The default language used when writing memories and credentials follows the Kioku server's configured instance locale (visible in `kioku doctor` and the interactive console).
 
 ```bash
 kioku lang en                 # Persist English in ~/.config/kioku/config.json
@@ -154,7 +155,7 @@ No. Instruction files such as `AGENTS.md` and `CLAUDE.md` are never imported or 
 Their tool calls forward to Kioku's `/v1/mcp` endpoint with the access key's full scope and without per-chat session isolation. Restricting activation to local entry points prevents external chat or gateway senders from accessing personal memories or invoking Kioku tools.
 
 **How does `kioku run` keep credential secrets out of the AI agent's context?**
-Agents discover credential slugs, URLs, usernames, and field metadata via `kioku_list_credentials` and save credentials via `kioku_save_credential` (direct plaintext reads via `kioku_reveal_credential` remain disabled unless explicitly enabled on an access key). When executing `kioku run -e VAR=<slug>[#<field>] [--platform <platform>] -- <cmd>`, `kioku` authenticates from environment variables or falls back automatically to locally configured client profiles (OpenCode and Claude Code plugins also inject shell environments automatically), resolves values atomically via `POST /v1/credentials/resolve` into child environment variables, strips `KIOKU_API_KEY` and `KIOKU_API_KEY_FILE`, and redacts resolved values from stdout and stderr.
+Agents discover credential slugs, URLs, usernames, and field metadata via `kioku_list_credentials` and save credentials via `kioku_save_credential` (plaintext reads via `kioku_reveal_credential` remain disabled unless explicitly enabled on an access key). When executing `kioku run -e VAR=<slug>[#<field>] [--platform <platform>] -- <cmd>`, `kioku` authenticates from environment variables or falls back automatically to locally configured client profiles (OpenCode and Claude Code plugins also inject shell environments automatically), resolves values atomically via `POST /v1/credentials/resolve` into child environment variables, strips `KIOKU_API_KEY` and `KIOKU_API_KEY_FILE`, and redacts resolved values from stdout and stderr.
 
 ## Development
 

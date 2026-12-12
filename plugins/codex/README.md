@@ -41,7 +41,7 @@ Re-run Step 1 whenever rotating the access key or changing the server URL.
 
 - Codex's `Stop` hook supplies only the assistant's final reply and omits the user prompt. The plugin caches each prompt on `UserPromptSubmit` inside its data directory (mode `600`) and consumes/deletes it on `Stop`; stale files from crashed sessions are pruned after 24 hours on session start.
 - Boot context exceeds Codex's default inline injection cap (~2,500 tokens), which otherwise writes context to a file and shows only the head and tail. The plugin raises `additionalContextLimit` in `hooks.json` to 12,000 tokens to accommodate the server's 9,500-character Codex budget.
-- No bundled `kioku run`: Codex does not add plugin binaries to `PATH`. To use managed credentials (`<slug>` or `<slug>#<field>`) in Codex, install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`) and set `KIOKU_SERVER_URL` and `KIOKU_API_KEY`.
+- No bundled `kioku run`: Codex does not add plugin binaries to `PATH`. To use managed credentials (`<slug>` or `<slug>#<field>`) in Codex, install `@kioku-memory/cli` globally (`npm install -g @kioku-memory/cli`); inside Codex sessions `kioku run` automatically resolves `~/.config/kioku/codex.json` (via `CODEX_THREAD_ID`), or you can pass `--platform codex` or set `KIOKU_SERVER_URL` and `KIOKU_API_KEY`.
 - Lifecycle hooks honor `KIOKU_LANG` / `~/.config/kioku/config.json` (`kioku lang`) / system locale (`en`, `zh-CN`, `zh-TW`) and forward `Accept-Language` to the Kioku server.
 
 ## Troubleshooting

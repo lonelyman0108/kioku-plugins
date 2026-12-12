@@ -11,6 +11,7 @@ export const commonMessages = {
   'common.locale.zh-CN': '简体中文',
   'common.locale.zh-TW': '繁體中文',
   'common.locale.en': 'English',
+  'common.localeWithCode': '{name}（{code}）',
   'common.errorPrefix': 'kioku：{message}',
   'common.subcommandErrorPrefix': 'kioku {name}：{message}',
   'common.unknownSubcommand': 'kioku：不认识的子命令 {sub}',
@@ -22,7 +23,7 @@ export const commonMessages = {
 
 日常记忆读写：
   search      召回相关记忆，支持交互展开详情与 --json
-  get         按短 ID 或标题读取单条记忆、关联双链与凭据引用
+  get         按短 ID 或标题读取单条记忆与关联双链
   ls          按主题、项目、环境、场域、客户端或类型分组浏览记忆目录
   add         写入新正式记忆（支持管道输入、编辑器与场景标签）
   edit        修改记忆属性、正文或场景标签
@@ -215,6 +216,7 @@ Claude Code 不带 --server-url 运行时仅停用自动记忆。
   'common.doctor.addressWithFile': '地址 {url}（{file}）',
   'common.doctor.keyValid': '访问密钥可用：{name}（{prefix}），运行时 {family}',
   'common.doctor.serverBuild': '服务端构建：{build}',
+  'common.doctor.serverLocale': '服务端语言：{locale}',
   'common.doctor.account': '账号：{account}',
   'common.doctor.writePermission': '写入权限：{value}',
   'common.doctor.writable': '可写',

@@ -85,16 +85,17 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku`（不帶參數） | 互動式控制台：掃描現況、一鍵接入、診斷檢查、切換語言（`L`）與本機遷移 |
 | `kioku status [--json]` | 唯讀檢視服務端狀態與本機各用戶端接入概況 |
 | `kioku connect [平台…]` | 一站式接入：瀏覽器授權、停用內建記憶、自動安裝外掛與 MCP 交握驗證 |
-| `kioku disconnect <平台>` | 中斷接入、還原內建記憶並安全清理受管安裝的外掛 |
+| `kioku disconnect <平台>` | 中斷接入並還原內建記憶（預設保留外掛，加 `--purge` 一併解除安裝） |
+| `kioku uninstall <平台>` | 完整解除安裝一個或多個用戶端的外掛與 Kioku 設定（支援 `--all` / `--dry-run`） |
 | `kioku upgrade [平台…]` | 更新已安裝外掛並重新整理本機 MCP 工具清單快取 |
 | `kioku migrate [平台…]` | 識別並遷移舊外掛市集來源、過舊外掛、舊工具清單快取與失效存取金鑰 |
 | `kioku doctor [平台] [--all] [--json]` | 診斷服務位址、存取金鑰權限與各用戶端設定 |
 | `kioku boot` | 預覽啟動載入內容（目前場景對應的常駐記憶與近期會話摘要） |
 | `kioku search <查詢>` | 日常記憶檢索（混合檢索召回候選，互動終端機可展開詳情） |
-| `kioku get <短ID或標題>` | 依短 ID（`m-xxxxxx`）或精確標題讀取單筆記憶正文、場景標籤、雙鏈與憑證引用狀態 |
+| `kioku get <短ID或標題>` | 依短 ID（`m-xxxxxx`）或精確標題讀取單筆記憶正文、場景標籤與雙鏈 |
 | `kioku ls [分組維度]` | 依主題（`topic`）、專案（`project`）、環境（`env`）、場域（`realm`）、用戶端（`runtime`）或類型（`kind`）分組瀏覽可見記憶 |
 | `kioku add [標題]` | 寫入新記憶（支援 `--env`、`--realm`、`--project`、`--runtime`、`--topic`、`--pinned`、`--disclosure`、`--valid-to` 與管線輸入） |
-| `kioku edit <短ID或標題>` | 互動或流式修改既有記憶的標題、正文、場景標籤、常駐狀態或有效期限 |
+| `kioku edit <短ID或標題>` | 互動或流式修改既有記憶的標題、正文、場景標籤、啟動載入模式或有效期限 |
 | `kioku delete <短ID或標題>` | 軟刪除既有記憶至回收筒（別名 `kioku rm`） |
 | `kioku cred ls` | 列出可見的託管憑證目錄、欄位結構與允許場域（僅中繼資料，不含明文值） |
 | `kioku cred set <識別碼>` | 建立或局部更新託管加密憑證（支援常用欄位預設、多欄位、標準輸入與互動引導） |
@@ -112,7 +113,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 
 ## 多語言支援
 
-`kioku` 命令列、全螢幕互動控制台與全部用戶端外掛（Node.js 與 Python Hermes）均支援 **English（`en`）**、**简体中文（`zh-CN`）** 與 **繁體中文（`zh-TW`）**，並自動於請求 Kioku 服務端時夾帶 `Accept-Language` 標頭，使服務端回應與本機語言保持一致。
+`kioku` 命令列、全螢幕互動控制台與全部用戶端外掛（Node.js 與 Python Hermes）均支援 **English（`en`）**、**简体中文（`zh-CN`）** 與 **繁體中文（`zh-TW`）**，並自動於請求 Kioku 服務端時夾帶 `Accept-Language` 標頭，使服務端提示與工具描述和本機顯示語言保持一致；記憶與憑證寫入時的預設語言以 Kioku 服務端執行個體語言為準（可於 `kioku doctor` 與互動控制台檢視）。
 
 ```bash
 kioku lang zh-TW              # 設為繁體中文並寫入 ~/.config/kioku/config.json

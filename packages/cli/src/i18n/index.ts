@@ -13,6 +13,7 @@ import {
   interpolate as coreInterpolate,
   localeConfigFile as coreLocaleConfigFile,
   normalizeLocale as coreNormalizeLocale,
+  plain,
   readLocalePreferenceSync as coreReadLocalePreferenceSync,
   setLocale as coreSetLocale,
   writeLocalePreference as coreWriteLocalePreference,
@@ -130,4 +131,16 @@ export function t(key: CliMessageKey, params?: MessageParams, locale?: Locale): 
 
 export function tFor(locale: Locale): (key: CliMessageKey, params?: MessageParams) => string {
   return (key, params) => translate(key, params, locale)
+}
+
+export function formatLocaleTag(raw: string, uiLocale: Locale = getLocale()): string {
+  const clean = plain(raw).trim()
+  if (!clean) return ''
+  const norm = normalizeLocale(clean)
+  if (!norm) return clean
+  return translate(
+    'common.localeWithCode',
+    { name: LOCALE_NATIVE_NAMES[norm], code: norm },
+    uiLocale,
+  )
 }

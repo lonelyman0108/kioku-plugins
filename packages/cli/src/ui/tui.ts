@@ -27,6 +27,7 @@ import { rememberServerUrl } from '../identity.ts'
 import {
   LOCALE_NATIVE_NAMES,
   detectLocale,
+  formatLocaleTag,
   getLocale,
   readLocalePreferenceSync,
   resolveCliLocale,
@@ -1097,6 +1098,14 @@ function buildDetailBody(
         locale,
       ),
     )
+  }
+  if (row.connection === 'ok' && row.who?.locale) {
+    const serverLocaleText = formatLocaleTag(row.who.locale, locale)
+    if (serverLocaleText) {
+      out.push(
+        ...kvLines(tr('tui.detail.labelServerLocale'), serverLocaleText, width, theme, locale),
+      )
+    }
   }
   if (row.checking) {
     out.push(
@@ -3646,9 +3655,11 @@ export async function runTui({
         try {
           const tools = await deps.fetchMcpTools(cfg, undefined, activeLocale)
           if (Array.isArray(tools) && tools.length && (row.id === 'openclaw' || row.id === 'omp')) {
-            await writeToolCache(row.id, { url: cfg.url, key: cfg.key, tools }, activeEnv).catch(
-              () => {},
-            )
+            await writeToolCache(
+              row.id,
+              { url: cfg.url, key: cfg.key, locale: activeLocale, tools },
+              activeEnv,
+            ).catch(() => {})
             lines.push(`✓ ${tr()('commands.common.mcpToolsRefreshed', { count: tools.length })}`)
           }
         } catch {
@@ -4313,7 +4324,7 @@ export async function runTui({
       await refreshAll()
       return
     }
-    state.pendingById[row.id] = pendingOf(plan)
+    state.pendingById[row.id] = pendingOf(plan, activeLocale)
     const planLines = planBuf.text().split('\n').filter(Boolean)
     state.resultsById[row.id] = { title: tr()('tui.import.planTitle'), lines: planLines }
 
@@ -4334,7 +4345,11 @@ export async function runTui({
     state.busyLabel = tr()('tui.import.writingBusy', { count: plan.todo.length })
     paint()
     const writeBuf = bufferOut()
-    const code = await deps.writeImport(config, plan, { out: writeBuf })
+    const code = await deps.writeImport(config, plan, {
+      out: writeBuf,
+      env: activeEnv,
+      locale: activeLocale,
+    })
     delete state.pendingById[row.id]
     state.resultsById[row.id] = {
       title: tr()('tui.import.resultTitle'),

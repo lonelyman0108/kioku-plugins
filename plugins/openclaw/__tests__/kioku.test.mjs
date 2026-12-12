@@ -410,6 +410,7 @@ describe('OpenClaw 插件：工具', () => {
     expect(JSON.parse(readFileSync(cacheFile(), 'utf8'))).toEqual({
       url: base,
       keyHash: expect.stringMatching(/^[a-f0-9]{12}$/),
+      locale: 'zh-CN',
       at: clock,
       tools: TOOLS,
     })
@@ -439,12 +440,13 @@ describe('OpenClaw 插件：工具', () => {
     expect(second.api.registered.factory({ sessionKey: 'agent:main:main' })).toBeNull()
   })
 
-  it('本机那份清单还新时不重新取，过了时限到下一轮输入时才取', async () => {
+  it('本机那份清单还新且语言一致时不重新取，语言变更或过了时限时触发刷新', async () => {
     writeFileSync(
       cacheFile(),
       JSON.stringify({
         url: base,
         keyHash: keyHashOf(KEY),
+        locale: 'zh-CN',
         at: clock - 60_000,
         tools: TOOLS.slice(0, 1),
       }),
@@ -458,6 +460,27 @@ describe('OpenClaw 插件：工具', () => {
     await settled(kioku)
     expect(requests.map((r) => r.body.method ?? r.body.event)).toContain('tools/list')
     expect(api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(2)
+
+    // 语言从 zh-CN 切到 en 时：缓存未过 TTL 但语言不匹配，仍同步可用并在后台按新语言刷新缓存
+    requests = []
+    writeFileSync(
+      cacheFile(),
+      JSON.stringify({
+        url: base,
+        keyHash: keyHashOf(KEY),
+        locale: 'zh-CN',
+        at: clock - 1_000,
+        tools: TOOLS.slice(0, 1),
+      }),
+    )
+    env = { ...env, KIOKU_LANG: 'en' }
+    const switched = start()
+    expect(switched.api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(1)
+    await settled(switched.kioku)
+    expect(requests.map((r) => r.body.method)).toEqual(['tools/list'])
+    expect(requests[0].headers['accept-language']).toBe('en')
+    expect(JSON.parse(readFileSync(cacheFile(), 'utf8')).locale).toBe('en')
+    expect(switched.api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(2)
   })
 
   it('调用转给 Kioku 的 MCP 端点，结果的文字原样给模型；失败时给原因，不带访问密钥', async () => {

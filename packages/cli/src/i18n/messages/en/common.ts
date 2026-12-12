@@ -13,6 +13,7 @@ export const commonMessages = {
   'common.locale.zh-CN': '简体中文',
   'common.locale.zh-TW': '繁體中文',
   'common.locale.en': 'English',
+  'common.localeWithCode': '{name} ({code})',
   'common.errorPrefix': 'kioku: {message}',
   'common.subcommandErrorPrefix': 'kioku {name}: {message}',
   'common.unknownSubcommand': 'kioku: unknown subcommand {sub}',
@@ -24,7 +25,7 @@ export const commonMessages = {
 
 Memory commands:
   search      Recall relevant memories with interactive detail view and --json
-  get         Read a memory by short ID or title, with links and credential refs
+  get         Read a memory by short ID or title, with links
   ls          Browse memories grouped by topic, project, env, realm, runtime, or kind
   add         Create a memory (supports stdin pipe, editor, and scene tags)
   edit        Update memory metadata, content, or scene tags
@@ -224,6 +225,7 @@ Items with issues start with ✗ and cause exit code 1.
   'common.doctor.addressWithFile': 'Server URL {url} ({file})',
   'common.doctor.keyValid': 'Access key valid: {name} ({prefix}), runtime {family}',
   'common.doctor.serverBuild': 'Server build: {build}',
+  'common.doctor.serverLocale': 'Server language: {locale}',
   'common.doctor.account': 'Account: {account}',
   'common.doctor.writePermission': 'Write access: {value}',
   'common.doctor.writable': 'Read/write',

@@ -243,5 +243,34 @@ describe('本机留的工具清单', () => {
       at: 789,
       tools,
     })
+
+    expect(
+      await writeToolCache(
+        'openclaw',
+        { url: base, keyHash: hashB, locale: 'zh_TW', tools, at: 900 },
+        env,
+      ),
+    ).toBe(true)
+    expect(readToolCacheSync('openclaw', env)).toEqual({
+      url: base,
+      keyHash: hashB,
+      locale: 'zh-TW',
+      at: 900,
+      tools,
+    })
+
+    expect(
+      await writeToolCache(
+        'openclaw',
+        { url: base, keyHash: hashB, locale: 'fr-FR', tools, at: 901 },
+        env,
+      ),
+    ).toBe(true)
+    expect(readToolCacheSync('openclaw', env)).toEqual({
+      url: base,
+      keyHash: hashB,
+      at: 901,
+      tools,
+    })
   })
 })

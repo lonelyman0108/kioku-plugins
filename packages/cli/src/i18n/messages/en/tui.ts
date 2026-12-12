@@ -350,6 +350,7 @@ export const tuiMessages = {
   'tui.detail.checkUpdateHint': 'Press U to check',
   'tui.detail.serviceSection': 'Server & Access',
   'tui.detail.labelServerBuild': 'Server build',
+  'tui.detail.labelServerLocale': 'Server lang',
   'tui.detail.labelStatus': 'Status',
   'tui.detail.labelKey': 'Access key',
   'tui.detail.labelAccount': 'Account',

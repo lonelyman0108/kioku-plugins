@@ -389,7 +389,7 @@ export const commandMessages = {
 
   'commands.memory.get.usage': `用法：kioku get <短ID或標題> [--platform <平台>] [--json]
 
-讀取單筆記憶的完整正文、屬性、關聯雙鏈與憑證參照狀態。
+讀取單筆記憶的完整正文、屬性與關聯雙鏈。
 
   <短ID或標題>         例如 m-234567 或記憶標題
   --platform <平台>    指定使用哪個已設定用戶端的身分
@@ -520,7 +520,7 @@ export const commandMessages = {
   'commands.memory.edit.tooManyPatches': '單次最多傳入 {max} 處局部修補',
   'commands.memory.edit.emptyChangeSummary': '--change-summary 不能為空',
   'commands.memory.edit.changeSummaryTooLong': '--change-summary 最多 {max} 個字元',
-  'commands.memory.edit.invalidChangeSummary': '--change-summary 不能包含控制字元或憑證預留位置',
+  'commands.memory.edit.invalidChangeSummary': '--change-summary 不能包含控制字元',
   'commands.memory.edit.stdinRequiresPipe': '--stdin 只能配合管線或重新導向標準輸入使用',
   'commands.memory.edit.cancelled': '已取消更新',
   'commands.memory.edit.noFields':

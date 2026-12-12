@@ -85,16 +85,17 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 | `kioku`（不带参数） | 交互式控制台：扫描现状、一键接入、诊断检查、切换语言（`L`）与本地迁移 |
 | `kioku status [--json]` | 只读查看服务端状态与本机各客户端接入概况 |
 | `kioku connect [平台…]` | 一站式接入：浏览器授权、停用自带记忆、自动装插件与 MCP 握手验证 |
-| `kioku disconnect <平台>` | 断开接入、恢复自带记忆并安全清理托管安装的插件 |
+| `kioku disconnect <平台>` | 断开接入并恢复自带记忆（默认保留插件，加 `--purge` 一并卸载） |
+| `kioku uninstall <平台>` | 完整卸载一个或多个客户端的插件与 Kioku 配置（支持 `--all` / `--dry-run`） |
 | `kioku upgrade [平台…]` | 更新已安装插件并刷新本机 MCP 工具清单缓存 |
 | `kioku migrate [平台…]` | 识别并迁移旧插件市场来源、过旧插件、旧工具清单缓存与失效访问密钥 |
 | `kioku doctor [平台] [--all] [--json]` | 诊断服务地址、访问密钥权限与各客户端配置 |
 | `kioku boot` | 预览启动加载内容（当前场景对应的常驻记忆与近期会话摘要） |
 | `kioku search <查询>` | 日常记忆检索（混合检索召回候选，交互终端可展开详情） |
-| `kioku get <短ID或标题>` | 按短 ID（`m-xxxxxx`）或精确标题读取单条记忆正文、场景标签、双链与凭据引用状态 |
+| `kioku get <短ID或标题>` | 按短 ID（`m-xxxxxx`）或精确标题读取单条记忆正文、场景标签与双链 |
 | `kioku ls [分组维度]` | 按主题（`topic`）、项目（`project`）、环境（`env`）、场域（`realm`）、客户端（`runtime`）或类型（`kind`）分组浏览可见记忆 |
 | `kioku add [标题]` | 写入新记忆（支持 `--env`、`--realm`、`--project`、`--runtime`、`--topic`、`--pinned`、`--disclosure`、`--valid-to` 与管道输入） |
-| `kioku edit <短ID或标题>` | 交互或流式修改现有记忆标题、正文、场景标签、常驻状态或有效期 |
+| `kioku edit <短ID或标题>` | 交互或流式修改现有记忆标题、正文、场景标签、启动加载模式或有效期 |
 | `kioku delete <短ID或标题>` | 软删除现有记忆至回收站（别名 `kioku rm`） |
 | `kioku cred ls` | 列出可见的托管凭据目录、字段结构与允许场域（仅元数据，不含明文值） |
 | `kioku cred set <标识>` | 创建或局部更新托管加密凭据（支持常用字段预设、多字段、标准输入与交互引导） |
@@ -112,7 +113,7 @@ KIOKU_API_KEY_CODEX=... KIOKU_API_KEY_PI=... npx @kioku-memory/cli install --pla
 
 ## 多语言支持
 
-`kioku` 命令行、全屏交互控制台与全部客户端插件（Node.js 与 Python Hermes）均支持 **English（`en`）**、**简体中文（`zh-CN`）** 与 **繁體中文（`zh-TW`）**，并自动向 Kioku 服务端携带 `Accept-Language` 请求头，使服务端返回与本机语言保持一致。
+`kioku` 命令行、全屏交互控制台与全部客户端插件（Node.js 与 Python Hermes）均支持 **English（`en`）**、**简体中文（`zh-CN`）** 与 **繁體中文（`zh-TW`）**，并自动向 Kioku 服务端携带 `Accept-Language` 请求头，使服务端提示与工具描述和本机显示语言保持一致；记忆与凭据写入时的默认语言以 Kioku 服务端实例语言为准（可在 `kioku doctor` 与交互控制台查看）。
 
 ```bash
 kioku lang zh-CN              # 设为简体中文并写入 ~/.config/kioku/config.json

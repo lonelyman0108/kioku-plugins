@@ -343,6 +343,7 @@ export const tuiMessages = {
   'tui.detail.checkUpdateHint': '按 U 立即檢查',
   'tui.detail.serviceSection': '服務與權限',
   'tui.detail.labelServerBuild': '服務端建置',
+  'tui.detail.labelServerLocale': '服務端語言',
   'tui.detail.labelStatus': '接入狀態',
   'tui.detail.labelKey': '存取金鑰',
   'tui.detail.labelAccount': '所屬帳號',

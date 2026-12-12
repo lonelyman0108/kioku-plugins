@@ -335,7 +335,7 @@ function parseRealmList(raw: string, into: string[], locale: Locale): void {
     .filter(Boolean)
   if (!parts.length) throw new UsageError(tr('commands.cred.missingRealm'))
   for (const part of parts) {
-    if (!REALM_RE.test(part) || part.includes('{{cred:')) {
+    if (!REALM_RE.test(part)) {
       throw new UsageError(tr('commands.cred.invalidRealm', { value: plain(part) }))
     }
     if (!into.includes(part)) into.push(part)
@@ -353,7 +353,7 @@ function parseTagList(raw: string, into: string[], locale: Locale): void {
     .filter(Boolean)
   if (!parts.length) throw new UsageError(tr('commands.cred.missingTag'))
   for (const part of parts) {
-    if (!REALM_RE.test(part) || part.includes('{{cred:')) {
+    if (!REALM_RE.test(part)) {
       throw new UsageError(tr('commands.cred.invalidTag', { value: plain(part) }))
     }
     if (!into.includes(part)) into.push(part)
@@ -1356,7 +1356,7 @@ async function runInteractiveCredSetup(
       if (!parts.length) return tr('commands.cred.interactive.realmsEmptyInvalid')
       const unique = new Set<string>()
       for (const part of parts) {
-        if (!REALM_RE.test(part) || part.includes('{{cred:')) {
+        if (!REALM_RE.test(part)) {
           return tr('commands.cred.interactive.realmsInvalid', { value: plain(part) })
         }
         unique.add(part)
