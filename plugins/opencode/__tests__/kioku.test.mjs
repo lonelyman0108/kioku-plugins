@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -283,5 +283,13 @@ describe('OpenCode Kioku 插件', () => {
     expect(
       events.some((e) => e.url === '/v1/credentials/resolve' && e.auth === `Bearer ${KEY}`),
     ).toBe(true)
+  })
+
+  it('package.json 的 files 发布清单包含 bin（避免与全局 kioku 冲突不声明顶层 bin 字段）', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url))
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    expect(pkg.files).toContain('bin')
+    expect(pkg.bin).toBeUndefined()
+    expect(existsSync(fileURLToPath(new URL('../bin/kioku', import.meta.url)))).toBe(true)
   })
 })
