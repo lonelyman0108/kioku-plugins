@@ -2,6 +2,36 @@
 
 ## [未发布]
 
+## [1.3.0] - 2026-12-13
+
+Aligned with Kioku server `v1.4.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.3.0`; all 11 platform plugins and manifests are synced at `1.3.0` on `main`.
+
+### Features
+
+- **Full-Platform Credential Tooling, `kioku run` Fallback & OpenCode Injection**: Updated static tool allowlists (11 tools) and subagent write guards in OpenClaw and Oh My Pi (`omp`) to support `kioku_list_credentials`, `kioku_save_credential`, and `kioku_reveal_credential`. Enhanced `kioku run` with local client profile fallback and explicit `--platform` selection (failing strictly on corrupt explicit profiles or malformed env values instead of silently falling back) across all 10 vendored plugin runtimes, and added automatic `shell.env` injection in the OpenCode plugin (#71).
+- **Split Credential Permissions, Index Columns & Unified Trilingual Copy**: Parsed `canRevealCredentials` from `/v1/whoami` and split TUI detail permissions into separate Memory Permission and Credential Permission lines (`Disabled / Inject only / Inject & read plaintext`, highlighting plaintext-read access in warning color). Standardized trilingual credential-permission terminology across `doctor`, `status`, `setup`, and docs, and added plaintext index columns (`uris`, `username`) to `kioku cred ls` (#72).
+- **Locale Propagation, Locale-Aware Tool Caches & Server Default Locale Display**: Added `Accept-Language` header forwarding for dynamic remote MCP registrations in OpenCode and pi plugins and explicit `locale` propagation in `import`, TUI, and wizard flows. Added locale tracking and background refresh invalidation to OpenClaw and Oh My Pi (`omp`) cached tool manifests (preventing stale in-flight refreshes from overwriting newer locales and clearing OpenClaw `boots` cache on locale switches) across all 10 vendored copies. Surfaced sanitized server default locale (`who.locale`) in `kioku doctor` (including `--json` `serverLocale`) and TUI details, and improved `formatServerBuild` for uppercase `V`/`DEV` and `<sha>-dirty` builds (#73).
+
+### Bug Fixes & Maintenance
+
+- **Removed Deprecated `{{cred:...}}` Checks & Aligned Documentation**: Removed retired `{{cred:...}}` client-side checks, obsolete credential-reference copy across all three locales, and legacy `credentialRefs` from E2E fakes; corrected outdated tool counts, write-tool lists, TUI shortcuts, `kioku disconnect` / `uninstall` / `connect omp`, and `kioku run` fallback documentation across trilingual root READMEs, CLI README, and 8 platform plugin READMEs (#71, #73).
+- **TUI Server-Address Half-State Flicker & E2E Stability**: Fixed the brief "server address not set" flicker while persisting a newly probed URL in TUI (`runServerSetup` / `runLocalSetup`), relaxed TUI interaction test wait thresholds for Windows CI stability, and constrained isolated Hermes E2E installs to `--python >=3.11,<3.14` to avoid Python 3.14+ incompatibilities (#70, #72).
+
+---
+
+与 Kioku 服务端 `v1.4.0`（`api: 3`）同步对齐。`@kioku-memory/cli`、`@kioku-memory/openclaw` 与 `@kioku-memory/plugin-opencode` 一并发布至 `1.3.0`，全部 11 个平台插件清单与源码已随主干同步至 `1.3.0`。
+
+### 新功能
+
+- **全平台凭据存取工具适配、`kioku run` 本地回退链与 OpenCode 注入**：同步更新 OpenClaw 与 Oh My Pi（`omp`）静态工具白名单（11 个工具）及子代理写权限，支持 `kioku_list_credentials`、`kioku_save_credential` 与 `kioku_reveal_credential`；增强 `kioku run` 本地客户端配置回退链与 `--platform` 指定（显式指定平台配置损坏或环境变量格式错误时严格报错，拒绝静默降级）并同步全部 10 处插件内置 `lib/` 副本；为 OpenCode 插件接入 `shell.env` 自动注入（#71）。
+- **TUI 拆分凭据权限行、凭据列表索引列与三语用词统一**：解析 `/v1/whoami` 的 `canRevealCredentials` 字段，将 TUI 详情权限拆分为「记忆权限」与「凭据权限」两行独立展示（禁止 / 仅注入 / 注入与读取明文，开启明文读取时以告警色提示）；统一 `doctor`、`status`、`setup` 与三语词典及文档中的凭据权限用词；`kioku cred ls` 补充明文索引列 `uris` 与 `username`（#72）。
+- **补齐语言透传、工具缓存按语言失效与服务端默认语言展示**：为 OpenCode 与 pi 动态注册远程 MCP 补齐 `Accept-Language` 透传，并在 `import`、TUI 与向导中显式传递 `locale`；为 OpenClaw 与 Oh My Pi（`omp`）工具清单缓存增加 `locale` 维度与语言变更后台刷新（防范在途旧语言刷新覆盖缓存，OpenClaw 同步清理 `boots` 缓存），同步 10 处内置 `lib/mcp.mjs` 副本；在 `kioku doctor`（含 `--json` 的 `serverLocale`）与 TUI 详情面板展示经清洗的服务端默认语言（`who.locale`），并完善 `formatServerBuild` 对大小写 `V`/`DEV` 及 `<sha>-dirty` 的处理（#73）。
+
+### 问题修复与维护
+
+- **清理废弃 `{{cred:...}}` 校验与全量文档纠偏**：移除已废弃的 `{{cred:...}}` 客户端拦截、三语旧「凭据引用」文案与 E2E fake 中的 `credentialRefs` 字段；同步修正三语根 README、CLI README 与 8 份平台插件 README 中的工具数量、写工具列表、TUI 快捷键、`kioku disconnect` / `uninstall` / `connect omp` 与 `kioku run` 本地配置回退说明（#71、#73）。
+- **修复 TUI 保存服务地址半态闪烁与 E2E 稳定性**：修复 TUI 保存新服务地址或切换本机实例写盘期间短暂闪现「尚未设置服务地址」的半态重绘问题；放宽 TUI 交互测试等待上限以消除 Windows CI 并行测试偶发超时抖动；隔离 Hermes E2E 显式约束 `--python >=3.11,<3.14` 避免误选不兼容 Python 3.14+（#70、#72）。
+
 ## [1.2.0] - 2026-12-10
 
 Aligned with Kioku server `v1.3.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.2.0`; all 11 platform plugins and manifests are synced at `1.2.0` on `main`.
