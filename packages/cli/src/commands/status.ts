@@ -185,7 +185,7 @@ function platformSummaryLines(
           ),
         ]
         if (instanceCredsDisabled) {
-          if (row.otherServer) {
+          if (row.otherServer || !state.server?.reachable) {
             styledParts.push(theme.muted(tr('commands.status.credentialsDisabled')))
           }
         } else {

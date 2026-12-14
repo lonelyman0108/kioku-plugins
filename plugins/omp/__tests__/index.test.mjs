@@ -754,6 +754,16 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
       .execute('c-heal-4b', {}, undefined, undefined, h.ctx)
     await h.inst.idle()
     expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(0)
+
+    // 场景 5：运行期切换语言后 tools/list 瞬时失败时，绝不清空既有激活工具集
+    writeFileSync(join(dir, 'kioku', 'config.json'), JSON.stringify({ locale: 'en' }))
+    requests = []
+    mcpReply = (method) =>
+      method === 'tools/list' ? { status: 500, body: {} } : defaultMcp(method, {})
+    await h.emit('session_start')
+    await h.inst.idle()
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+    expect(h.getActiveTools()).toEqual(['read', 'bash', 'kioku_search'])
   })
 })
 

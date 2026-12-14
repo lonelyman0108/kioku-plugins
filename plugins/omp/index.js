@@ -499,7 +499,12 @@ export function createKioku(
     const inBackoff = entry.nextRetryAt > 0 && now() < entry.nextRetryAt
 
     const syncAfter = async () => {
-      if (profile?.url !== target.url || profile?.key !== target.key || locale !== targetLocale) {
+      if (
+        !entry.tools.length ||
+        profile?.url !== target.url ||
+        profile?.key !== target.key ||
+        locale !== targetLocale
+      ) {
         return
       }
       registerToolList(entry.tools, { subagent: isSubAgent(ctx) })
@@ -507,7 +512,12 @@ export function createKioku(
     }
 
     if (entry.refreshing) {
-      detach(entry.refreshing.then(syncAfter, () => {}))
+      detach(
+        entry.refreshing.then(
+          (ok) => (ok ? syncAfter() : undefined),
+          () => {},
+        ),
+      )
       return
     }
     if (fresh || inBackoff) {
@@ -531,6 +541,7 @@ export function createKioku(
             env,
           )
         }
+        return true
       })
       .catch((err) => {
         entry.nextRetryAt = now() + BACKOFF
@@ -550,13 +561,19 @@ export function createKioku(
             'info',
           )
         }
+        return false
       })
       .finally(() => {
         entry.refreshing = null
       })
 
     entry.refreshing = request
-    detach(request.then(syncAfter, () => {}))
+    detach(
+      request.then(
+        (ok) => (ok ? syncAfter() : undefined),
+        () => {},
+      ),
+    )
   }
 
   function confirmBootDelivered(message) {

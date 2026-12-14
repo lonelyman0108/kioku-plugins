@@ -140,6 +140,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   let toolsLocale = cached?.locale ?? null
   // 冷启动阶段先同步使用本机有效缓存（0ms 注册），同时将内存刷新时间置 0 以便后台静默核对服务端最新清单
   let toolsAt = 0
+  let toolsNextRetryAt = 0
   let lastHealAt = 0
   let refreshing = null
   let logger = null
@@ -211,11 +212,13 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
     // 换了地址或访问密钥：之前的失败不算数了，按会话记着的启动加载也是给上一个访问密钥的
     if (before && (before.url !== profile?.url || before.key !== profile?.key)) {
       quietUntil = 0
+      toolsNextRetryAt = 0
       lastHealAt = 0
       boots.clear()
       told.clear()
     } else if (prevLocale !== locale) {
       // 语言变更时清理按会话缓存的启动加载与旧语言去重提示
+      toolsNextRetryAt = 0
       boots.clear()
       told.clear()
     }
@@ -247,7 +250,15 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
 
   // 取一次工具清单，不等它：取到了换掉内存里的并写回本机。取不到时沿用手上的
   function refreshTools() {
-    if (refreshing || !profile || (toolsAt && now() - toolsAt < TOOLS_TTL)) return
+    const ts = now()
+    if (
+      refreshing ||
+      !profile ||
+      (toolsNextRetryAt && ts < toolsNextRetryAt) ||
+      (toolsAt && ts - toolsAt < TOOLS_TTL)
+    ) {
+      return
+    }
     const target = profile
     const targetLocale = locale
     refreshing = listTools(target, undefined, targetLocale)
@@ -264,6 +275,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
         toolsKeyHash = keyHash
         toolsLocale = targetLocale
         toolsAt = now()
+        toolsNextRetryAt = 0
         await writeToolCache(
           PLATFORM,
           { url: target.url, keyHash, locale: targetLocale, tools: list, at: toolsAt },
@@ -275,7 +287,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
           return
         }
         // 隔一阵再试，不每一轮都试
-        toolsAt = now() - TOOLS_TTL + BACKOFF
+        toolsNextRetryAt = now() + BACKOFF
         tell(
           tCore(
             'plugin.tools.listFailed',
@@ -406,6 +418,7 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
   function healStaleTools() {
     if (!profile || refreshing) return
     const ts = now()
+    if (toolsNextRetryAt && ts < toolsNextRetryAt) return
     if (lastHealAt && ts - lastHealAt < TOOL_HEAL_COOLDOWN) return
     lastHealAt = ts
     toolsAt = 0
@@ -429,6 +442,9 @@ export function createKioku({ env = process.env, now = Date.now } = {}) {
         }
         await ready()
         if (!profile || problem) return say(configNotice())
+        if (toolsAt > 0 && !tools.some((tool) => tool.name === name)) {
+          return say(tCore('plugin.tools.disallowed', undefined, locale), true)
+        }
         try {
           const { text, isError } = await callTool(profile, name, params, signal, locale)
           if (isError && isStaleToolRejection(text)) healStaleTools()

@@ -539,10 +539,13 @@ describe('OpenClaw 插件：工具', () => {
       'kioku_list_credentials',
     ])
 
-    // 场景 2：30 秒冷却期内再次遇到拒收不重复拉取 tools/list
+    // 场景 2：已移除的旧工具闭包直接本地短路不再发网络请求；仍在清单内的工具在 30 秒冷却期内遇拒收不重复拉取 tools/list
     clock += 10_000
     requests = []
-    await revealTool.execute('call-heal-2', {})
+    const blockedStale = await revealTool.execute('call-heal-2a', {})
+    expect(blockedStale.isError).toBe(true)
+    expect(requests).toEqual([])
+    await listTool.execute('call-heal-2b', {})
     await kioku.idle()
     expect(requests.filter((r) => r.body.method === 'tools/list')).toHaveLength(0)
 
@@ -568,6 +571,33 @@ describe('OpenClaw 插件：工具', () => {
     expect(JSON.parse(readFileSync(cacheFile(), 'utf8')).tools.map((t) => t.name)).toEqual([
       'kioku_search',
     ])
+
+    // 场景 4：listTools 失败进入 60 秒退避窗后，即使超过 30 秒冷却也不绕过退避窗
+    const searchTool = api.registered.factory(MAIN).find((t) => t.name === 'kioku_search')
+    clock += 31_000
+    mcp = (body) =>
+      body.method === 'tools/list'
+        ? { status: 500 }
+        : {
+            body: {
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: 'credentials_disabled' }],
+              },
+            },
+          }
+    requests = []
+    await searchTool.execute('call-heal-4a', {})
+    await kioku.idle()
+    expect(requests.filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+
+    clock += 31_000
+    requests = []
+    await searchTool.execute('call-heal-4b', {})
+    await kioku.idle()
+    expect(requests.filter((r) => r.body.method === 'tools/list')).toHaveLength(0)
   })
 
   it('调用转给 Kioku 的 MCP 端点，结果的文字原样给模型；失败时给原因，不带访问密钥', async () => {

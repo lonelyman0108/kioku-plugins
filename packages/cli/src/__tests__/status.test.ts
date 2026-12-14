@@ -385,6 +385,20 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
       credentials: false,
     })
 
+    // 若 /v1/health 不可达但客户端 whoami 仍成功，客户端行保留「凭据已停用」以免信息丢失
+    healthReplyOverride = () => ({ status: 500, body: { error: 'boom' } })
+    let partialOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (partialOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(partialOut).not.toContain('托管凭据：已停用')
+    expect(partialOut).toContain('凭据已停用')
+    healthReplyOverride = null
+
     // 主服务端启用托管凭据，但另一个客户端连接到已停用凭据的其他服务端：仅在跨服客户端行内显示「凭据已停用」
     featuresReply = { credentials: true }
     canResolveReply = true
