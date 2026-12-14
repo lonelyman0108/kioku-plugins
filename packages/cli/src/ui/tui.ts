@@ -1147,11 +1147,14 @@ function buildDetailBody(
         locale,
       ),
     )
-    const credPermText = !key.canResolveCredentials
-      ? theme.muted(tr('tui.detail.permCredDeny'))
-      : key.canRevealCredentials
-        ? theme.warn(tr('tui.detail.permCredReveal'))
-        : tr('tui.detail.permCredInject')
+    const credPermText =
+      row.who.features?.credentials === false
+        ? theme.muted(tr('tui.detail.permCredInstanceDisabled'))
+        : !key.canResolveCredentials
+          ? theme.muted(tr('tui.detail.permCredDeny'))
+          : key.canRevealCredentials
+            ? theme.warn(tr('tui.detail.permCredReveal'))
+            : tr('tui.detail.permCredInject')
     out.push(...kvLines(tr('tui.detail.labelCredPerms'), credPermText, width, theme, locale))
     if (key.envs.length) {
       out.push(

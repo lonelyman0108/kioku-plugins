@@ -368,6 +368,7 @@ export const tuiMessages = {
   'tui.detail.permCredInject': 'Inject only',
   'tui.detail.permCredReveal': 'Inject & read plaintext',
   'tui.detail.permCredDeny': 'Disabled',
+  'tui.detail.permCredInstanceDisabled': 'Disabled on server',
   'tui.detail.realmsAll': 'All',
   'tui.detail.realmsCommonOnly': 'None (shared only)',
   'tui.detail.localSection': 'Local Environment',

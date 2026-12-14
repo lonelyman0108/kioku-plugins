@@ -90,7 +90,15 @@ function serverLines(
     parts.push(tr('commands.status.version', { version: date ? `${build} · ${date}` : build }))
   }
   if (server.needsSetup) parts.push(theme.warn(tr('commands.status.needsSetup')))
-  return [`${urlShown}  ${parts.join(' · ')}`]
+  const lines = [`${urlShown}  ${parts.join(' · ')}`]
+  const serverCredsDisabled = state.platforms.some(
+    (row) =>
+      row.connection === 'ok' && !row.otherServer && row.who?.features?.credentials === false,
+  )
+  if (serverCredsDisabled) {
+    lines.push(theme.muted(tr('commands.status.credentialsFeatureDisabled')))
+  }
+  return lines
 }
 
 function platformSummaryLines(
@@ -168,18 +176,26 @@ function platformSummaryLines(
       }
       if (row.connection === 'ok' && row.who) {
         const { key } = row.who
-        const isReveal = Boolean(key.canResolveCredentials && key.canRevealCredentials)
-        const credText = !key.canResolveCredentials
-          ? tr('commands.status.credentialsDenied')
-          : isReveal
-            ? tr('commands.status.credentialsReveal')
-            : tr('commands.status.credentialsInject')
+        const instanceCredsDisabled = row.who.features?.credentials === false
+        const isReveal =
+          !instanceCredsDisabled && Boolean(key.canResolveCredentials && key.canRevealCredentials)
         const styledParts: string[] = [
           theme.muted(
             key.canWrite ? tr('commands.status.canWrite') : tr('commands.status.readOnly'),
           ),
-          isReveal ? theme.warn(credText) : theme.muted(credText),
         ]
+        if (instanceCredsDisabled) {
+          if (row.otherServer) {
+            styledParts.push(theme.muted(tr('commands.status.credentialsDisabled')))
+          }
+        } else {
+          const credText = !key.canResolveCredentials
+            ? tr('commands.status.credentialsDenied')
+            : isReveal
+              ? tr('commands.status.credentialsReveal')
+              : tr('commands.status.credentialsInject')
+          styledParts.push(isReveal ? theme.warn(credText) : theme.muted(credText))
+        }
         if (key.envs.length) {
           styledParts.push(
             theme.muted(

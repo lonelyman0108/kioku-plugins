@@ -359,6 +359,7 @@ export const tuiMessages = {
   'tui.detail.permCredInject': '仅注入',
   'tui.detail.permCredReveal': '注入与读取明文',
   'tui.detail.permCredDeny': '禁止',
+  'tui.detail.permCredInstanceDisabled': '实例已停用',
   'tui.detail.realmsAll': '不限',
   'tui.detail.realmsCommonOnly': '无（仅通用）',
   'tui.detail.localSection': '本机环境',

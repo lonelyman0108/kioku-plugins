@@ -193,6 +193,70 @@ describe('whoami 可选字段解析', () => {
     })
     await expect(whoami({ url: base, key: KEY })).rejects.toThrow()
   })
+
+  it('解析可选 features.credentials，缺失或非法结构时安全省略', async () => {
+    whoamiReply = () => ({
+      status: 200,
+      body: {
+        accountName: 'Owner',
+        key: {
+          id: 'key-id',
+          name: 'Codex',
+          prefix: 'kioku_cx',
+          runtimeFamily: 'codex',
+          envs: [],
+          allowedRealms: null,
+          canWrite: true,
+          canResolveCredentials: false,
+        },
+        client: { slug: 'codex', name: 'Codex', runtimeFamily: 'codex' },
+        features: { credentials: false },
+      },
+    })
+    expect((await whoami({ url: base, key: KEY })).features).toEqual({ credentials: false })
+
+    whoamiReply = () => ({
+      status: 200,
+      body: {
+        accountName: 'Owner',
+        key: {
+          id: 'key-id',
+          name: 'Codex',
+          prefix: 'kioku_cx',
+          runtimeFamily: 'codex',
+          envs: [],
+          allowedRealms: null,
+          canWrite: true,
+          canResolveCredentials: true,
+        },
+        client: { slug: 'codex', name: 'Codex', runtimeFamily: 'codex' },
+        features: { credentials: true },
+      },
+    })
+    expect((await whoami({ url: base, key: KEY })).features).toEqual({ credentials: true })
+
+    for (const badFeatures of [undefined, null, 'bad', { credentials: 'false' }, {}]) {
+      whoamiReply = () => ({
+        status: 200,
+        body: {
+          accountName: 'Owner',
+          key: {
+            id: 'key-id',
+            name: 'Codex',
+            prefix: 'kioku_cx',
+            runtimeFamily: 'codex',
+            envs: [],
+            allowedRealms: null,
+            canWrite: true,
+            canResolveCredentials: false,
+          },
+          client: { slug: 'codex', name: 'Codex', runtimeFamily: 'codex' },
+          ...(badFeatures !== undefined ? { features: badFeatures } : {}),
+        },
+      })
+      expect((await whoami({ url: base, key: KEY })).features).toBeUndefined()
+    }
+  })
 })
 
 describe('健康检查区分 database failed 与 unavailable', () => {

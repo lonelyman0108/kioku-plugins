@@ -327,6 +327,11 @@ export async function whoami(
       : undefined
   const cleanLocale = typeof record.locale === 'string' ? plain(record.locale).trim() : ''
   const responseLocale = cleanLocale || undefined
+  const rawFeatures = record.features as { credentials?: unknown } | null | undefined
+  const features =
+    rawFeatures && typeof rawFeatures === 'object' && typeof rawFeatures.credentials === 'boolean'
+      ? { credentials: rawFeatures.credentials }
+      : undefined
   return {
     accountName: record.accountName,
     key: {
@@ -348,6 +353,7 @@ export async function whoami(
     },
     ...(pendingDreamCount !== undefined ? { pendingDreamCount } : {}),
     ...(responseLocale !== undefined ? { locale: responseLocale } : {}),
+    ...(features !== undefined ? { features } : {}),
     ...(validCircle ? { primaryCircle: validCircle } : {}),
   }
 }

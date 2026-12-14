@@ -87,6 +87,7 @@ interface DoctorTargetReport {
   accountName?: string
   key?: WhoamiResponse['key']
   client?: WhoamiResponse['client']
+  features?: WhoamiResponse['features']
   checks: Array<{
     level: 'ok' | 'warn' | 'bad' | 'note'
     message: string
@@ -223,6 +224,7 @@ async function inspectOne(
     report.accountName = accountName
     report.key = key
     report.client = client
+    if (who.features !== undefined) report.features = who.features
     ok(
       tr('common.doctor.keyValid', {
         name: plain(key.name),
@@ -261,11 +263,14 @@ async function inspectOne(
         value: key.canWrite ? tr('common.doctor.writable') : tr('common.doctor.readonly'),
       }),
     )
-    const credValue = !key.canResolveCredentials
-      ? tr('common.doctor.denied')
-      : key.canRevealCredentials
-        ? tr('common.doctor.credReveal')
-        : tr('common.doctor.credInjectOnly')
+    const credValue =
+      who.features?.credentials === false
+        ? tr('common.doctor.credInstanceDisabled')
+        : !key.canResolveCredentials
+          ? tr('common.doctor.denied')
+          : key.canRevealCredentials
+            ? tr('common.doctor.credReveal')
+            : tr('common.doctor.credInjectOnly')
     note(tr('common.doctor.credPermission', { value: credValue }))
     if (key.envs.length) {
       note(tr('common.doctor.defaultEnvs', { envs: key.envs.map((item) => plain(item)).join(sep) }))

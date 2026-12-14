@@ -365,4 +365,35 @@ describe('kioku doctor', () => {
     expect(dirtyRes.lines).toContain('  Server language: ja-JP [31mfake')
     expect(dirtyRes.text).not.toContain('\x1b')
   })
+
+  it('实例停用托管凭据时以中性说明展示实例已停用并写入 JSON 报告，不触发告警', async () => {
+    settings({ enabledPlugins: { 'kioku@kioku': true }, autoMemoryEnabled: false })
+    reply = () => ({
+      status: 200,
+      body: {
+        ...WHO,
+        features: { credentials: false },
+      },
+    })
+
+    const zhRes = await run(['claude-code'])
+    expect(zhRes.code).toBe(0)
+    expect(zhRes.lines).toContain('  凭据权限：实例已停用')
+    expect(zhRes.text).not.toMatch(/^! /m)
+
+    const jsonRes = await run(['claude-code', '--json'])
+    expect(jsonRes.code).toBe(0)
+    const parsed = JSON.parse(jsonRes.text)
+    expect(parsed.targets[0].features).toEqual({ credentials: false })
+
+    env = { ...env, KIOKU_LANG: 'zh-TW' }
+    const twRes = await run(['claude-code'])
+    expect(twRes.code).toBe(0)
+    expect(twRes.lines).toContain('  憑證權限：執行個體已停用')
+
+    env = { ...env, KIOKU_LANG: 'en' }
+    const enRes = await run(['claude-code'])
+    expect(enRes.code).toBe(0)
+    expect(enRes.lines).toContain('  Credentials: Disabled on server')
+  })
 })

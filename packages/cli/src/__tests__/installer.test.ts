@@ -262,6 +262,21 @@ describe('installer', () => {
     }).join('\n')
     expect(revealLines).toContain('可写 · 凭据注入与读取明文 · 场域 work · 环境 mac')
 
+    const disabledLines = formatHandshakeLines({
+      ...ok,
+      who: {
+        ...ok.who!,
+        features: { credentials: false },
+        key: {
+          ...ok.who!.key,
+          canResolveCredentials: false,
+          canRevealCredentials: false,
+        },
+      },
+    }).join('\n')
+    expect(disabledLines).toContain('可写 · 凭据已停用 · 场域 work · 环境 mac')
+    expect(disabledLines).not.toContain('禁止凭据')
+
     const bad = await verifyConnectionHandshake(
       'openclaw',
       { url: base, key: 'kioku_bad' },

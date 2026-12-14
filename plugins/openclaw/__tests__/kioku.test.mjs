@@ -440,7 +440,7 @@ describe('OpenClaw 插件：工具', () => {
     expect(second.api.registered.factory({ sessionKey: 'agent:main:main' })).toBeNull()
   })
 
-  it('本机那份清单还新且语言一致时不重新取，语言变更或过了时限时触发刷新', async () => {
+  it('冷启动同步使用本机有效清单并后台静默核对一次，核对后未过 TTL 不重复取；语言变更或过时限时再刷新', async () => {
     writeFileSync(
       cacheFile(),
       JSON.stringify({
@@ -452,11 +452,22 @@ describe('OpenClaw 插件：工具', () => {
       }),
     )
     const { api, kioku, emit } = start()
-    await settled(kioku)
-    expect(requests).toEqual([])
+    // 0ms 同步注册本机缓存工具，不等网络
     expect(api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(1)
-    clock += 61 * 60_000
+    // 冷启动后台静默核对一次服务端最新清单
+    await settled(kioku)
+    expect(requests.map((r) => r.body.method)).toEqual(['tools/list'])
+    expect(api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(2)
+
+    // 核对完成后在 TTL 内不再重复拉取 tools/list
+    requests = []
     await emit('before_prompt_build', { prompt: '甲' }, cli())
+    await settled(kioku)
+    expect(requests.map((r) => r.body.method ?? r.body.event)).not.toContain('tools/list')
+
+    // 超过 1 小时 TTL 后重新刷新
+    clock += 61 * 60_000
+    await emit('before_prompt_build', { prompt: '乙' }, cli({ runId: 'r2' }))
     await settled(kioku)
     expect(requests.map((r) => r.body.method ?? r.body.event)).toContain('tools/list')
     expect(api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(2)
@@ -481,6 +492,82 @@ describe('OpenClaw 插件：工具', () => {
     expect(requests[0].headers['accept-language']).toBe('en')
     expect(JSON.parse(readFileSync(cacheFile(), 'utf8')).locale).toBe('en')
     expect(switched.api.registered.factory({ sessionKey: 'agent:main:main' })).toHaveLength(2)
+  })
+
+  it('工具被服务端拒收（isError 响应或抛错）时触发清单自愈刷新，并遵守 30 秒冷却', async () => {
+    const withCred = [
+      TOOLS[0],
+      { name: 'kioku_list_credentials', description: '列凭据', inputSchema: { type: 'object' } },
+      { name: 'kioku_reveal_credential', description: '读凭据', inputSchema: { type: 'object' } },
+    ]
+    let serverTools = withCred
+    mcp = (body) =>
+      body.method === 'tools/list'
+        ? { body: { jsonrpc: '2.0', id: 1, result: { tools: serverTools } } }
+        : {
+            body: {
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                isError: true,
+                content: [
+                  {
+                    type: 'text',
+                    text: 'MCP error -32602: Tool kioku_reveal_credential not found',
+                  },
+                ],
+              },
+            },
+          }
+    const { api, kioku, emit } = start()
+    await settled(kioku)
+    await emit('before_prompt_build', { prompt: '查凭据' }, cli())
+    const initialTools = api.registered.factory(MAIN)
+    expect(initialTools.map((t) => t.name)).toContain('kioku_reveal_credential')
+    const revealTool = initialTools.find((t) => t.name === 'kioku_reveal_credential')
+    const listTool = initialTools.find((t) => t.name === 'kioku_list_credentials')
+
+    // 场景 1：服务端停用凭据，tools/call 返回 isError 文本 -> 触发后台自愈刷新并移除失效工具
+    serverTools = [TOOLS[0], withCred[1]]
+    requests = []
+    const res1 = await revealTool.execute('call-heal-1', {})
+    expect(res1.isError).toBe(true)
+    await kioku.idle()
+    expect(requests.filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+    expect(api.registered.factory(MAIN).map((t) => t.name)).toEqual([
+      'kioku_search',
+      'kioku_list_credentials',
+    ])
+
+    // 场景 2：30 秒冷却期内再次遇到拒收不重复拉取 tools/list
+    clock += 10_000
+    requests = []
+    await revealTool.execute('call-heal-2', {})
+    await kioku.idle()
+    expect(requests.filter((r) => r.body.method === 'tools/list')).toHaveLength(0)
+
+    // 场景 3：超过 30 秒冷却后，JSON-RPC error 抛错同样触发自愈刷新并同步本机缓存
+    clock += 31_000
+    serverTools = [TOOLS[0]]
+    mcp = (body) =>
+      body.method === 'tools/list'
+        ? { body: { jsonrpc: '2.0', id: 1, result: { tools: serverTools } } }
+        : {
+            body: {
+              jsonrpc: '2.0',
+              id: 1,
+              error: { code: -32602, message: 'Tool kioku_list_credentials disabled' },
+            },
+          }
+    requests = []
+    const res3 = await listTool.execute('call-heal-3', {})
+    expect(res3.isError).toBe(true)
+    await kioku.idle()
+    expect(requests.filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+    expect(api.registered.factory(MAIN).map((t) => t.name)).toEqual(['kioku_search'])
+    expect(JSON.parse(readFileSync(cacheFile(), 'utf8')).tools.map((t) => t.name)).toEqual([
+      'kioku_search',
+    ])
   })
 
   it('调用转给 Kioku 的 MCP 端点，结果的文字原样给模型；失败时给原因，不带访问密钥', async () => {
