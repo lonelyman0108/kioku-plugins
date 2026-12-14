@@ -74,6 +74,8 @@ Show Kioku server health and local client connection, plugin, and native-memory 
   'commands.status.credentialsInject': 'inject credentials only',
   'commands.status.credentialsReveal': 'inject & read plaintext credentials',
   'commands.status.credentialsDenied': 'no credentials',
+  'commands.status.credentialsDisabled': 'credentials disabled',
+  'commands.status.credentialsFeatureDisabled': 'Managed credentials: disabled',
   'commands.status.envs': 'envs {envs}',
   'commands.status.allRealms': 'all realms',
   'commands.status.realms': 'realms {realms}',
@@ -782,6 +784,12 @@ Actions:
   'commands.cred.stdinEmpty': 'Standard input for field {name} is empty',
   'commands.cred.missingSetOptions':
     'Specify at least one field or attribute to set (e.g. --label, --field, --field-stdin, or --remove-field)',
+  'commands.cred.featureDisabled':
+    'Managed credentials are disabled on this instance; re-enable them in Settings -> System Features',
+  'commands.cred.noCredPermission': 'Current access key does not allow credential access',
+  'commands.cred.readOnlyKey': 'Current access key is read-only and cannot write credentials',
+  'commands.cred.genericOnlyKey':
+    'Current access key is limited to general memories and cannot write credentials',
   'commands.cred.noPrompts':
     'Interactive setup is unsupported on this Node.js version; pass fields and attributes via flags',
   'commands.cred.stdinRequiresPipe':

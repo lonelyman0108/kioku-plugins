@@ -73,6 +73,8 @@ export const commandMessages = {
   'commands.status.credentialsInject': '僅憑證注入',
   'commands.status.credentialsReveal': '憑證注入與讀取明文',
   'commands.status.credentialsDenied': '禁止憑證',
+  'commands.status.credentialsDisabled': '憑證已停用',
+  'commands.status.credentialsFeatureDisabled': '託管憑證：已停用',
   'commands.status.envs': '環境 {envs}',
   'commands.status.allRealms': '全部場域',
   'commands.status.realms': '場域 {realms}',
@@ -757,6 +759,11 @@ export const commandMessages = {
   'commands.cred.stdinEmpty': '欄位 {name} 的標準輸入為空',
   'commands.cred.missingSetOptions':
     '請至少指定一個要設定的欄位或屬性（例如 --label、--field、--field-stdin 或 --remove-field）',
+  'commands.cred.featureDisabled':
+    '目前執行個體已停用託管憑證功能，請先於管理介面「設定 → 系統功能」重新啟用',
+  'commands.cred.noCredPermission': '目前存取金鑰未開啟憑證權限，無法寫入託管憑證',
+  'commands.cred.readOnlyKey': '目前存取金鑰為唯讀，無法寫入託管憑證',
+  'commands.cred.genericOnlyKey': '目前存取金鑰僅限通用記憶，無法寫入託管憑證',
   'commands.cred.noPrompts': '目前 Node.js 版本不支援互動式引導，請透過參數傳入欄位與屬性',
   'commands.cred.stdinRequiresPipe':
     '--field-stdin 須配合管線或重新導向標準輸入使用；於終端機安全輸入請改用 -f <鍵> 或 --secret-field <鍵>',

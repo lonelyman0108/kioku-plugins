@@ -44,6 +44,10 @@ export interface WhoamiKey {
   canRevealCredentials?: boolean
 }
 
+export interface WhoamiFeatures {
+  credentials: boolean
+}
+
 export interface WhoamiResponse {
   accountName: string
   key: WhoamiKey
@@ -54,6 +58,7 @@ export interface WhoamiResponse {
   }
   pendingDreamCount?: number
   locale?: string
+  features?: WhoamiFeatures
   primaryCircle?: {
     slug: string
     name: string

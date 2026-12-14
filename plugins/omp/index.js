@@ -34,6 +34,14 @@ const SINGLETON_KEY = Symbol.for('kioku.omp')
 const BACKOFF = 60_000
 // 工具清单隔这么久重新向服务端拉取一次
 const TOOLS_TTL = 60 * 60_000
+// 工具被服务端拒收（未注册或已停用）后触发清单自愈刷新的最小冷却间隔
+const TOOL_HEAL_COOLDOWN = 30_000
+const STALE_TOOL_RE =
+  /tool\s+kioku_[a-z0-9_]+\s+(?:not\s+found|disabled|unavailable)|unknown\s+tool|credentials_disabled|托管凭据.*停用|託管憑證.*停用/i
+
+function isStaleToolRejection(text) {
+  return typeof text === 'string' && STALE_TOOL_RE.test(text)
+}
 // before_agent_start 重入幂等缓存的有效窗口（毫秒）
 const PREP_CACHE_TTL = 15_000
 // session_shutdown 在 omp 里有 2 秒并发上限，留出余量封顶等待
@@ -290,7 +298,7 @@ export function createKioku(
     const key = sharedKeyOf(target, targetLocale)
     let entry = sharedTools.get(key)
     if (!entry) {
-      entry = { tools: [], refreshedAt: 0, refreshing: null, nextRetryAt: 0 }
+      entry = { tools: [], refreshedAt: 0, refreshing: null, nextRetryAt: 0, lastHealAt: 0 }
       sharedTools.set(key, entry)
     }
     return entry
@@ -312,6 +320,18 @@ export function createKioku(
       }
     }
     return entry
+  }
+
+  function healStaleTools(ctx) {
+    if (!profile || problem) return
+    const entry = getOrCreateSharedEntry(profile, locale)
+    if (entry.refreshing) return
+    const ts = now()
+    if (entry.nextRetryAt > 0 && ts < entry.nextRetryAt) return
+    if (entry.lastHealAt > 0 && ts - entry.lastHealAt < TOOL_HEAL_COOLDOWN) return
+    entry.lastHealAt = ts
+    entry.refreshedAt = 0
+    scheduleToolRefresh(ctx)
   }
 
   function buildToolDefinition(tool) {
@@ -344,6 +364,7 @@ export function createKioku(
         if (!profile || problem) return say(configNotice(), true)
         try {
           const { text, isError } = await callTool(profile, name, params, signal, locale)
+          if (isError && isStaleToolRejection(text)) healStaleTools(ctx)
           return say(
             text ||
               (isError
@@ -352,14 +373,14 @@ export function createKioku(
             isError,
           )
         } catch (err) {
-          return say(
-            tCore(
-              'plugin.tools.callFailedWithReason',
-              { reason: failureText(err, locale) },
-              locale,
-            ),
-            true,
-          )
+          const reason = failureText(err, locale)
+          if (
+            isStaleToolRejection(err instanceof Error ? err.message : '') ||
+            isStaleToolRejection(reason)
+          ) {
+            healStaleTools(ctx)
+          }
+          return say(tCore('plugin.tools.callFailedWithReason', { reason }, locale), true)
         }
       },
     }
@@ -478,7 +499,12 @@ export function createKioku(
     const inBackoff = entry.nextRetryAt > 0 && now() < entry.nextRetryAt
 
     const syncAfter = async () => {
-      if (profile?.url !== target.url || profile?.key !== target.key || locale !== targetLocale) {
+      if (
+        !entry.tools.length ||
+        profile?.url !== target.url ||
+        profile?.key !== target.key ||
+        locale !== targetLocale
+      ) {
         return
       }
       registerToolList(entry.tools, { subagent: isSubAgent(ctx) })
@@ -486,7 +512,12 @@ export function createKioku(
     }
 
     if (entry.refreshing) {
-      detach(entry.refreshing.then(syncAfter, () => {}))
+      detach(
+        entry.refreshing.then(
+          (ok) => (ok ? syncAfter() : undefined),
+          () => {},
+        ),
+      )
       return
     }
     if (fresh || inBackoff) {
@@ -510,6 +541,7 @@ export function createKioku(
             env,
           )
         }
+        return true
       })
       .catch((err) => {
         entry.nextRetryAt = now() + BACKOFF
@@ -529,13 +561,19 @@ export function createKioku(
             'info',
           )
         }
+        return false
       })
       .finally(() => {
         entry.refreshing = null
       })
 
     entry.refreshing = request
-    detach(request.then(syncAfter, () => {}))
+    detach(
+      request.then(
+        (ok) => (ok ? syncAfter() : undefined),
+        () => {},
+      ),
+    )
   }
 
   function confirmBootDelivered(message) {

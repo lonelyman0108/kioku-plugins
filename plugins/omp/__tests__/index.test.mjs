@@ -644,6 +644,127 @@ describe('omp 扩展：工具桥接、曝光与审批分级、缓存与子代理
     expect(httpErr.isError).toBe(true)
     expect(httpErr.content[0].text).not.toContain(KEY)
   })
+
+  it('工具被服务端拒收（isError 或抛错）时触发清单自愈刷新并裁剪激活工具，遵守 30 秒冷却与退避窗', async () => {
+    const searchTool = ALL_SERVER_TOOLS.find((t) => t.name === 'kioku_search')
+    const listCredTool = ALL_SERVER_TOOLS.find((t) => t.name === 'kioku_list_credentials')
+    const revealCredTool = ALL_SERVER_TOOLS.find((t) => t.name === 'kioku_reveal_credential')
+    let serverTools = [searchTool, listCredTool, revealCredTool]
+
+    mcpReply = (method, params) =>
+      method === 'tools/list'
+        ? { status: 200, body: { jsonrpc: '2.0', id: 1, result: { tools: serverTools } } }
+        : defaultMcp(method, params)
+
+    const h = createHarness()
+    await h.emit('session_start')
+    await h.inst.idle()
+    expect(h.getActiveTools()).toEqual([
+      'read',
+      'bash',
+      'kioku_search',
+      'kioku_list_credentials',
+      'kioku_reveal_credential',
+    ])
+
+    // 场景 1：isError 提示工具不存在 -> 立即后台刷新并裁剪 kioku_reveal_credential
+    serverTools = [searchTool, listCredTool]
+    mcpReply = (method) =>
+      method === 'tools/list'
+        ? { status: 200, body: { jsonrpc: '2.0', id: 1, result: { tools: serverTools } } }
+        : {
+            status: 200,
+            body: {
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: 'Tool kioku_reveal_credential not found' }],
+              },
+            },
+          }
+    requests = []
+    const res1 = await h.registeredTools
+      .get('kioku_reveal_credential')
+      .execute('c-heal-1', {}, undefined, undefined, h.ctx)
+    expect(res1.isError).toBe(true)
+    await h.inst.idle()
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+    expect(h.getActiveTools()).toEqual(['read', 'bash', 'kioku_search', 'kioku_list_credentials'])
+
+    // 场景 2：30 秒冷却期内再次遇到拒收不重复发 tools/list
+    clock += 10_000
+    requests = []
+    await h.registeredTools
+      .get('kioku_list_credentials')
+      .execute('c-heal-2', {}, undefined, undefined, h.ctx)
+    await h.inst.idle()
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(0)
+
+    // 场景 3：超过 30 秒冷却后，JSON-RPC error 抛错同样触发自愈并裁剪 kioku_list_credentials
+    clock += 31_000
+    serverTools = [searchTool]
+    mcpReply = (method) =>
+      method === 'tools/list'
+        ? { status: 200, body: { jsonrpc: '2.0', id: 1, result: { tools: serverTools } } }
+        : {
+            status: 200,
+            body: {
+              jsonrpc: '2.0',
+              id: 1,
+              error: { code: -32602, message: 'Tool kioku_list_credentials disabled' },
+            },
+          }
+    requests = []
+    const res3 = await h.registeredTools
+      .get('kioku_list_credentials')
+      .execute('c-heal-3', {}, undefined, undefined, h.ctx)
+    expect(res3.isError).toBe(true)
+    await h.inst.idle()
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+    expect(h.getActiveTools()).toEqual(['read', 'bash', 'kioku_search'])
+
+    // 场景 4：刷新失败进入 nextRetryAt 退避窗后，即使过了 30 秒冷却也不绕过退避窗
+    clock += 31_000
+    mcpReply = (method) =>
+      method === 'tools/list'
+        ? { status: 500, body: {} }
+        : {
+            status: 200,
+            body: {
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: 'credentials_disabled' }],
+              },
+            },
+          }
+    requests = []
+    await h.registeredTools
+      .get('kioku_search')
+      .execute('c-heal-4a', {}, undefined, undefined, h.ctx)
+    await h.inst.idle()
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+
+    clock += 31_000
+    requests = []
+    await h.registeredTools
+      .get('kioku_search')
+      .execute('c-heal-4b', {}, undefined, undefined, h.ctx)
+    await h.inst.idle()
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(0)
+
+    // 场景 5：运行期切换语言后 tools/list 瞬时失败时，绝不清空既有激活工具集
+    writeFileSync(join(dir, 'kioku', 'config.json'), JSON.stringify({ locale: 'en' }))
+    requests = []
+    mcpReply = (method) =>
+      method === 'tools/list' ? { status: 500, body: {} } : defaultMcp(method, {})
+    await h.emit('session_start')
+    await h.inst.idle()
+    expect(mcpRequests().filter((r) => r.body.method === 'tools/list')).toHaveLength(1)
+    expect(h.getActiveTools()).toEqual(['read', 'bash', 'kioku_search'])
+  })
 })
 
 describe('omp 扩展：生命周期状态机', () => {

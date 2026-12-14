@@ -210,6 +210,40 @@ describe('renderTuiFrame 纯渲染布局与弹出层对齐', () => {
     expect(expanded).toContain('折叠未检出（1）')
   })
 
+  it('实例停用托管凭据时在右侧详情展示干净的实例已停用，不污染顶栏或触发需关注告警', () => {
+    const theme = createTheme({ color: false })
+    const state = makeState({
+      platforms: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          present: true,
+          connection: 'ok',
+          who: {
+            ...WHO('claudecode'),
+            features: { credentials: false },
+          },
+          plugin: true,
+          memory: 'off',
+        },
+      ],
+      selectedId: 'claude-code',
+    })
+    for (const [cols, rows] of [
+      [104, 26],
+      [76, 22],
+    ] as const) {
+      const lines = renderTuiFrame(state, cols, rows, theme)
+      expect(lines).toHaveLength(rows)
+      for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(cols)
+      const joined = stripAnsi(lines.join('\n'))
+      expect(joined).toContain('凭据权限')
+      expect(joined).toContain('实例已停用')
+      expect(joined).not.toContain('需关注')
+      expect(joined).not.toContain('仅当前密钥未授权')
+    }
+  })
+
   it('各类弹出层覆盖在中文背景上时保持总列宽严丝合缝', () => {
     const modals: TuiModal[] = [
       {

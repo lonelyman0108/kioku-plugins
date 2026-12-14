@@ -71,6 +71,8 @@ export const commandMessages = {
   'commands.status.credentialsInject': '仅凭据注入',
   'commands.status.credentialsReveal': '凭据注入与读取明文',
   'commands.status.credentialsDenied': '禁止凭据',
+  'commands.status.credentialsDisabled': '凭据已停用',
+  'commands.status.credentialsFeatureDisabled': '托管凭据：已停用',
   'commands.status.envs': '环境 {envs}',
   'commands.status.allRealms': '全部场域',
   'commands.status.realms': '场域 {realms}',
@@ -754,6 +756,11 @@ export const commandMessages = {
   'commands.cred.stdinEmpty': '字段 {name} 的标准输入为空',
   'commands.cred.missingSetOptions':
     '请至少指定一个要设置的字段或属性（例如 --label、--field、--field-stdin 或 --remove-field）',
+  'commands.cred.featureDisabled':
+    '当前实例已停用托管凭据功能，请先在管理界面「设置 → 系统功能」重新启用',
+  'commands.cred.noCredPermission': '当前访问密钥未开启凭据权限，无法写入托管凭据',
+  'commands.cred.readOnlyKey': '当前访问密钥为只读，无法写入托管凭据',
+  'commands.cred.genericOnlyKey': '当前访问密钥仅限通用记忆，无法写入托管凭据',
   'commands.cred.noPrompts': '当前 Node.js 版本不支持交互式引导，请通过参数传入字段与属性',
   'commands.cred.stdinRequiresPipe':
     '--field-stdin 须配合管道或重定向标准输入使用；在终端安全输入请改用 -f <键> 或 --secret-field <键>',

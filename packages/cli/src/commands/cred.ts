@@ -7,6 +7,7 @@ import {
   assertServerSupported,
   explained,
   unavailableText,
+  whoami,
 } from '../api.ts'
 import {
   DATABASE_UNAVAILABLE_CODE,
@@ -1420,6 +1421,26 @@ function renderCredentialSaved(
   return `${lines.join('\n')}\n`
 }
 
+async function assertInteractiveCredSetAllowed(
+  config: TargetConfig,
+  locale: Locale,
+): Promise<void> {
+  const tr = tFor(locale)
+  const info = await whoami(config, locale)
+  if (info.features?.credentials === false) {
+    throw new KiokuFailure(tr('commands.cred.featureDisabled'))
+  }
+  if (!info.key.canResolveCredentials) {
+    throw new KiokuFailure(tr('commands.cred.noCredPermission'))
+  }
+  if (!info.key.canWrite) {
+    throw new KiokuFailure(tr('commands.cred.readOnlyKey'))
+  }
+  if (Array.isArray(info.key.allowedRealms) && info.key.allowedRealms.length === 0) {
+    throw new KiokuFailure(tr('commands.cred.genericOnlyKey'))
+  }
+}
+
 export async function credSetCommand(
   argv: string[],
   {
@@ -1466,6 +1487,7 @@ export async function credSetCommand(
     if (!interactive) {
       throw new UsageError(tr('commands.cred.missingSetOptions'))
     }
+    await assertInteractiveCredSetAllowed(config, locale)
     const promptUi = ui ?? (await loadPrompts({ input: stdin, output: out, env }))
     if (!promptUi) {
       throw new UsageError(tr('commands.cred.noPrompts'))
@@ -1475,6 +1497,13 @@ export async function credSetCommand(
     payload = guided.payload
     secretValues.push(...guided.secretValues)
   } else {
+    if (options.promptedFields.length > 0 && !stdin.isTTY) {
+      throw new UsageError(tr('commands.cred.nonInteractiveFieldFormat'))
+    }
+    if (options.promptedFields.length > 0) {
+      await assertInteractiveCredSetAllowed(config, locale)
+    }
+
     let existing: CredentialMeta | undefined
     if (options.secretFlagByField.size > 0) {
       const currentList = await fetchCredentialList(config, locale)
@@ -1497,9 +1526,6 @@ export async function credSetCommand(
     }
 
     if (options.promptedFields.length > 0) {
-      if (!stdin.isTTY) {
-        throw new UsageError(tr('commands.cred.nonInteractiveFieldFormat'))
-      }
       const promptOut = options.json ? err : out
       for (const item of options.promptedFields) {
         const val = await readHidden(

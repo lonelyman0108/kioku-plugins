@@ -36,6 +36,7 @@ let server: Server
 let base: string
 let requests: RecordedRequest[] = []
 let healthReply: () => { status: number; body: unknown }
+let whoamiReply: () => { status: number; body: unknown }
 let credReply: (req: RecordedRequest) => {
   status: number
   headers?: Record<string, string>
@@ -176,7 +177,34 @@ const defaultHealthReply = () => ({
   body: { status: 'ok', api: 3, version: '0.8.0' },
 })
 
+const defaultWhoamiReply = () => ({
+  status: 200,
+  body: {
+    accountName: 'owner',
+    key: {
+      id: 'key-codex',
+      name: 'Codex',
+      prefix: 'kioku_cdx',
+      runtimeFamily: 'codex',
+      envs: [],
+      allowedRealms: ['work'],
+      canWrite: true,
+      canResolveCredentials: true,
+      canRevealCredentials: false,
+    },
+    client: {
+      slug: 'codex',
+      name: 'Codex',
+      runtimeFamily: 'codex',
+    },
+    features: { credentials: true },
+  },
+})
+
 const defaultCredReply = (req: RecordedRequest) => {
+  if (req.method === 'GET' && req.url === '/v1/whoami') {
+    return whoamiReply()
+  }
   if (req.method === 'GET' && req.url === '/v1/credentials') {
     return { status: 200, body: { items: [...credStore.values()].map((e) => e.meta) } }
   }
@@ -279,6 +307,7 @@ beforeEach(async () => {
   requests = []
   resetStore()
   healthReply = defaultHealthReply
+  whoamiReply = defaultWhoamiReply
   credReply = defaultCredReply
   dir = mkdtempSync(join(tmpdir(), 'kioku-cred-'))
   env = {
@@ -771,8 +800,11 @@ describe('kioku cred set', () => {
     expect(realmPrompts[0]?.message).toContain('直接回车沿用默认或保持原样')
     expect(realmPrompts[0]?.validate?.('')).toBeUndefined()
     expect(realmPrompts[0]?.validate?.(' , , ')).toContain('有效的场域标识')
-    expect(requests[0].url).toBe('/v1/credentials/guided-db')
-    expect(requests[0].body).toEqual({
+    expect(requests[0].url).toBe('/v1/whoami')
+    const putReqs = requests.filter((r) => r.method === 'PUT')
+    expect(putReqs).toHaveLength(1)
+    expect(putReqs[0].url).toBe('/v1/credentials/guided-db')
+    expect(putReqs[0].body).toEqual({
       kind: 'database',
       label: '引导主库',
       description: '交互创建的库',
@@ -795,7 +827,7 @@ describe('kioku cred set', () => {
     expect(out.read()).toContain('已创建加密凭据')
     expect(out.read()).not.toContain('demo-guided-pass-5')
 
-    // 取消引导时不发请求
+    // 取消引导时不发 PUT 请求
     const cancelUi: PromptsUi = {
       ...mockUi,
       select: async () => CANCEL,
@@ -803,7 +835,7 @@ describe('kioku cred set', () => {
     expect(
       await credSetCommand(['cancel-db'], { env, out: captureOut(true).stream, ui: cancelUi }),
     ).toBe(0)
-    expect(requests).toHaveLength(1)
+    expect(requests.filter((r) => r.method === 'PUT')).toHaveLength(1)
 
     // 非 TTY 且无选项时报错
     await expect(
@@ -943,6 +975,143 @@ describe('kioku cred set', () => {
         out: captureOut().stream,
       }),
     ).rejects.toThrow('KIOKU_MASTER_KEY')
+  })
+
+  it('实例停用凭据或密钥无权限时交互式录入与 TTY 隐藏输入在提示前快速失败，非交互直连不查 whoami 且 403 透传原文', async () => {
+    // 非交互 cred ls / cred set 收到 403 credentials_disabled 时透传服务端消息，不误判 404 且不发 whoami
+    credReply = () => ({
+      status: 403,
+      body: { error: '当前实例已停用托管凭据功能', code: 'credentials_disabled' },
+    })
+    await expect(credLsCommand([], { env, out: captureOut().stream })).rejects.toThrow(
+      '当前实例已停用托管凭据功能',
+    )
+    requests = []
+    await expect(
+      credSetCommand(['my-cred', '--label', '测试', '-f', 'token=abc12345'], {
+        env,
+        out: captureOut().stream,
+      }),
+    ).rejects.toThrow('当前实例已停用托管凭据功能')
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(['PUT /v1/credentials/my-cred'])
+
+    // 恢复默认 credReply，逐一验证 4 种交互前快速失败条件
+    credReply = defaultCredReply
+    const selectCalled = vi.fn(async () => 'secret' as never)
+    const mockUi: PromptsUi = {
+      isCancel: (v) => v === CANCEL,
+      intro: () => {},
+      outro: () => {},
+      note: () => {},
+      log: {
+        info: () => {},
+        warn: () => {},
+        error: () => {},
+        success: () => {},
+        message: () => {},
+        step: () => {},
+      },
+      select: selectCalled,
+      multiselect: async () => [] as never,
+      confirm: async () => true,
+      text: async () => '',
+      password: async () => '',
+      spinner: () => ({ start: () => {}, stop: () => {}, message: () => {} }),
+    }
+
+    const cases: Array<{
+      name: string
+      patch: Record<string, unknown>
+      expected: string
+    }> = [
+      {
+        name: '实例停用托管凭据',
+        patch: {
+          features: { credentials: false },
+          key: {
+            ...defaultWhoamiReply().body.key,
+            canResolveCredentials: false,
+            canRevealCredentials: false,
+          },
+        },
+        expected: '已停用托管凭据',
+      },
+      {
+        name: '密钥无凭据权限',
+        patch: {
+          key: {
+            ...defaultWhoamiReply().body.key,
+            canResolveCredentials: false,
+          },
+        },
+        expected: '未开启凭据权限',
+      },
+      {
+        name: '只读密钥',
+        patch: {
+          key: {
+            ...defaultWhoamiReply().body.key,
+            canWrite: false,
+          },
+        },
+        expected: '为只读',
+      },
+      {
+        name: '仅通用场域密钥',
+        patch: {
+          key: {
+            ...defaultWhoamiReply().body.key,
+            allowedRealms: [],
+          },
+        },
+        expected: '仅限通用',
+      },
+    ]
+
+    for (const c of cases) {
+      requests = []
+      selectCalled.mockClear()
+      whoamiReply = () => ({
+        status: 200,
+        body: { ...defaultWhoamiReply().body, ...c.patch },
+      })
+
+      // 模板交互向导在调用 ui.select 之前快速失败
+      await expect(
+        credSetCommand(['fast-fail'], { env, out: captureOut(true).stream, ui: mockUi }),
+        c.name,
+      ).rejects.toThrow(c.expected)
+      expect(selectCalled).not.toHaveBeenCalled()
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(['GET /v1/whoami'])
+
+      // TTY -f <field> 隐藏输入也在向终端输出提示之前快速失败
+      requests = []
+      const stdin = fakeTerminal()
+      const errOut = captureOut()
+      await expect(
+        credSetCommand(['fast-fail', '-f', 'password'], {
+          env,
+          out: captureOut().stream,
+          err: errOut.stream,
+          stdin,
+        }),
+        `${c.name} (TTY -f)`,
+      ).rejects.toThrow(c.expected)
+      expect(errOut.read()).toBe('')
+      expect(stdin.raw).toEqual([])
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(['GET /v1/whoami'])
+    }
+
+    // 非 TTY 省略 = 时在发 whoami 之前即报 UsageError
+    requests = []
+    await expect(
+      credSetCommand(['non-tty', '-f', 'password'], {
+        env,
+        out: captureOut().stream,
+        stdin: Object.assign(Readable.from([]), { isTTY: false }),
+      }),
+    ).rejects.toBeInstanceOf(UsageError)
+    expect(requests).toEqual([])
   })
 })
 

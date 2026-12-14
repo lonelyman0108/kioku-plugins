@@ -17,6 +17,7 @@ let base: string
 let pendingDreamCountReply: number | undefined
 let canResolveReply = true
 let canRevealReply = false
+let featuresReply: { credentials: boolean } | undefined
 let healthReplyOverride: (() => { status: number; body: unknown }) | null = null
 
 beforeAll(async () => {
@@ -59,6 +60,7 @@ beforeAll(async () => {
         ...(pendingDreamCountReply !== undefined
           ? { pendingDreamCount: pendingDreamCountReply }
           : {}),
+        ...(featuresReply !== undefined ? { features: featuresReply } : {}),
       })
     }
     send(404, { error: 'not found' })
@@ -76,6 +78,7 @@ beforeEach(async () => {
   pendingDreamCountReply = undefined
   canResolveReply = true
   canRevealReply = false
+  featuresReply = undefined
   healthReplyOverride = null
   dir = mkdtempSync(join(tmpdir(), 'kioku-status-'))
   env = {
@@ -326,5 +329,122 @@ describe('kioku status pendingDreamCount 与参数安全', () => {
     expect(parsed.updateCheck?.ok).toBe(true)
     expect(parsed.updateCheck?.latest).toBe(CLI_VERSION)
     expect(parsed.cliUpdate?.status).toBe('up-to-date')
+  })
+
+  it('实例停用托管凭据时在服务端区块聚合展示并收敛同服客户端，跨服客户端行内提示', async () => {
+    featuresReply = { credentials: false }
+    canResolveReply = false
+    canRevealReply = false
+
+    let zhOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (zhOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(zhOut).toContain('托管凭据：已停用')
+    expect(zhOut).not.toContain('禁止凭据')
+    expect(zhOut).not.toContain('仅凭据注入')
+
+    let twOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-TW' },
+        cwd: dir,
+        out: { write: (c) => (twOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(twOut).toContain('託管憑證：已停用')
+    expect(twOut).not.toContain('禁止憑證')
+
+    let enOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'en' },
+        cwd: dir,
+        out: { write: (c) => (enOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(enOut).toContain('Managed credentials: disabled')
+    expect(enOut).not.toContain('no credentials')
+
+    let jsonOut = ''
+    expect(
+      await statusCommand(['--json'], {
+        env,
+        cwd: dir,
+        out: { write: (c) => (jsonOut += String(c)) },
+      }),
+    ).toBe(0)
+    const parsed = JSON.parse(jsonOut) as {
+      platforms: Array<{ id: string; who?: { features?: { credentials: boolean } } }>
+    }
+    expect(parsed.platforms.find((p) => p.id === 'codex')?.who?.features).toEqual({
+      credentials: false,
+    })
+
+    // 若 /v1/health 不可达但客户端 whoami 仍成功，客户端行保留「凭据已停用」以免信息丢失
+    healthReplyOverride = () => ({ status: 500, body: { error: 'boom' } })
+    let partialOut = ''
+    expect(
+      await statusCommand([], {
+        env: { ...env, KIOKU_LANG: 'zh-CN' },
+        cwd: dir,
+        out: { write: (c) => (partialOut += String(c)), columns: 100 },
+      }),
+    ).toBe(0)
+    expect(partialOut).not.toContain('托管凭据：已停用')
+    expect(partialOut).toContain('凭据已停用')
+    healthReplyOverride = null
+
+    // 主服务端启用托管凭据，但另一个客户端连接到已停用凭据的其他服务端：仅在跨服客户端行内显示「凭据已停用」
+    featuresReply = { credentials: true }
+    canResolveReply = true
+    const otherServer = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (req.url === '/v1/whoami') {
+        res.end(
+          JSON.stringify({
+            accountName: 'other',
+            key: {
+              id: 'key-pi',
+              name: 'pi',
+              prefix: 'kioku_pi',
+              runtimeFamily: 'pi',
+              envs: [],
+              allowedRealms: null,
+              canWrite: true,
+              canResolveCredentials: false,
+              canRevealCredentials: false,
+            },
+            client: { slug: 'pi', name: 'pi', runtimeFamily: 'pi' },
+            features: { credentials: false },
+          }),
+        )
+        return
+      }
+      res.end(JSON.stringify({ status: 'ok', version: '1.1.0', api: 3 }))
+    })
+    await new Promise<void>((resolve) => otherServer.listen(0, '127.0.0.1', resolve))
+    try {
+      const otherBase = `http://127.0.0.1:${(otherServer.address() as { port: number }).port}`
+      mkdirSync(join(dir, 'pi'), { recursive: true })
+      await writeProfile('pi', { url: otherBase, key: KEY }, env)
+
+      let mixedOut = ''
+      expect(
+        await statusCommand(['--server-url', base], {
+          env: { ...env, KIOKU_LANG: 'zh-CN' },
+          cwd: dir,
+          out: { write: (c) => (mixedOut += String(c)), columns: 100 },
+        }),
+      ).toBe(0)
+      expect(mixedOut).not.toContain('托管凭据：已停用')
+      expect(mixedOut).toContain('凭据已停用')
+    } finally {
+      await new Promise<void>((resolve) => otherServer.close(() => resolve()))
+    }
   })
 })
