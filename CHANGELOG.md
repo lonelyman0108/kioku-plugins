@@ -2,6 +2,30 @@
 
 ## [未发布]
 
+## [1.4.0] - 2026-12-16
+
+Aligned with Kioku server `v1.5.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.4.0`; all 11 platform plugins and manifests are synced at `1.4.0` on `main`.
+
+### Features
+
+- **Disabled Managed-Credentials Support & Plugin Tool-Cache Self-Healing**: Parsed optional `features.credentials` from `/v1/whoami` (backwards-compatible with older servers) and refined disabled-state presentation across TUI, `kioku status`, `kioku doctor`, and onboarding summaries without triggering false warning badges—displaying `Disabled on instance` / `Credentials disabled` cleanly and propagating `who.features` in `--json` output. Added fail-fast interactive preflight checks to `kioku cred set` (wizard and TTY `-f <field>` prompts) to catch disabled credentials, missing permissions, read-only keys, and generic-only scopes before prompting, while keeping non-interactive stdin/pipe `PUT` requests zero-overhead. Enhanced `openclaw` and `omp` plugins with self-healing tool-manifest caches that detect disabled-credential / stale-tool rejections on both `{ isError: true }` results and thrown errors and trigger cooldown-guarded background refreshes (`openclaw` also refreshes silently after zero-latency cached cold starts) (#76).
+
+### Maintenance
+
+- **Restored Automated npm `edge` Preview Releases**: Restored `.github/workflows/edge.yml`, `scripts/ci/edge-release.sh`, and `--edge` mode in `scripts/ci/publish-npm.sh` so passing `main` builds automatically publish `<major>.<minor>.<patch+1>-edge.<UTC>.g<sha>` packages under the npm `edge` dist-tag via OIDC without touching `latest`, and update the rolling bilingual `edge` GitHub Pre-release (#77).
+
+---
+
+与 Kioku 服务端 `v1.5.0`（`api: 3`）同步对齐。`@kioku-memory/cli`、`@kioku-memory/openclaw` 与 `@kioku-memory/plugin-opencode` 一并发布至 `1.4.0`，全部 11 个平台插件清单与源码已随主干同步至 `1.4.0`。
+
+### 新功能
+
+- **适配实例托管凭据停用展示与插件工具缓存自愈**：解析 `/v1/whoami` 可选字段 `features.credentials`（兼容旧版服务端），在 TUI、`kioku status`、`kioku doctor` 与接入摘要中中性展示实例凭据停用态（不触发误报警告，TUI 凭据权限支持「实例已停用 / 禁止 / 仅注入 / 注入与读取明文」四档，`--json` 原样透出 `features`）；为 `kioku cred set` 交互向导与 TTY `-f <field>` 隐藏输入补齐前置静默探测，提前拦截实例停用、无凭据权限、只读密钥与仅通用场域四类必败条件（非交互管道保持零额外请求）；增强 `openclaw` 与 `omp` 插件工具清单缓存自愈能力，识别调用返回错误与抛错中的工具失效或凭据停用信号并按冷却期后台刷新（`openclaw` 同步改为冷启动 0ms 读缓存注册后后台静默核对）（#76）。
+
+### 工程与发布
+
+- **恢复 npm `edge` 预览包自动发布流水线**：恢复 `.github/workflows/edge.yml`、`scripts/ci/edge-release.sh` 与 `scripts/ci/publish-npm.sh --edge`，`main` 分支 CI 通过后自动经 OIDC 发布 `<主>.<次>.<修订+1>-edge.<UTC>.g<短提交>` 至 npm `edge` 标签（不动 `latest`），并同步更新滚动双语 `edge` GitHub Pre-release（#77）。
+
 ## [1.3.0] - 2026-12-13
 
 Aligned with Kioku server `v1.4.0` (`api: 3`). `@kioku-memory/cli`, `@kioku-memory/openclaw`, and `@kioku-memory/plugin-opencode` are published together at `1.3.0`; all 11 platform plugins and manifests are synced at `1.3.0` on `main`.
